@@ -12,6 +12,7 @@ co-simulation of power systems.
 #include "NetworkGraph.h"
 #include "Orchestrator.h"
 #include "../utils/JsonExtension.h"
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 
@@ -32,23 +33,36 @@ void CommunicationElement::setDelayFunction(const nlohmann::json::basic_json::va
 
     try {
         std::string delay_type = config["type"];
+        bool fifo = get_or_default(config, {"fifo"}, false);
 
         switch (stringToDelayFunction(delay_type)) {
             case DelayFunctions::FixedDelay: {
-                double delay = config["delay"];
+                auto delay = ifm::TimeFunction::fromJson(config.at("delay"));
+                if (delay.minValue() < 0)
+                    throw std::invalid_argument("Delay function 'fixed': delay must be non-negative");
                 if (mode == Mode::Execute)
-                    delay_function_ = std::make_shared<FixedDelay>(delay);
+                    delay_function_ = std::make_shared<FixedDelay>(delay, fifo);
                 break;
             }
             case DelayFunctions::GaussianDelay: {
                 double mean = get_or_default(config, {"mean"}, 1.0);
                 double stddev = get_or_default(config, {"stddev"}, 1.0);
+                double min_delay = get_or_default(config, {"min"}, 0.0);
                 if (mode == Mode::Execute)
-                    delay_function_ = std::make_shared<GaussianDelay>(mean, stddev, seed_ + 1);
+                    delay_function_ = std::make_shared<GaussianDelay>(mean, stddev, streamSeed(1), min_delay, fifo);
+                break;
+            }
+            case DelayFunctions::DistributionDelay: {
+                // Either {"type": "distribution", "distribution": {...}} or the distribution given directly as the function
+                auto distribution = delay_type == "distribution"
+                    ? ifm::ShiftedDistribution::fromJson(config.at("distribution"))
+                    : ifm::ShiftedDistribution::fromJson(config);
+                if (mode == Mode::Execute)
+                    delay_function_ = std::make_shared<DistributionDelay>(distribution, streamSeed(1), fifo);
                 break;
             }
         }
-    } catch (const nlohmann::detail::type_error& e) {
+    } catch (const nlohmann::detail::exception& e) {
         throw std::invalid_argument("Invalid config: " + std::string(e.what()) + " in:\n" + config.dump());
     }
 
@@ -61,31 +75,44 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
     if (config.empty()) {
         drop_function_.reset();
         drop_function_config_ = {};
+        availability_generation_++;
+        setAvailable(true);
         return;
     }
 
     try {
         std::string drop_type = config["type"];
+        double now = Orchestrator::get().getCurrentTime();
+        std::shared_ptr<DropFunction> drop_function;
 
         switch (stringToDropFunction(drop_type)) {
             case DropFunctions::FixedDrop: {
                 bool value = config["value"];
-                if (mode == Mode::Execute) {
-                    drop_function_ = std::make_shared<FixedDrop>(value);
-                    setAvailable(!(*drop_function_)->makesUnavailable());
-                }
+                drop_function = std::make_shared<FixedDrop>(value);
                 break;
             }
             case DropFunctions::RandomDrop: {
-                double drop_rate = config["value"];
-                if (mode == Mode::Execute) {
-                    drop_function_ = std::make_shared<RandomDrop>(drop_rate, seed_ + 2);
-                    setAvailable(!(*drop_function_)->makesUnavailable());
-                }
+                auto drop_rate = ifm::TimeFunction::fromJson(config.at("value"));
+                drop_function = std::make_shared<RandomDrop>(drop_rate, streamSeed(2));
+                break;
+            }
+            case DropFunctions::GilbertElliottDrop: {
+                drop_function = std::make_shared<GilbertElliottDrop>(ifm::GilbertElliottProcess::fromJson(config, streamSeed(2), now));
+                break;
+            }
+            case DropFunctions::OutageRepairDrop: {
+                drop_function = std::make_shared<OutageRepairDrop>(ifm::OutageRepairProcess::fromJson(config, streamSeed(2), now));
                 break;
             }
         }
-    } catch (const nlohmann::detail::type_error& e) {
+
+        if (mode == Mode::Execute) {
+            drop_function_ = drop_function;
+            availability_generation_++;
+            setAvailable(!drop_function->makesUnavailable());
+            rescheduleAvailabilityProcess();
+        }
+    } catch (const nlohmann::detail::exception& e) {
         throw std::invalid_argument("Invalid config: " + std::string(e.what()) + " in:\n" + config.dump());
     }
 
@@ -94,13 +121,35 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
     }
 }
 
+void CommunicationElement::rescheduleAvailabilityProcess() {
+    if (!drop_function_) return;
+    double now = Orchestrator::get().getCurrentTime();
+    double next = (*drop_function_)->nextAvailabilityTransition(now);
+    if (!std::isfinite(next)) return;
+    Orchestrator::get().scheduleEvent(next, makeCallback<&CommunicationElement::onAvailabilityCheck>(this, availability_generation_));
+}
+
+void CommunicationElement::onAvailabilityCheck(uint64_t generation) {
+    if (generation != availability_generation_ || !drop_function_) return;  // Drop function replaced since scheduling
+    double now = Orchestrator::get().getCurrentTime();
+    setAvailable((*drop_function_)->availableAt(now));
+    rescheduleAvailabilityProcess();
+}
+
+nlohmann::json CommunicationElement::getElementState() const {
+    nlohmann::json state = {{"available", available_}};
+    if (delay_function_) state["delay_function"] = (*delay_function_)->state();
+    if (drop_function_) state["drop_function"] = (*drop_function_)->state();
+    return state;
+}
+
 void CommunicationElement::addCorruptionFunction(const nlohmann::json::basic_json::value_type& config, Mode mode) {
     if (config.empty())
         return;
     try {
         std::string corruption_type = config["type"];
         double corruption_likelihood = get_or_default(config, {"likelihood"}, 1.0);
-        size_t seed = seed_ + 3 + corruption_functions_.size();
+        size_t seed = streamSeed(3 + corruption_functions_.size());
 
         switch (stringToCorruptionFunction(corruption_type)) {
             case CorruptionFunctions::NoCorruption:

@@ -97,9 +97,36 @@ class CommunicationElement {
 
         bool isAvailable() const { return available_; }
 
+        /**
+         * Live state of the element: availability and the internal state of its delay and drop functions
+         * (Markov state, next transition, last departure of a FIFO channel, ...). Configuration is in getElementConfig().
+         */
+        nlohmann::json getElementState() const;
+
+        /**
+         * Derive the seed of this element from the simulation seed and the element name with a stable hash, so that
+         * two runs with the same configuration and seed give the same results on any platform.
+         * Without a simulation seed, the legacy std::hash(name) seed set by the constructors is kept.
+         */
+        void setGlobalSeed(uint64_t global_seed, const std::string& name) {
+            seed_ = ifm::deriveSeed(global_seed, name);
+            stable_seed_ = true;
+        }
+
+        /** Seed of the k-th independent random stream of this element. */
+        uint64_t streamSeed(uint64_t k) const {
+            return stable_seed_ ? ifm::splitmix64(seed_ + k) : seed_ + k;
+        }
+
+        /**
+         * Re-arm the orchestrator callback that tracks the availability process of the drop function (if any).
+         * Called after a configuration change and after deserialisation (callbacks are not part of the dump).
+         */
+        void rescheduleAvailabilityProcess();
+
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_);
+            ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_, stable_seed_, availability_generation_);
         }
 
     protected:
@@ -131,8 +158,13 @@ class CommunicationElement {
     private:
         void notifyObservers();
 
+        /** Orchestrator callback: update availability from the drop function's process and re-arm. */
+        void onAvailabilityCheck(uint64_t generation);
+
         std::vector<std::shared_ptr<MonitoredPath>> observers_;
         bool available_ = true;
+        bool stable_seed_ = false;
+        uint64_t availability_generation_ = 0;  // Invalidates callbacks scheduled for a previous drop function
         nlohmann::json delay_function_config_ = {};
         nlohmann::json drop_function_config_ = {};
         std::vector<nlohmann::json> corruption_function_configs_;
