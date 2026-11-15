@@ -12,6 +12,7 @@ co-simulation of power systems.
 
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
+#include "QueueDelayFunction.h"
 
 #include <chrono>
 #include <cstdio>
@@ -77,6 +78,22 @@ int main() {
 
     ifm::OutageRepairDrop outage(OutageRepairProcess(ShiftedDistribution::exponential(3600.0), ShiftedDistribution::lognormal(600.0, 300.0), 10));
     bench("OutageRepairDrop", [&](double t) { return outage.apply(t) ? 1.0 : 0.0; });
+
+    // Track B: queues (arrivals every 0.1 ms in the bench loop, so the link must be fast enough not to saturate)
+    auto link = ifm::QueueDelay::fromJson({{"type", "queue"}, {"link_rate_bps", 100e6}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}}, 11, 0.0);
+    bench("Queue, link rate (in order)", [&](double t) { BenchInfo i(t); link->applyWithLoss(i); return i.time_received; });
+
+    auto mm1 = ifm::QueueDelay::fromJson({{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.00007}}}, {"max_queue_messages", 50}}, 12, 0.0);
+    bench("Queue, exponential service + buffer", [&](double t) { BenchInfo i(t); mm1->applyWithLoss(i); return i.time_received; });
+
+    auto flood = ifm::QueueDelay::fromJson({{"type", "queue"}, {"link_rate_bps", 100e6}, {"message_size_bytes", 60}, {"max_backlog_seconds", 2.0},
+                                            {"background_load", {{"type", "hold"}, {"times", {100, 300}}, {"values", {0.2, 1.3, 0.2}}}}}, 13, 0.0);
+    bench("Queue, fluid flood background", [&](double t) { BenchInfo i(t); flood->applyWithLoss(i); return i.time_received; });
+
+    // Out of order: two interleaved sources, the second one 30 ms later at the element
+    auto shared = ifm::QueueDelay::fromJson({{"type", "queue"}, {"link_rate_bps", 100e6}, {"message_size_bytes", 600}}, 14, 0.0);
+    int k = 0;
+    bench("Queue, out-of-order arrivals", [&](double t) { BenchInfo i(t + ((k++ & 1) ? 0.03 : 0.0)); shared->applyWithLoss(i); return i.time_received; });
 
     return 0;
 }

@@ -5,6 +5,8 @@ Delay and drop models of the information flow model, kept outside the core.
 - `StochasticProcesses.h`: building blocks (time functions, non-negative distributions, FIFO guard, two-state trajectories).
 - `StochasticDelayFunctions.h`, `StochasticDropFunctions.h`: the functions, implementing the core interface of
   `../InformationFlowModel/DelayFunctions.h` and `DropFunctions.h`.
+- `QueueingProcesses.h`, `QueueDelayFunction.h`: the `queue` delay function (`docs/orchestrator/ifm_queueing.md`).
+- `RelativeTimes.h`: `"relative_times": true`, instants counted from the activation of a function.
 - `Register.cpp`: registration under the JSON `type` names (`IFM_REGISTER_DELAY_FUNCTION`, `IFM_REGISTER_DROP_FUNCTION`).
 - `tests/`: GoogleTest executables built with `ORCHESTRATOR_BUILD_TESTS` and run with `make ifm-tests`.
 
@@ -13,7 +15,8 @@ Built as an object library linked into `orchestrator_exec` (CMake option `IFM_BU
 
 ## Adding a model
 
-1. Write a class deriving from `DelayFunction` or `DropFunction`: `apply`, `state`, `serialize` (whole state, RNG
+1. Write a class deriving from `DelayFunction` or `DropFunction`: `apply` (or `applyWithLoss` for a delay function
+   that can lose messages), `state`, `serialize` (whole state, RNG
    included, with `SER20_REGISTER_TYPE`); a drop function with an internal availability process also implements
    `makesUnavailable`, `nextAvailabilityTransition(now)` and `availableAt(t)`.
 2. Register a factory in `Register.cpp` taking the JSON object and an `ifm::FunctionContext` (seed of the function's

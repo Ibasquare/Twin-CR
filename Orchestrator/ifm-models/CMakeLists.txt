@@ -29,6 +29,8 @@ set(IFM_MODELS_INCLUDE_DIRS
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
     add_library(ifm_models_headers INTERFACE)
     target_sources(ifm_models_headers INTERFACE FILE_SET HEADERS BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR} FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/QueueDelayFunction.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/QueueingProcesses.h
         ${CMAKE_CURRENT_SOURCE_DIR}/RelativeTimes.h
         ${CMAKE_CURRENT_SOURCE_DIR}/StochasticDelayFunctions.h
         ${CMAKE_CURRENT_SOURCE_DIR}/StochasticDropFunctions.h

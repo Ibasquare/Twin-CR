@@ -149,7 +149,9 @@ class CommunicationElement {
 
             if (delay_function_) {
                 [[maybe_unused]] double time_before = info.time_received;
-                (*delay_function_)->apply(info);
+                if ((*delay_function_)->applyWithLoss(info)) {
+                    return 1;  // lost by the delay function (e.g. buffer overflow of a queue)
+                }
                 assert(info.time_received >= time_before && "A delay function must never move time_received backwards");
             }
 
