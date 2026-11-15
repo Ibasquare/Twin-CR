@@ -117,6 +117,7 @@ class InformationFlowModel {
 
     private:
         void initSubscriptions();
+        void loadPlugins();
 
         std::unique_ptr<NetworkGraph> network_graph_;
         std::mutex mutex_;

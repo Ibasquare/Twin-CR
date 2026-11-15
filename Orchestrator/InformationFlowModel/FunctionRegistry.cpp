@@ -1,0 +1,152 @@
+/*
+Copyright (c) 2025-2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+#include "FunctionRegistry.h"
+#include "../utils/JsonExtension.h"
+
+#include <spdlog/spdlog.h>
+
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <filesystem>
+#include <sstream>
+#include <stdexcept>
+
+namespace ifm {
+
+template <class Function>
+FunctionRegistry<Function>& FunctionRegistry<Function>::get() {
+    static FunctionRegistry instance;
+    return instance;
+}
+
+template <class Function>
+void FunctionRegistry<Function>::add(const std::string& type, Factory factory, const std::string& provider, int priority) {
+    auto it = factories_.find(type);
+    if (it != factories_.end()) {
+        if (it->second.priority > priority) {
+            // Static initialisation order is unspecified: a legacy core registration arriving after a model's must not win
+            spdlog::debug("IFM registry: function type '{}' stays with {} (priority {}), ignoring {} (priority {})", type, it->second.provider, it->second.priority, provider, priority);
+            return;
+        }
+        if (it->second.provider != provider) {
+            spdlog::info("IFM registry: function type '{}' now provided by {} (was {})", type, provider, it->second.provider);
+        }
+    }
+    factories_[type] = Entry{std::move(factory), provider, priority};
+}
+
+template <class Function>
+std::shared_ptr<Function> FunctionRegistry<Function>::create(const nlohmann::json& config, const FunctionContext& context) const {
+    if (!config.is_object() || !config.contains("type") || !config["type"].is_string()) {
+        throw std::invalid_argument("Function config must be an object with a string 'type':\n" + config.dump());
+    }
+    std::string type = config["type"];
+    auto it = factories_.find(type);
+    if (it == factories_.end()) {
+        std::ostringstream oss;
+        oss << "Unknown function type '" << type << "'. Available types:";
+        for (const auto& [name, entry] : factories_) oss << " " << name << " (" << entry.provider << ")";
+        throw std::invalid_argument(oss.str());
+    }
+    return it->second.factory(config, context);
+}
+
+template <class Function>
+std::string FunctionRegistry<Function>::provider(const std::string& type) const {
+    auto it = factories_.find(type);
+    return it == factories_.end() ? "" : it->second.provider;
+}
+
+template <class Function>
+std::vector<std::string> FunctionRegistry<Function>::types() const {
+    std::vector<std::string> names;
+    for (const auto& [name, entry] : factories_) names.push_back(name);
+    return names;
+}
+
+template class FunctionRegistry<DelayFunction>;
+template class FunctionRegistry<DropFunction>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Legacy functions of the core (syntax unchanged since the first versions of the cyber configuration file)
+// ---------------------------------------------------------------------------------------------------------------------
+
+IFM_REGISTER_DELAY_FUNCTION_PRIORITY("fixed", "core", kCorePriority, [](const nlohmann::json& config, const FunctionContext&) {
+    double delay = config.at("delay");
+    return std::make_shared<FixedDelay>(delay);
+});
+
+IFM_REGISTER_DELAY_FUNCTION_PRIORITY("gauss", "core", kCorePriority, [](const nlohmann::json& config, const FunctionContext& context) {
+    double mean = get_or_default(config, {"mean"}, 1.0);
+    double stddev = get_or_default(config, {"stddev"}, 1.0);
+    return std::make_shared<GaussianDelay>(mean, stddev, context.seed);
+});
+
+IFM_REGISTER_DROP_FUNCTION_PRIORITY("fixed", "core", kCorePriority, [](const nlohmann::json& config, const FunctionContext&) {
+    bool value = config.at("value");
+    return std::make_shared<FixedDrop>(value);
+});
+
+IFM_REGISTER_DROP_FUNCTION_PRIORITY("random", "core", kCorePriority, [](const nlohmann::json& config, const FunctionContext& context) {
+    double drop_rate = config.at("value");
+    return std::make_shared<RandomDrop>(drop_rate, context.seed);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Plugins
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+std::vector<std::string>& loadedPlugins() {
+    static std::vector<std::string> loaded;
+    return loaded;
+}
+
+std::filesystem::path executableDir() {
+    char buffer[4096];
+    ssize_t n = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+    if (n <= 0) return std::filesystem::current_path();
+    buffer[n] = '\0';
+    return std::filesystem::path(buffer).parent_path();
+}
+}  // namespace
+
+void PluginLoader::load(const std::string& path, const std::string& base_dir) {
+    std::filesystem::path candidate(path);
+    if (!candidate.is_absolute()) {
+        std::filesystem::path in_base = std::filesystem::path(base_dir) / candidate;
+        std::filesystem::path near_exe = executableDir() / candidate;
+        if (std::filesystem::exists(in_base)) candidate = in_base;
+        else if (std::filesystem::exists(near_exe)) candidate = near_exe;
+        else throw std::invalid_argument("IFM plugin '" + path + "' not found in " + base_dir + " nor next to the executable");
+    }
+    std::string resolved = std::filesystem::weakly_canonical(candidate).string();
+    for (const auto& already : loadedPlugins()) {
+        if (already == resolved) return;
+    }
+
+    size_t delay_before = DelayFunctionRegistry::get().types().size();
+    size_t drop_before = DropFunctionRegistry::get().types().size();
+    // RTLD_GLOBAL: the plugin's symbols join the global scope, as its ser20 polymorphic registrations expect
+    void* handle = dlopen(resolved.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (!handle) {
+        throw std::runtime_error("IFM plugin '" + resolved + "' could not be loaded: " + std::string(dlerror()));
+    }
+    loadedPlugins().push_back(resolved);
+    spdlog::info("IFM plugin {} loaded: {} delay and {} drop function types registered (now {} and {})", resolved,
+                 DelayFunctionRegistry::get().types().size() - delay_before, DropFunctionRegistry::get().types().size() - drop_before,
+                 DelayFunctionRegistry::get().types().size(), DropFunctionRegistry::get().types().size());
+}
+
+const std::vector<std::string>& PluginLoader::loaded() {
+    return loadedPlugins();
+}
+
+}  // namespace ifm

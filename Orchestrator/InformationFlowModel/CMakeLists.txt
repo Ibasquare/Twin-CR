@@ -40,4 +40,5 @@ target_link_libraries(informationflowmodel
     mimalloc
     ser20
     spdlog
+    ${CMAKE_DL_LIBS}
 )

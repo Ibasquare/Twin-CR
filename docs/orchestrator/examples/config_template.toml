@@ -26,6 +26,7 @@ log_all_events = true
 
 [information_flow_model]
 # seed = 20261115  # Optional: random streams of all cyber elements derived from this seed (same config + same seed => same results)
+# plugins = ["libifm_models.so"]  # Optional: shared libraries adding delay/drop function types (see docs/orchestrator/ifm_stochastic_processes.md)
 
 [input_files]
 # scenario_file = "scenarios.json"  # Optional

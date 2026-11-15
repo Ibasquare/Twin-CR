@@ -10,10 +10,11 @@ co-simulation of power systems.
 #define STOCHASTIC_PROCESSES_H
 
 /**
- * Self-contained stochastic building blocks for the Information Flow Model (issue #88, track A).
+ * Stochastic building blocks of the ifm-models library (issue #88, track A).
  *
- * Everything in this header depends only on the standard library, nlohmann::json and ser20, so it can be
- * unit-tested without the orchestrator. The delay and drop functions of the IFM wrap these classes.
+ * Everything in this header depends only on the standard library, nlohmann::json, ser20 and the core's Seeding.h,
+ * so it can be unit-tested without the orchestrator. StochasticDelayFunctions.h and StochasticDropFunctions.h wrap
+ * these classes into IFM functions.
  *
  * Design rules (see docs/orchestrator/ifm_stochastic_processes.md):
  *  - every random stream is seeded from (global seed, element name, stream id) with a stable hash, so a run
@@ -25,6 +26,8 @@ co-simulation of power systems.
  *    wall-clock pacing;
  *  - all state, including RNG state, is serialisable so that a dump can be replayed bit for bit.
  */
+
+#include "Seeding.h"
 
 #include <nlohmann/json.hpp>
 #include <ser20/ser20.hpp>
@@ -45,35 +48,7 @@ co-simulation of power systems.
 
 namespace ifm {
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Seeding
-// ---------------------------------------------------------------------------------------------------------------------
-
-/** FNV-1a 64-bit hash: stable across platforms, unlike std::hash<std::string>. */
-constexpr uint64_t fnv1a64(std::string_view s) {
-    uint64_t h = 0xcbf29ce484222325ULL;
-    for (unsigned char c : s) {
-        h ^= c;
-        h *= 0x100000001b3ULL;
-    }
-    return h;
-}
-
-/** SplitMix64 finaliser, used to decorrelate seeds derived from nearby inputs. */
-constexpr uint64_t splitmix64(uint64_t x) {
-    x += 0x9e3779b97f4a7c15ULL;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-    return x ^ (x >> 31);
-}
-
-/**
- * Seed of the random stream 'stream_id' of the element 'element_name' in a simulation with seed 'global_seed'.
- * Two elements with different names, or two streams of the same element, get decorrelated seeds.
- */
-constexpr uint64_t deriveSeed(uint64_t global_seed, std::string_view element_name, uint64_t stream_id = 0) {
-    return splitmix64(splitmix64(global_seed ^ fnv1a64(element_name)) + stream_id);
-}
+// Seeding (fnv1a64, splitmix64, deriveSeed) is part of the core interface: Seeding.h
 
 using Rng = std::mt19937_64;
 

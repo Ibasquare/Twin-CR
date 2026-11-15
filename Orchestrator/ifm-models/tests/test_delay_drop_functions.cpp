@@ -6,10 +6,10 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-// Tests of the IFM delay and drop function classes built on the stochastic building blocks (issue #88, track A).
+// Tests of the ifm-models delay and drop function classes (issue #88, track A), built on the core interface.
 
-#include "DelayFunctions.h"
-#include "DropFunctions.h"
+#include "StochasticDelayFunctions.h"
+#include "StochasticDropFunctions.h"
 
 #include <gtest/gtest.h>
 
@@ -17,6 +17,7 @@ co-simulation of power systems.
 #include <sstream>
 
 using json = nlohmann::json;
+using namespace ifm;
 
 namespace {
 
@@ -54,8 +55,8 @@ T loadFromString(const std::string& data) {
 
 }  // namespace
 
-TEST(FixedDelayFunction, TimeVaryingDelayAndFifo) {
-    FixedDelay ramp(ifm::TimeFunction::ramp(100.0, 160.0, 0.1, 2.0), /*fifo=*/true);
+TEST(TimeVaryingFixedDelayFunction, TimeVaryingDelayAndFifo) {
+    TimeVaryingFixedDelay ramp(TimeFunction::ramp(100.0, 160.0, 0.1, 2.0), /*fifo=*/true);
     auto early = makeInfo(50.0);
     ramp.apply(early);
     EXPECT_DOUBLE_EQ(early.time_received, 50.1);
@@ -65,7 +66,7 @@ TEST(FixedDelayFunction, TimeVaryingDelayAndFifo) {
     EXPECT_DOUBLE_EQ(during.time_received, 131.05);
 
     // A message arriving later than the previous one is never delivered before it
-    FixedDelay step(ifm::TimeFunction::step(10.0, 5.0, 0.0), true);
+    TimeVaryingFixedDelay step(TimeFunction::step(10.0, 5.0, 0.0), true);
     auto a = makeInfo(9.0);
     step.apply(a);  // delivered at 14
     auto b = makeInfo(10.0);
@@ -74,15 +75,15 @@ TEST(FixedDelayFunction, TimeVaryingDelayAndFifo) {
     EXPECT_DOUBLE_EQ(b.time_received, 14.0);
     EXPECT_DOUBLE_EQ(step.state()["last_departure"].get<double>(), 14.0);
 
-    // Legacy constructor still works
+    // The core legacy class is untouched
     FixedDelay legacy(0.1);
     auto c = makeInfo(1.0);
     legacy.apply(c);
     EXPECT_DOUBLE_EQ(c.time_received, 1.1);
 }
 
-TEST(GaussianDelayFunction, NeverNegativeAndFifoPreservesOrder) {
-    GaussianDelay jitter(0.0, 1.0, 5, /*min_delay=*/0.0, /*fifo=*/true);
+TEST(ClampedGaussianDelayFunction, NeverNegativeAndFifoPreservesOrder) {
+    ClampedGaussianDelay jitter(0.0, 1.0, 5, /*min_delay=*/0.0, /*fifo=*/true);
     double last = -1;
     for (int i = 0; i < 10000; i++) {
         auto info = makeInfo(i * 0.001);
@@ -96,7 +97,7 @@ TEST(GaussianDelayFunction, NeverNegativeAndFifoPreservesOrder) {
 TEST(DistributionDelayFunction, ParsesEveryDistributionAndStaysCausal) {
     for (const char* type : {"lognormal", "gamma", "exponential", "pareto", "weibull"}) {
         json config = {{"type", type}, {"mean", 0.1}, {"stddev", 0.05}, {"scale", 0.05}, {"alpha", 2.5}, {"shape", 1.5}, {"shift", 0.01}};
-        DistributionDelay delay(ifm::ShiftedDistribution::fromJson(config), 7);
+        DistributionDelay delay(ShiftedDistribution::fromJson(config), 7);
         for (int i = 0; i < 1000; i++) {
             auto info = makeInfo(3.0);
             delay.apply(info);
@@ -107,7 +108,7 @@ TEST(DistributionDelayFunction, ParsesEveryDistributionAndStaysCausal) {
 }
 
 TEST(DelayFunctions, PolymorphicSerialisationContinuesTheSameTrajectory) {
-    std::shared_ptr<DelayFunction> delay = std::make_shared<DistributionDelay>(ifm::ShiftedDistribution::lognormal(0.1, 0.05), 123, true);
+    std::shared_ptr<DelayFunction> delay = std::make_shared<DistributionDelay>(ShiftedDistribution::lognormal(0.1, 0.05), 123, true);
     for (int i = 0; i < 100; i++) {
         auto info = makeInfo(i * 0.01);
         delay->apply(info);
@@ -122,32 +123,32 @@ TEST(DelayFunctions, PolymorphicSerialisationContinuesTheSameTrajectory) {
     }
 }
 
-TEST(RandomDropFunction, TimeVaryingRateAndAvailability) {
-    RandomDrop drop(ifm::TimeFunction::step(300.0, 0.0, 1.0), 4);
+TEST(TimeVaryingRandomDropFunction, TimeVaryingRateAndAvailability) {
+    TimeVaryingRandomDrop drop(TimeFunction::step(300.0, 0.0, 1.0), 4);
     EXPECT_FALSE(drop.apply(299.0));
     EXPECT_TRUE(drop.apply(300.0));
     EXPECT_FALSE(drop.makesUnavailable());  // time-varying rate: never reported unavailable
     EXPECT_TRUE(drop.state().contains("drop_rate"));
 
-    RandomDrop blocked(1.0, 4);
+    TimeVaryingRandomDrop blocked(TimeFunction(1.0), 4);
     EXPECT_TRUE(blocked.makesUnavailable());
-    RandomDrop lossy(0.3, 4);
+    TimeVaryingRandomDrop lossy(TimeFunction(0.3), 4);
     EXPECT_FALSE(lossy.makesUnavailable());
     int lost = 0;
     for (int i = 0; i < 100000; i++) lost += lossy.apply(i * 0.1);
     EXPECT_NEAR(lost / 100000.0, 0.3, 0.01);
 
-    EXPECT_THROW(RandomDrop(1.5, 4), std::invalid_argument);
+    EXPECT_THROW(TimeVaryingRandomDrop(TimeFunction(1.5), 4), std::invalid_argument);
 
-    // Serialisation keeps the rate (regression: the legacy class did not serialise it)
-    auto copy = loadFromString<std::shared_ptr<DropFunction>>(saveToString(std::shared_ptr<DropFunction>(std::make_shared<RandomDrop>(0.3, 4))));
+    // Serialisation keeps the rate and the stream
+    auto copy = loadFromString<std::shared_ptr<DropFunction>>(saveToString(std::shared_ptr<DropFunction>(std::make_shared<TimeVaryingRandomDrop>(TimeFunction(0.3), 4))));
     int lost_copy = 0;
     for (int i = 0; i < 100000; i++) lost_copy += copy->apply(i * 0.1);
     EXPECT_NEAR(lost_copy / 100000.0, 0.3, 0.01);
 }
 
 TEST(GilbertElliottDropFunction, WrapsProcessAndReportsState) {
-    GilbertElliottDrop drop(ifm::GilbertElliottProcess::fromJson(json{{"mean_good_duration", 600}, {"mean_bad_duration", 2}}, 8));
+    GilbertElliottDrop drop(GilbertElliottProcess::fromJson(json{{"mean_good_duration", 600}, {"mean_bad_duration", 2}}, 8));
     EXPECT_FALSE(drop.makesUnavailable());
     auto state = drop.state();
     EXPECT_TRUE(state.contains("state"));
@@ -159,7 +160,7 @@ TEST(GilbertElliottDropFunction, WrapsProcessAndReportsState) {
 }
 
 TEST(OutageRepairDropFunction, AvailabilityFollowsTheProcess) {
-    OutageRepairDrop drop(ifm::OutageRepairProcess::fromJson(json{
+    OutageRepairDrop drop(OutageRepairProcess::fromJson(json{
         {"up_duration", {{"type", "exponential"}, {"mean", 1e6}}},
         {"down_duration", {{"type", "fixed"}, {"value", 30.0}}},
         {"first_transition_at", 120.0}
@@ -179,16 +180,4 @@ TEST(OutageRepairDropFunction, AvailabilityFollowsTheProcess) {
     auto copy = loadFromString<std::shared_ptr<DropFunction>>(saveToString(std::shared_ptr<DropFunction>(std::make_shared<OutageRepairDrop>(drop))));
     EXPECT_FALSE(copy->makesUnavailable());
     EXPECT_DOUBLE_EQ(copy->nextAvailabilityTransition(150.0), drop.nextAvailabilityTransition(150.0));
-}
-
-TEST(FunctionNames, StringMapping) {
-    EXPECT_EQ(stringToDelayFunction("fixed"), DelayFunctions::FixedDelay);
-    EXPECT_EQ(stringToDelayFunction("gauss"), DelayFunctions::GaussianDelay);
-    EXPECT_EQ(stringToDelayFunction("lognormal"), DelayFunctions::DistributionDelay);
-    EXPECT_EQ(stringToDelayFunction("distribution"), DelayFunctions::DistributionDelay);
-    EXPECT_THROW(stringToDelayFunction("nope"), std::invalid_argument);
-    EXPECT_EQ(stringToDropFunction("random"), DropFunctions::RandomDrop);
-    EXPECT_EQ(stringToDropFunction("gilbert_elliott"), DropFunctions::GilbertElliottDrop);
-    EXPECT_EQ(stringToDropFunction("outage_repair"), DropFunctions::OutageRepairDrop);
-    EXPECT_THROW(stringToDropFunction("nope"), std::invalid_argument);
 }

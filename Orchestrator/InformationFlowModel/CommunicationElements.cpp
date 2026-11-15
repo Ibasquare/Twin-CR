@@ -7,8 +7,7 @@ co-simulation of power systems.
 */
 
 #include "CommunicationElements.h"
-#include "DelayFunctions.h"
-#include "DropFunctions.h"
+#include "FunctionRegistry.h"
 #include "NetworkGraph.h"
 #include "Orchestrator.h"
 #include "../utils/JsonExtension.h"
@@ -32,42 +31,15 @@ void CommunicationElement::setDelayFunction(const nlohmann::json::basic_json::va
     }
 
     try {
-        std::string delay_type = config["type"];
-        bool fifo = get_or_default(config, {"fifo"}, false);
-
-        switch (stringToDelayFunction(delay_type)) {
-            case DelayFunctions::FixedDelay: {
-                auto delay = ifm::TimeFunction::fromJson(config.at("delay"));
-                if (delay.minValue() < 0)
-                    throw std::invalid_argument("Delay function 'fixed': delay must be non-negative");
-                if (mode == Mode::Execute)
-                    delay_function_ = std::make_shared<FixedDelay>(delay, fifo);
-                break;
-            }
-            case DelayFunctions::GaussianDelay: {
-                double mean = get_or_default(config, {"mean"}, 1.0);
-                double stddev = get_or_default(config, {"stddev"}, 1.0);
-                double min_delay = get_or_default(config, {"min"}, 0.0);
-                if (mode == Mode::Execute)
-                    delay_function_ = std::make_shared<GaussianDelay>(mean, stddev, streamSeed(1), min_delay, fifo);
-                break;
-            }
-            case DelayFunctions::DistributionDelay: {
-                // Either {"type": "distribution", "distribution": {...}} or the distribution given directly as the function
-                auto distribution = delay_type == "distribution"
-                    ? ifm::ShiftedDistribution::fromJson(config.at("distribution"))
-                    : ifm::ShiftedDistribution::fromJson(config);
-                if (mode == Mode::Execute)
-                    delay_function_ = std::make_shared<DistributionDelay>(distribution, streamSeed(1), fifo);
-                break;
-            }
+        // The registry (core legacy functions, bundled models or plugins) builds the function from its JSON "type"
+        ifm::FunctionContext context{streamSeed(1), Orchestrator::get().getCurrentTime()};
+        auto delay_function = ifm::DelayFunctionRegistry::get().create(config, context);
+        if (mode == Mode::Execute) {
+            delay_function_ = delay_function;
+            delay_function_config_ = config;
         }
     } catch (const nlohmann::detail::exception& e) {
         throw std::invalid_argument("Invalid config: " + std::string(e.what()) + " in:\n" + config.dump());
-    }
-
-    if (mode == Mode::Execute) {
-        delay_function_config_ = config;
     }
 }
 
@@ -81,43 +53,17 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
     }
 
     try {
-        std::string drop_type = config["type"];
-        double now = Orchestrator::get().getCurrentTime();
-        std::shared_ptr<DropFunction> drop_function;
-
-        switch (stringToDropFunction(drop_type)) {
-            case DropFunctions::FixedDrop: {
-                bool value = config["value"];
-                drop_function = std::make_shared<FixedDrop>(value);
-                break;
-            }
-            case DropFunctions::RandomDrop: {
-                auto drop_rate = ifm::TimeFunction::fromJson(config.at("value"));
-                drop_function = std::make_shared<RandomDrop>(drop_rate, streamSeed(2));
-                break;
-            }
-            case DropFunctions::GilbertElliottDrop: {
-                drop_function = std::make_shared<GilbertElliottDrop>(ifm::GilbertElliottProcess::fromJson(config, streamSeed(2), now));
-                break;
-            }
-            case DropFunctions::OutageRepairDrop: {
-                drop_function = std::make_shared<OutageRepairDrop>(ifm::OutageRepairProcess::fromJson(config, streamSeed(2), now));
-                break;
-            }
-        }
-
+        ifm::FunctionContext context{streamSeed(2), Orchestrator::get().getCurrentTime()};
+        auto drop_function = ifm::DropFunctionRegistry::get().create(config, context);
         if (mode == Mode::Execute) {
             drop_function_ = drop_function;
+            drop_function_config_ = config;
             availability_generation_++;
             setAvailable(!drop_function->makesUnavailable());
             rescheduleAvailabilityProcess();
         }
     } catch (const nlohmann::detail::exception& e) {
         throw std::invalid_argument("Invalid config: " + std::string(e.what()) + " in:\n" + config.dump());
-    }
-
-    if (mode == Mode::Execute) {
-        drop_function_config_ = config;
     }
 }
 
