@@ -7,11 +7,13 @@ co-simulation of power systems.
 */
 
 #include "InformationFlowModel.h"
+#include "FunctionRegistry.h"
 #include "ClickHouseLogger.h"
 #include "Orchestrator.h"
 #include "../utils/TomlExtension.h"
 
 #include <graaflib/graph.h>
+#include <spdlog/spdlog.h>
 #include <memory>
 #include <sstream>
 
@@ -23,6 +25,8 @@ logger_(logger) {
 
     std::filesystem::path cyber_config_file = working_dir / get_or_throw<std::string>(config, {"input_files", "cyber_config_file"});
     std::string scada_location = get_or_throw<std::string>(config, {"hmi", "location"});
+
+    loadPlugins();
 
     // Optional simulation seed: [information_flow_model] seed = 12345 (same config + same seed => same results)
     std::optional<uint64_t> global_seed;
@@ -37,6 +41,7 @@ logger_(logger) {
 }
 
 InformationFlowModel::InformationFlowModel(ClickHouseLogger& logger, double time): logger_(logger) {
+    loadPlugins();  // Plugin-defined functions must be registered before the dump is deserialised
     auto string_buf = logger_.loadDump("InformationFlowModel", time);
     std::istringstream ss(string_buf);
     ser20::BinaryInputArchive ar(ss);
@@ -132,4 +137,20 @@ bool InformationFlowModel::propagateInformation(T& info) {
 
     dropped = network_graph_->getNode(receiver).apply(info);
     return dropped;
+}
+
+void InformationFlowModel::loadPlugins() {
+    // [information_flow_model] plugins = ["libifm_models.so"]: shared libraries registering extra delay/drop functions
+    const auto& config = Orchestrator::get().getConfig();
+    const auto& working_dir = Orchestrator::get().getWorkingDir();
+    if (auto plugins = config["information_flow_model"]["plugins"].as_array()) {
+        for (const auto& entry : *plugins) {
+            if (auto path = entry.value<std::string>()) {
+                ifm::PluginLoader::load(*path, working_dir.string());
+            } else {
+                throw std::invalid_argument("[information_flow_model] plugins must be a list of strings");
+            }
+        }
+    }
+    spdlog::info("Information flow model: {} delay and {} drop function types available", ifm::DelayFunctionRegistry::get().types().size(), ifm::DropFunctionRegistry::get().types().size());
 }

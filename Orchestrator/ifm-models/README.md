@@ -1,0 +1,24 @@
+# ifm-models
+
+Delay and drop models of the information flow model (issue #88), kept outside the core.
+
+- `StochasticProcesses.h`: building blocks (time functions, non-negative distributions, FIFO guard, two-state trajectories).
+- `StochasticDelayFunctions.h`, `StochasticDropFunctions.h`: the functions, implementing the core interface of
+  `../InformationFlowModel/DelayFunctions.h` and `DropFunctions.h`.
+- `Register.cpp`: registration under the JSON `type` names (`IFM_REGISTER_DELAY_FUNCTION`, `IFM_REGISTER_DROP_FUNCTION`).
+- `tests/`: standalone CMake project (GoogleTest), see its `CMakeLists.txt` for the commands.
+
+Built as an object library linked into `orchestrator_exec` (CMake option `IFM_BUNDLE_MODELS`) and as the plugin
+`libifm_models.so` (`IFM_BUILD_PLUGIN`) loadable with `[information_flow_model] plugins = ["libifm_models.so"]`.
+
+## Adding a model
+
+1. Write a class deriving from `DelayFunction` or `DropFunction`: `apply`, `state`, `serialize` (whole state, RNG
+   included, with `SER20_REGISTER_TYPE`); a drop function with an internal availability process also implements
+   `makesUnavailable`, `nextAvailabilityTransition(now)` and `availableAt(t)`.
+2. Register a factory in `Register.cpp` taking the JSON object and an `ifm::FunctionContext` (seed of the function's
+   random stream, simulation time at creation). Use `context.seed` for every engine: never a fixed or wall-clock seed.
+3. Add unit tests in `tests/` (composition along a path, causality, reproducibility, dump/restore) and document the
+   JSON syntax in `docs/orchestrator/ifm_stochastic_processes.md`.
+
+Nothing in `../InformationFlowModel` needs to change.

@@ -13,6 +13,7 @@ co-simulation of power systems.
 #include "DelayFunctions.h"
 #include "DropFunctions.h"
 #include "Information.h"
+#include "Seeding.h"
 
 #include "SerialisationHelper.h"
 #include "graaflib/types.h"

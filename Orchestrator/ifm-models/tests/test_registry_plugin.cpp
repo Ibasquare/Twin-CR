@@ -1,0 +1,159 @@
+/*
+Copyright (c) 2025-2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+// Tests of the core model interface (FunctionRegistry.h): registry behaviour with the core legacy functions only,
+// then the plugin route: libifm_models loaded with dlopen into a host that exports its symbols, as orchestrator_exec does.
+// The tests run in order inside one process because a loaded plugin cannot be unloaded.
+
+#include "FunctionRegistry.h"
+
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <sstream>
+
+using json = nlohmann::json;
+using namespace ifm;
+
+namespace {
+
+struct TestInfo : public InformationReceived {
+    TestInfo(double time_sent) : InformationReceived("TM_1", Value(1.0), time_sent, "SCADA", {}, "topic", std::nullopt, time_sent) {}
+    operator std::string() const override { return "TestInfo"; }
+    int constexpr getType() const override { return -1; }
+    double getTime() const override { return time_received; }
+    void serialize(ClickHouseBinaryBuffer&) const override {}
+};
+
+template <class T>
+std::string saveToString(const T& object) {
+    std::ostringstream os(std::ios::binary);
+    {
+        ser20::BinaryOutputArchive ar(os);
+        ar(object);
+    }
+    return os.str();
+}
+
+template <class T>
+T loadFromString(const std::string& data) {
+    std::istringstream is(data, std::ios::binary);
+    ser20::BinaryInputArchive ar(is);
+    T object;
+    ar(object);
+    return object;
+}
+
+const FunctionContext kContext{42, 0.0};
+
+}  // namespace
+
+TEST(Registry, A_CoreLegacyFunctionsAreRegistered) {
+    auto& delays = DelayFunctionRegistry::get();
+    auto& drops = DropFunctionRegistry::get();
+    EXPECT_TRUE(delays.has("fixed"));
+    EXPECT_TRUE(delays.has("gauss"));
+    EXPECT_TRUE(drops.has("fixed"));
+    EXPECT_TRUE(drops.has("random"));
+    EXPECT_EQ(delays.provider("fixed"), "core");
+    EXPECT_EQ(drops.provider("random"), "core");
+    EXPECT_FALSE(delays.has("lognormal"));
+    EXPECT_FALSE(drops.has("outage_repair"));
+
+    auto fixed = delays.create(json{{"type", "fixed"}, {"delay", 0.25}}, kContext);
+    TestInfo info(1.0);
+    fixed->apply(info);
+    EXPECT_DOUBLE_EQ(info.time_received, 1.25);
+
+    auto random = drops.create(json{{"type", "random"}, {"value", 1.0}}, kContext);
+    EXPECT_TRUE(random->apply(0.0));
+    EXPECT_TRUE(random->makesUnavailable());
+    EXPECT_FALSE(std::isfinite(random->nextAvailabilityTransition(0.0)));
+}
+
+TEST(Registry, B_UnknownOrMalformedTypesAreRejectedWithTheListOfTypes) {
+    try {
+        DelayFunctionRegistry::get().create(json{{"type", "nope"}}, kContext);
+        FAIL() << "expected invalid_argument";
+    } catch (const std::invalid_argument& e) {
+        std::string what = e.what();
+        EXPECT_NE(what.find("nope"), std::string::npos);
+        EXPECT_NE(what.find("fixed (core)"), std::string::npos);
+    }
+    EXPECT_THROW(DelayFunctionRegistry::get().create(json{{"delay", 1.0}}, kContext), std::invalid_argument);
+    EXPECT_THROW(DelayFunctionRegistry::get().create(json(3.0), kContext), std::invalid_argument);
+    EXPECT_THROW(DropFunctionRegistry::get().create(json{{"type", "fixed"}}, kContext), nlohmann::json::out_of_range);  // missing "value"
+}
+
+TEST(Plugin, C_MissingPluginIsReported) {
+    EXPECT_THROW(PluginLoader::load("does_not_exist.so", "/tmp"), std::invalid_argument);
+    EXPECT_TRUE(PluginLoader::loaded().empty());
+}
+
+TEST(Plugin, D_LoadingTheModelsPluginRegistersAndOverridesFunctions) {
+    PluginLoader::load(IFM_MODELS_PLUGIN_PATH, "/");
+    ASSERT_EQ(PluginLoader::loaded().size(), 1u);
+    PluginLoader::load(IFM_MODELS_PLUGIN_PATH, "/");  // idempotent
+    EXPECT_EQ(PluginLoader::loaded().size(), 1u);
+
+    auto& delays = DelayFunctionRegistry::get();
+    auto& drops = DropFunctionRegistry::get();
+    for (const char* type : {"lognormal", "gamma", "exponential", "uniform", "pareto", "weibull", "distribution", "normal"})
+        EXPECT_TRUE(delays.has(type)) << type;
+    EXPECT_TRUE(drops.has("gilbert_elliott"));
+    EXPECT_TRUE(drops.has("outage_repair"));
+    // The legacy names are now served by the models, with a superset of the syntax
+    EXPECT_EQ(delays.provider("fixed"), "ifm-models");
+    EXPECT_EQ(delays.provider("gauss"), "ifm-models");
+    EXPECT_EQ(drops.provider("random"), "ifm-models");
+    EXPECT_EQ(drops.provider("fixed"), "core");
+
+    // Legacy syntax still accepted ...
+    auto fixed = delays.create(json{{"type", "fixed"}, {"delay", 0.25}}, kContext);
+    TestInfo info(1.0);
+    fixed->apply(info);
+    EXPECT_DOUBLE_EQ(info.time_received, 1.25);
+    // ... and the extended one
+    auto ramp = delays.create(json{{"type", "fixed"}, {"delay", {{"type", "ramp"}, {"start", 10}, {"end", 20}, {"from", 0.0}, {"to", 1.0}}}, {"fifo", true}}, kContext);
+    TestInfo mid(15.0);
+    ramp->apply(mid);
+    EXPECT_DOUBLE_EQ(mid.time_received, 15.5);
+    EXPECT_TRUE(ramp->state().contains("last_departure"));
+}
+
+TEST(Plugin, E_PluginFunctionsSerialiseThroughTheHostArchives) {
+    // A function defined in the plugin, created through the registry, dumped and restored by the host: the ser20
+    // polymorphic bindings registered by the plugin must be the host's (shared registries across the shared object)
+    auto& delays = DelayFunctionRegistry::get();
+    std::shared_ptr<DelayFunction> delay = delays.create(json{{"type", "lognormal"}, {"mean", 0.1}, {"stddev", 0.03}, {"fifo", true}}, FunctionContext{7, 0.0});
+    for (int i = 0; i < 50; i++) {
+        TestInfo info(i * 0.1);
+        delay->apply(info);
+    }
+    auto copy = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(delay));
+    ASSERT_NE(copy, nullptr);
+    for (int i = 50; i < 500; i++) {
+        TestInfo a(i * 0.1), b(i * 0.1);
+        delay->apply(a);
+        copy->apply(b);
+        ASSERT_DOUBLE_EQ(a.time_received, b.time_received) << i;
+    }
+
+    std::shared_ptr<DropFunction> outage = DropFunctionRegistry::get().create(json{
+        {"type", "outage_repair"},
+        {"up_duration", {{"type", "exponential"}, {"mean", 1000.0}}},
+        {"down_duration", {{"type", "fixed"}, {"value", 10.0}}},
+        {"first_transition_at", 30.0}
+    }, FunctionContext{9, 5.0});
+    EXPECT_DOUBLE_EQ(outage->nextAvailabilityTransition(5.0), 30.0);
+    EXPECT_TRUE(outage->availableAt(29.0));
+    EXPECT_FALSE(outage->availableAt(31.0));
+    auto restored = loadFromString<std::shared_ptr<DropFunction>>(saveToString(outage));
+    EXPECT_DOUBLE_EQ(restored->nextAvailabilityTransition(31.0), 40.0);
+    EXPECT_EQ(restored->state()["state"], "down");
+}

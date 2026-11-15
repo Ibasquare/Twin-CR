@@ -16,13 +16,38 @@ The general IFM configuration (links, characteristics by element or by type) is 
 | Random states partially serialised (`RandomDrop` lost its rate) | Every function state, including RNG state and the two-state trajectories, round-trips through the dump/replay archives |
 | Configuration only | `getElementState()` reports the live state of an element (availability, Markov state, next transition, last FIFO departure) |
 
-The code lives in `Orchestrator/InformationFlowModel/`:
+The code is split between the core and a models library, so that new models never touch the core again:
 
-- `StochasticProcesses.h`: self-contained building blocks (`ifm::` namespace): seeding, `TimeFunction`,
-  `ShiftedDistribution`, `FifoGuard`, `TwoStateTrajectory`, `GilbertElliottProcess`, `OutageRepairProcess`.
-- `DelayFunctions.h`, `DropFunctions.h`: the IFM functions built on them.
-- `CommunicationElements.cpp`: JSON parsing, seeding, scheduling of availability transitions on the orchestrator queue.
-- `tests/`: standalone unit, property and benchmark targets (no orchestrator needed).
+- `Orchestrator/InformationFlowModel/` (core): the frozen model interface. `DelayFunctions.h` and `DropFunctions.h`
+  hold the abstract classes (`apply`, `state`, `serialize`; for drop functions also `makesUnavailable`,
+  `nextAvailabilityTransition(now)`, `availableAt(t)`) and the four legacy functions (`fixed`, `gauss`, `fixed` drop,
+  `random`), `FunctionRegistry.h` the registries that build a function from its JSON `type`, the registration macros
+  and the plugin loader, `Seeding.h` the seed derivation. `CommunicationElements.cpp` only asks the registries and
+  schedules the availability transitions of stateful drop functions on the orchestrator queue.
+- `Orchestrator/ifm-models/` (models): `StochasticProcesses.h` (`TimeFunction`, `ShiftedDistribution`, `FifoGuard`,
+  `TwoStateTrajectory`, `GilbertElliottProcess`, `OutageRepairProcess`), `StochasticDelayFunctions.h`,
+  `StochasticDropFunctions.h`, and `Register.cpp` which registers them under their JSON names. The models take over
+  the legacy names `fixed`, `gauss` and `random` with a superset of their syntax (registrations carry a priority, so
+  the static initialisation order does not matter).
+- `Orchestrator/ifm-models/tests/`: standalone unit, property, registry/plugin and benchmark targets (no orchestrator needed).
+
+The models reach the executable in one of two ways, from the same sources:
+
+- **bundled** (CMake option `IFM_BUNDLE_MODELS`, default ON): the object library is linked into `orchestrator_exec`;
+- **plugin** (`IFM_BUILD_PLUGIN`, default ON, builds `libifm_models.so`): listed in `config.toml`, the shared library
+  is loaded with `dlopen` before the cyber configuration is parsed (and before a dump is restored). It is not linked
+  against the core: its registry and ser20 symbols resolve against the executable, which exports exactly those
+  (`Orchestrator/ifm-plugin-exports.list`). Only the same compiler and dependency versions as the executable are
+  supported (C++ ABI).
+
+```toml
+[information_flow_model]
+seed = 20261115
+plugins = ["libifm_models.so"]   # absolute, or relative to the working directory, then to the executable's directory
+```
+
+Without the models (bundled off, no plugin) a configuration using them is refused at load with the list of available
+types, e.g. `Unknown function type 'outage_repair'. Available types: fixed (core) random (core)`.
 
 ## 2. Configuration
 
@@ -173,6 +198,12 @@ with a first outage at t = 30 s (lognormal repair, mean 60 s); pushed by the sce
 | Reproducibility | Two runs with the same seed give identical `_MeasurementReceived` tables (8336 rows, same hash of id, topic, time_sent, time_received, value) and identical CGs; a run with seed 20261116 differs (8579 rows in the earlier configuration) |
 | Loss window | All substations deliver 275 to 276 of 350 (or 153 of 190) messages on [60, 80), the configured 20 % |
 
+The same case was then run with the models restructured as a library (section 1): once bundled in the executable and
+once loaded as `libifm_models.so` through `plugins`. The two runs give bit-identical `_MeasurementReceived` tables
+(8342 rows, same hash) and the same CGs at 59.881 s and 65.000 s; the executable built without models and without the
+plugin refuses the configuration with the list of the two available drop types. The row count differs from the first
+check (8336) because the `random` drop now draws from a 64-bit engine.
+
 Two findings for the other tracks:
 
 - **FIFO on batched emissions inflates the delay.** The 4-bus RTUs emit 35 measurements at the same instant; with a
@@ -193,8 +224,11 @@ ClickHouse come from `docker-compose-dependencies.yaml`.
   a path with more than 60 s of accumulated delay would see the committed state. Make it configurable if needed.
 - `outage_repair` draws the next duration with the distribution parameters evaluated at the time of the transition,
   so time-varying MTTF/MTTR are supported but a change of parameters does not affect a sojourn already drawn.
-- Dumps written before this change cannot be read (serialised layout of `FixedDelay`, `GaussianDelay`, `RandomDrop`
-  and `CommunicationElement` changed). The dump is per simulation, so this only matters for replaying old runs.
+- Dumps written before this change cannot be read (serialised layout of `CommunicationElement` changed, and the
+  legacy names now map to new classes). The dump is per simulation, so this only matters for replaying old runs. A
+  dump containing plugin functions needs the same plugin listed in the configuration used for the replay.
+- A plugin cannot be unloaded or reloaded in a running process; the Docker image installs `libifm_models.so` in `lib`
+  but the compose files do not reference it yet (the models are bundled by default).
 - Event intensities (non-homogeneous Poisson, Hawkes) are not needed by the channel models above; they belong to the
   state-based track (track C of issue #88) where they drive element state changes.
 - `getNodeState`/`getLinkState` are not yet exposed as scenario commands or on the Game Master view.

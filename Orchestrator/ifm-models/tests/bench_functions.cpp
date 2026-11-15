@@ -10,8 +10,8 @@ co-simulation of power systems.
 // The PSCC 2026 national case needs about 500 000 signals/s through paths of ~5 elements, i.e. a few million
 // element applications per second. Run: ./bench_functions
 
-#include "DelayFunctions.h"
-#include "DropFunctions.h"
+#include "StochasticDelayFunctions.h"
+#include "StochasticDropFunctions.h"
 
 #include <chrono>
 #include <cstdio>
@@ -42,40 +42,40 @@ void bench(const char* name, F&& apply, int n = 5000000) {
 int main() {
     using namespace ifm;
 
-    FixedDelay fixed(0.1);
+    FixedDelay fixed(0.1);  // core legacy
     bench("FixedDelay (legacy constant)", [&](double t) { BenchInfo i(t); fixed.apply(i); return i.time_received; });
 
-    FixedDelay ramp(TimeFunction::ramp(100.0, 160.0, 0.1, 2.0), true);
+    ifm::TimeVaryingFixedDelay ramp(TimeFunction::ramp(100.0, 160.0, 0.1, 2.0), true);
     bench("FixedDelay (ramp + fifo)", [&](double t) { BenchInfo i(t); ramp.apply(i); return i.time_received; });
 
-    GaussianDelay gauss(0.1, 0.01, 1);
+    GaussianDelay gauss(0.1, 0.01, 1);  // core legacy
     bench("GaussianDelay (legacy)", [&](double t) { BenchInfo i(t); gauss.apply(i); return i.time_received; });
 
-    DistributionDelay lognormal(ShiftedDistribution::lognormal(0.1, 0.03, 0.01), 2, true);
+    ifm::DistributionDelay lognormal(ShiftedDistribution::lognormal(0.1, 0.03, 0.01), 2, true);
     bench("DistributionDelay lognormal + fifo", [&](double t) { BenchInfo i(t); lognormal.apply(i); return i.time_received; });
 
-    DistributionDelay gamma(ShiftedDistribution::fromJson({{"type", "gamma"}, {"mean", 0.1}, {"stddev", 0.03}}), 3);
+    ifm::DistributionDelay gamma(ShiftedDistribution::fromJson({{"type", "gamma"}, {"mean", 0.1}, {"stddev", 0.03}}), 3);
     bench("DistributionDelay gamma", [&](double t) { BenchInfo i(t); gamma.apply(i); return i.time_received; });
 
-    DistributionDelay pareto(ShiftedDistribution::fromJson({{"type", "pareto"}, {"scale", 0.05}, {"alpha", 2.5}}), 4);
+    ifm::DistributionDelay pareto(ShiftedDistribution::fromJson({{"type", "pareto"}, {"scale", 0.05}, {"alpha", 2.5}}), 4);
     bench("DistributionDelay pareto", [&](double t) { BenchInfo i(t); pareto.apply(i); return i.time_received; });
 
-    DistributionDelay varying(ShiftedDistribution::fromJson({{"type", "exponential"}, {"mean", {{"type", "ramp"}, {"start", 100}, {"end", 200}, {"from", 0.1}, {"to", 1.0}}}}), 5);
+    ifm::DistributionDelay varying(ShiftedDistribution::fromJson({{"type", "exponential"}, {"mean", {{"type", "ramp"}, {"start", 100}, {"end", 200}, {"from", 0.1}, {"to", 1.0}}}}), 5);
     bench("DistributionDelay exponential, mean(t)", [&](double t) { BenchInfo i(t); varying.apply(i); return i.time_received; });
 
-    RandomDrop random(0.01, 6);
+    ifm::TimeVaryingRandomDrop random(TimeFunction(0.01), 6);
     bench("RandomDrop (constant rate)", [&](double t) { return random.apply(t) ? 1.0 : 0.0; });
 
-    RandomDrop random_t(TimeFunction::step(300.0, 0.0, 0.3), 7);
+    ifm::TimeVaryingRandomDrop random_t(TimeFunction::step(300.0, 0.0, 0.3), 7);
     bench("RandomDrop (step rate)", [&](double t) { return random_t.apply(t) ? 1.0 : 0.0; });
 
-    GilbertElliottDrop ge(GilbertElliottProcess(100.0, 2.0, TimeFunction(0.0), TimeFunction(1.0), 8));
+    ifm::GilbertElliottDrop ge(GilbertElliottProcess(100.0, 2.0, TimeFunction(0.0), TimeFunction(1.0), 8));
     bench("GilbertElliottDrop", [&](double t) { return ge.apply(t) ? 1.0 : 0.0; });
 
-    GilbertElliottDrop ge_fast(GilbertElliottProcess(0.01, 0.01, TimeFunction(0.1), TimeFunction(0.9), 9));
-    bench("GilbertElliottDrop (10 ms sojourns)", [&](double t) { return ge_fast.apply(t) ? 1.0 : 0.0; });
+    ifm::GilbertElliottDrop ge_fast(GilbertElliottProcess(0.01, 0.01, TimeFunction(0.1), TimeFunction(0.9), 9));
+    bench("ifm::GilbertElliottDrop (10 ms sojourns)", [&](double t) { return ge_fast.apply(t) ? 1.0 : 0.0; });
 
-    OutageRepairDrop outage(OutageRepairProcess(ShiftedDistribution::exponential(3600.0), ShiftedDistribution::lognormal(600.0, 300.0), 10));
+    ifm::OutageRepairDrop outage(OutageRepairProcess(ShiftedDistribution::exponential(3600.0), ShiftedDistribution::lognormal(600.0, 300.0), 10));
     bench("OutageRepairDrop", [&](double t) { return outage.apply(t) ? 1.0 : 0.0; });
 
     return 0;

@@ -1,0 +1,16 @@
+/*
+ Dynamic symbol list of orchestrator_exec (GNU ld --dynamic-list).
+
+ IFM plugins (shared libraries listed in [information_flow_model] plugins, see InformationFlowModel/FunctionRegistry.h)
+ resolve their undefined symbols against the executable: the function registries and the ser20 polymorphic
+ registration machinery, which must be shared so that a plugin's functions are known to the executable and to its
+ dump/replay archives. Only those symbols are exported: exporting everything (ENABLE_EXPORTS / -rdynamic) would make
+ the system libraries loaded by the executable (libcurl, OpenSSL, ...) bind to the executable's statically linked
+ copies of same-named functions (compression libraries, ...), which breaks the ClickHouse HTTP uploads.
+*/
+{
+  extern "C++" {
+    *ifm::*;
+    *ser20::*;
+  };
+};
