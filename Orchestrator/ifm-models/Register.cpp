@@ -12,9 +12,12 @@ co-simulation of power systems.
  * This translation unit is either linked into the orchestrator (bundled models, CMake option IFM_BUNDLE_MODELS) or
  * built into the shared library libifm_models.so and loaded at run time through [information_flow_model] plugins.
  * In both cases the static registrations below run when the code is loaded.
+ *
+ * Every factory first resolves "relative_times" (RelativeTimes.h) against the activation time context.now.
  */
 
 #include "FunctionRegistry.h"
+#include "RelativeTimes.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
 
@@ -36,13 +39,15 @@ std::shared_ptr<DelayFunction> makeDistributionDelay(const ifm::ShiftedDistribut
 
 // --- Delay functions ---------------------------------------------------------------------------------------------------
 
-IFM_REGISTER_DELAY_FUNCTION("fixed", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext&) -> std::shared_ptr<DelayFunction> {
+IFM_REGISTER_DELAY_FUNCTION("fixed", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DelayFunction> {
+        const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
     auto delay = ifm::TimeFunction::fromJson(config.at("delay"));
     if (delay.minValue() < 0) throw std::invalid_argument("Delay function 'fixed': delay must be non-negative");
     return std::make_shared<ifm::TimeVaryingFixedDelay>(delay, fifoOf(config));
 });
 
-IFM_REGISTER_DELAY_FUNCTION("gauss", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DelayFunction> {
+IFM_REGISTER_DELAY_FUNCTION("gauss", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DelayFunction> {
+        const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
     double mean = config.value("mean", 1.0);
     double stddev = config.value("stddev", 1.0);
     double min_delay = config.value("min", 0.0);
@@ -50,13 +55,15 @@ IFM_REGISTER_DELAY_FUNCTION("gauss", kProvider, [](const nlohmann::json& config,
 });
 
 // {"type": "distribution", "distribution": {...}}
-IFM_REGISTER_DELAY_FUNCTION("distribution", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) {
+IFM_REGISTER_DELAY_FUNCTION("distribution", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) {
+        const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
     return makeDistributionDelay(ifm::ShiftedDistribution::fromJson(config.at("distribution")), config, context);
 });
 
 // Shorthand: the distribution type given directly as the delay function type
 #define IFM_REGISTER_DISTRIBUTION_DELAY(name) \
-    IFM_REGISTER_DELAY_FUNCTION(name, kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) { \
+    IFM_REGISTER_DELAY_FUNCTION(name, kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) { \
+        const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now); \
         return makeDistributionDelay(ifm::ShiftedDistribution::fromJson(config), config, context); \
     })
 IFM_REGISTER_DISTRIBUTION_DELAY("normal");
@@ -69,15 +76,18 @@ IFM_REGISTER_DISTRIBUTION_DELAY("weibull");
 
 // --- Drop functions ----------------------------------------------------------------------------------------------------
 
-IFM_REGISTER_DROP_FUNCTION("random", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+IFM_REGISTER_DROP_FUNCTION("random", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+        const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
     return std::make_shared<ifm::TimeVaryingRandomDrop>(ifm::TimeFunction::fromJson(config.at("value")), context.seed);
 });
 
-IFM_REGISTER_DROP_FUNCTION("gilbert_elliott", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+IFM_REGISTER_DROP_FUNCTION("gilbert_elliott", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+        const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
     return std::make_shared<ifm::GilbertElliottDrop>(ifm::GilbertElliottProcess::fromJson(config, context.seed, context.now));
 });
 
-IFM_REGISTER_DROP_FUNCTION("outage_repair", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+IFM_REGISTER_DROP_FUNCTION("outage_repair", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+        const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
     return std::make_shared<ifm::OutageRepairDrop>(ifm::OutageRepairProcess::fromJson(config, context.seed, context.now));
 });
 

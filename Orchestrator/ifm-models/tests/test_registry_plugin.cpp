@@ -157,3 +157,31 @@ TEST(Plugin, E_PluginFunctionsSerialiseThroughTheHostArchives) {
     EXPECT_DOUBLE_EQ(restored->nextAvailabilityTransition(31.0), 40.0);
     EXPECT_EQ(restored->state()["state"], "down");
 }
+
+TEST(Plugin, F_RelativeTimesAreCountedFromActivation) {
+    // A live command activated at t = 300 with an outage "in 5 s for 10 s"
+    auto outage = DropFunctionRegistry::get().create(json{
+        {"type", "outage_repair"}, {"relative_times", true}, {"first_transition_at", 5.0},
+        {"up_duration", {{"type", "exponential"}, {"mean", 1e6}}},
+        {"down_duration", {{"type", "fixed"}, {"value", 10.0}}}
+    }, FunctionContext{11, 300.0});
+    EXPECT_DOUBLE_EQ(outage->nextAvailabilityTransition(300.0), 305.0);
+    EXPECT_TRUE(outage->availableAt(304.9));
+    EXPECT_FALSE(outage->availableAt(305.0));
+    EXPECT_DOUBLE_EQ(outage->nextAvailabilityTransition(305.0), 315.0);
+    EXPECT_TRUE(outage->availableAt(315.0));
+
+    // A delay ramp over the 20 s following activation at t = 40
+    auto ramp = DelayFunctionRegistry::get().create(json{
+        {"type", "fixed"}, {"relative_times", true},
+        {"delay", {{"type", "ramp"}, {"start", 0}, {"end", 20}, {"from", 0.1}, {"to", 1.1}}}
+    }, FunctionContext{1, 40.0});
+    TestInfo before(39.0), middle(50.0), after(70.0);
+    ramp->apply(before);
+    ramp->apply(middle);
+    ramp->apply(after);
+    EXPECT_DOUBLE_EQ(before.time_received, 39.1);
+    EXPECT_DOUBLE_EQ(middle.time_received, 50.6);
+    EXPECT_DOUBLE_EQ(after.time_received, 71.1);
+}
+

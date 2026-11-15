@@ -77,8 +77,24 @@ time (seconds since the start of the simulation):
 `linear` or `hold` pattern.
 
 A contingency is therefore described as a trajectory in the cyber configuration file itself, or pushed at run time
-with the existing `change_network_characteristics` scenario command (the time function is evaluated against the
-simulation clock, so a step at `"time": 300` fires at t = 300 s whatever the moment the command was received).
+with the existing `change_network_characteristics` scenario command. By default the times are simulation times, so a
+step at `"time": 300` fires at t = 300 s whatever the moment the command was received.
+
+For live commands sent by a trainer, `"relative_times": true` at the top of a delay or drop function makes every
+instant an offset from the moment the function takes effect: the command's `t_start`, the current time for an
+immediate command, or 0 in the cyber configuration file. Instants are the `time` of a step, the `start` and `end` of a
+ramp, the `times` of a linear or hold function, the `phase` of a periodic function and `first_transition_at`;
+durations (means, sojourn times, delays) are never shifted. "In 5 s, for 10 s" on a pair of links:
+
+```json
+{"command": "change_network_characteristics",
+ "links": [{"from": "ARP_2", "to": "SCADA"}, {"from": "SCADA", "to": "ARP_2"}], "nodes": [],
+ "drop_function": {"type": "outage_repair", "relative_times": true, "first_transition_at": 5,
+                   "up_duration": {"type": "exponential", "mean": 1000000},
+                   "down_duration": {"type": "fixed", "value": 10}}}
+```
+
+The getters (`get_link_characteristics`, ...) return the function as it was sent, with `relative_times`.
 
 ### 2.3. Delay functions
 
@@ -218,7 +234,40 @@ Host-run notes: the orchestrator spawns Dynawo without inheriting the environmen
 the library path (ICU 70 for the Ubuntu 22.04 Dynawo build) is needed when running outside the container; NATS and
 ClickHouse come from `docker-compose-dependencies.yaml`.
 
-## 6. Known limits and next steps
+## 6. Live Game Master check (2026-11-15)
+
+The training use case: a trainer changes cyber contingencies live through the Game Master interface (NATS subject
+`GameMasterControl.<source>`) while the operator works. Run on the 4-bus example in real time (`speedup = 1`), stock
+`cyber_config.json`, empty scenario file, seed 20261115, bundled models; the commands were sent at the listed
+simulation times by `Orchestrator/ifm-models/tests/live_gm_driver.py`, which records every reply.
+
+| t (s) | Live command | Observed (ClickHouse of the run) |
+|---|---|---|
+| 8 | drop function with a typo in its type | reply `Unknown function type 'outage_repiar'. Available types: ...`; nothing changed, the simulation went on |
+| 12 | outage of both `ARP_2`–`SCADA` links "in 5 s for 10 s" (`relative_times`) | substations 3 and 4 deliver nothing for messages sent in [17, 27); CG to `ARP_2` at 27 |
+| 35 | `get_link_characteristics` | the function as sent, with `relative_times` |
+| 40 | loss on `substation_1` ramping 0 to 0.9 over 20 s (`relative_times`) | delivered share per second falls from 9/10 to 0 or 1/10 between 40 and 60 |
+| 50 | pause, cut `substation_2`, read it back, restore it, resume | change visible at once while paused; CG to `substation_2` at 50, after resume |
+| 65 | `fixed` false on `substation_1` | full delivery again from 65 |
+| 70, 80 | cut then restore `substation_4` (legacy `fixed` drop) | no delivery in [70, 80); CG to `substation_4` at 80 |
+| 85 | `t_start_from_now` 5: outage of `substation_3` 2 s after activation for 5 s | no delivery in [92, 97); CG to `substation_3` at 97 |
+
+The run was repeated on a build with asserts enabled (`-O2` without `NDEBUG`) to detect thread misuse. Before the fix
+below it aborted at t = 80: restoring `substation_4` emitted the CG from the NATS thread
+(`emit() must only be called from the main simulation thread`). The release build, which is what the Docker image
+uses (`CMAKE_BUILD_TYPE` ends up as Release), hides the assert, so the CG and everything subscribed to it ran on the
+NATS thread concurrently with the simulation. The path exists on develop through the legacy `fixed` drop.
+
+Fix (core, three places): a live change of characteristics is applied on the main thread at the current simulation
+time when the simulation runs (`InformationFlowModel::addCharacteristicsToNode/Link`), and at once while it is paused,
+as before; a CG triggered off the main thread is emitted with `emitLater` (`MonitoredPath::updateAvailability`);
+`Orchestrator::isPaused()` was added. After the fix the assert-enabled run completes without error, gives the
+observations of the table, and its `_MeasurementReceived` table is identical to the release run's (8692 rows, same
+hash); the scheduled 4-bus check of section 5 reproduces its earlier hash.
+
+Not covered: the Argus Game Master user interface (commands were sent directly on NATS).
+
+## 7. Known limits and next steps
 
 - The two-state trajectories answer queries up to 60 s in the past of their latest query (`history_window_`);
   a path with more than 60 s of accumulated delay would see the committed state. Make it configurable if needed.
