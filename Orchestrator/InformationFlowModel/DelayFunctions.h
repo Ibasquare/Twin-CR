@@ -29,6 +29,12 @@ class DelayFunction {
 
         virtual void apply(InformationReceived& info) = 0;
 
+        /**
+         * Same as apply(), for delay functions that can also lose the message (a queue with a finite buffer):
+         * returns true if the message is lost. The element calls this one; the default delegates to apply().
+         */
+        virtual bool applyWithLoss(InformationReceived& info) { apply(info); return false; }
+
         /** Live state of the function at simulation time now (for the Game Master view and logs). Empty for memoryless functions. */
         virtual nlohmann::json state(double now) const { (void) now; return nlohmann::json::object(); }
 
