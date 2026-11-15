@@ -1,0 +1,24 @@
+[
+    {
+        "t_start": 50,
+        "command": "change_network_characteristics",
+        "links": [{"from": "ARP_2", "to": "SCADA"}, {"from": "SCADA", "to": "ARP_2"}],
+        "nodes": [],
+        "drop_function": {
+            "type": "outage_repair",
+            "up_duration": {"type": "exponential", "mean": 1000000},
+            "down_duration": {"type": "fixed", "value": 10},
+            "first_transition_at": 55
+        }
+    },
+    {
+        "t_start": 70,
+        "command": "change_network_characteristics",
+        "links": [{"from": "substation_3", "to": "ARP_2"}],
+        "nodes": [],
+        "drop_function": {
+            "type": "random",
+            "value": {"type": "ramp", "start": 70, "end": 90, "from": 0.0, "to": 0.8}
+        }
+    }
+]

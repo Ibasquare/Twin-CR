@@ -130,9 +130,14 @@ void CommunicationElement::rescheduleAvailabilityProcess() {
 }
 
 void CommunicationElement::onAvailabilityCheck(uint64_t generation) {
-    if (generation != availability_generation_ || !drop_function_) return;  // Drop function replaced since scheduling
+    // Runs on the main simulation thread (orchestrator callback). A scenario command may replace the drop function
+    // from another thread (ScenarioHandler applies immediate changes even when the simulation is paused); the
+    // generation counter discards callbacks armed for a previous function, and the local copy keeps the function
+    // alive while it is used (same discipline as propagateInformation, which does not take the IFM mutex either).
+    if (generation != availability_generation_ || !drop_function_) return;
+    std::shared_ptr<DropFunction> drop_function = *drop_function_;
     double now = Orchestrator::get().getCurrentTime();
-    setAvailable((*drop_function_)->availableAt(now));
+    setAvailable(drop_function->availableAt(now));
     rescheduleAvailabilityProcess();
 }
 

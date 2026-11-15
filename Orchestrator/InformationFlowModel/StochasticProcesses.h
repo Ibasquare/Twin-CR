@@ -528,9 +528,15 @@ class TwoStateTrajectory {
          */
         template <class DrawSojourn>
         bool stateAt(double t, DrawSojourn&& draw_sojourn) {
+            size_t drawn = 0;
             while (next_transition_ <= t) {
                 transitions_.push_back(next_transition_);
-                next_transition_ += std::max(draw_sojourn(lastDrawnState()), std::numeric_limits<double>::min());
+                // A sojourn shorter than kMinSojourn has no meaning for the IFM and could stall the loop (adding a
+                // tiny duration to a large time is a no-op in floating point), so it is floored.
+                double sojourn = std::max(draw_sojourn(lastDrawnState()), kMinSojourn);
+                next_transition_ = std::max(next_transition_ + sojourn, std::nextafter(next_transition_, std::numeric_limits<double>::infinity()));
+                if (++drawn > kMaxTransitionsPerQuery)
+                    throw std::runtime_error("TwoStateTrajectory: more than " + std::to_string(kMaxTransitionsPerQuery) + " transitions needed to reach t=" + std::to_string(t) + "; sojourn durations are too short");
             }
             if (t > latest_query_) {
                 latest_query_ = t;
@@ -573,6 +579,10 @@ class TwoStateTrajectory {
         double next_transition_ = std::numeric_limits<double>::infinity();
         double latest_query_ = 0.0;
         double history_window_ = 60.0;
+
+    public:
+        static constexpr double kMinSojourn = 1e-4;              // seconds; bounds the history to 60 s / 1e-4 = 600 000 entries
+        static constexpr size_t kMaxTransitionsPerQuery = 10'000'000;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -685,6 +695,8 @@ class OutageRepairProcess {
         OutageRepairProcess(ShiftedDistribution up_duration, ShiftedDistribution down_duration, uint64_t seed, double start_time = 0.0,
                             bool start_up = true, std::optional<double> first_transition_at = std::nullopt)
             : up_duration_(std::move(up_duration)), down_duration_(std::move(down_duration)), rng_(seed) {
+            if (up_duration_.mean(start_time) <= 0 || down_duration_.mean(start_time) <= 0)
+                throw std::invalid_argument("OutageRepair: up and down durations must have a positive mean");
             double first = first_transition_at.has_value() ? *first_transition_at : start_time + drawDuration(start_up, start_time);
             // The trajectory stores "down" as the true state so that the default-constructed state (false) is "up"
             trajectory_ = TwoStateTrajectory(!start_up, start_time, first);

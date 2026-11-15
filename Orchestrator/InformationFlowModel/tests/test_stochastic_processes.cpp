@@ -363,6 +363,24 @@ TEST(OutageRepair, ScheduledFirstOutageAndNextTransition) {
     EXPECT_GT(process.nextTransitionAfter(150.0), 150.0);
 }
 
+TEST(OutageRepair, DegenerateDurationsCannotStallTheTrajectory) {
+    // A zero repair time is rejected at construction
+    EXPECT_THROW(OutageRepairProcess::fromJson(json{
+        {"up_duration", {{"type", "exponential"}, {"mean", 10.0}}},
+        {"down_duration", {{"type", "fixed"}, {"value", 0.0}}}
+    }, 1), std::invalid_argument);
+    // A time-varying duration that reaches zero later is floored at kMinSojourn and the loop terminates
+    auto process = OutageRepairProcess::fromJson(json{
+        {"up_duration", {{"type", "fixed"}, {"value", {{"type", "step"}, {"time", 5.0}, {"before", 1.0}, {"after", 0.0}}}}},
+        {"down_duration", {{"type", "fixed"}, {"value", 1.0}}}
+    }, 1);
+    EXPECT_NO_THROW(process.isUp(100.0));
+    EXPECT_GT(process.nextTransitionAfter(100.0), 100.0);
+    // Far too many transitions in one query are refused instead of exhausting memory
+    OutageRepairProcess fast(ShiftedDistribution::fixed(TwoStateTrajectory::kMinSojourn), ShiftedDistribution::fixed(TwoStateTrajectory::kMinSojourn), 2);
+    EXPECT_THROW(fast.isUp(1e6), std::runtime_error);
+}
+
 TEST(OutageRepair, StartDownAndSerialisation) {
     auto process = OutageRepairProcess::fromJson(json{
         {"up_duration", {{"type", "weibull"}, {"scale", 500.0}, {"shape", 1.5}}},

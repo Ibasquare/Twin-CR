@@ -3,21 +3,24 @@
         "t_start": 30,
         "command": "change_network_characteristics",
         "links": [],
-        "nodes": ["substation_1", "substation_2", "substation_3", "substation_4"],
-        "characteristics": {
-            "drop_function": {
-                "type": "random",
-                "value": 0.5
-            },
-            "corruption_functions": [
-                {
-                    "type": "RandomNoiseMeasurementCorruption",
-                    "likelihood": 0.1,
-                    "noise_min": -0.001,
-                    "noise_max": 0.001
-                }
-            ]
-        }
+        "nodes": [
+            "substation_1",
+            "substation_2",
+            "substation_3",
+            "substation_4"
+        ],
+        "drop_function": {
+            "type": "random",
+            "value": 0.5
+        },
+        "corruption_functions": [
+            {
+                "type": "RandomNoiseMeasurementCorruption",
+                "likelihood": 0.1,
+                "noise_min": -0.001,
+                "noise_max": 0.001
+            }
+        ]
     },
     {
         "t_start": 20,
