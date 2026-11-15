@@ -1,5 +1,5 @@
 {
-    "_comment": "Variant of cyber_config.json using the stochastic processes of docs/orchestrator/ifm_stochastic_processes.md. Point input_files.cyber_config_file at this file and set [information_flow_model] seed in config.toml to reproduce a run.",
+    "_comment": "Variant of cyber_config.json using the stochastic processes of docs/orchestrator/ifm_stochastic_processes.md. Point input_files.cyber_config_file at this file, input_files.scenario_file at scenarios_stochastic.json and set [information_flow_model] seed in config.toml to reproduce a run (all windows fit the 100 s horizon of 4Bus.jobs).",
     "links_characteristics_by_link_type": [
         {
             "fromtype": "RTU",
@@ -32,12 +32,29 @@
             "totype": "SCADA",
             "delay_function": {
                 "type": "fixed",
-                "delay": {"type": "ramp", "start": 120, "end": 180, "from": 0.1, "to": 1.5},
+                "delay": {
+                    "type": "ramp",
+                    "start": 40,
+                    "end": 60,
+                    "from": 0.1,
+                    "to": 1.0
+                },
                 "fifo": true
             },
             "drop_function": {
                 "type": "random",
-                "value": {"type": "hold", "times": [120, 240], "values": [0.0, 0.2, 0.0]}
+                "value": {
+                    "type": "hold",
+                    "times": [
+                        60,
+                        80
+                    ],
+                    "values": [
+                        0.0,
+                        0.2,
+                        0.0
+                    ]
+                }
             }
         }
     ],
@@ -46,19 +63,61 @@
             "node": "substation_2",
             "drop_function": {
                 "type": "outage_repair",
-                "up_duration": {"type": "exponential", "mean": 36000},
-                "down_duration": {"type": "lognormal", "mean": 60, "stddev": 20},
+                "up_duration": {
+                    "type": "exponential",
+                    "mean": 36000
+                },
+                "down_duration": {
+                    "type": "lognormal",
+                    "mean": 60,
+                    "stddev": 20
+                },
                 "first_transition_at": 30
             }
         }
     ],
     "links": [
-        {"from": "substation_1", "fromtype": "RTU", "to": "ARP_1", "totype": "ARP"},
-        {"from": "substation_2", "fromtype": "RTU", "to": "ARP_1", "totype": "ARP"},
-        {"from": "substation_3", "fromtype": "RTU", "to": "ARP_2", "totype": "ARP"},
-        {"from": "substation_4", "fromtype": "RTU", "to": "ARP_2", "totype": "ARP"},
-        {"from": "ARP_1", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA"},
-        {"from": "ARP_2", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA"},
-        {"from": "SCADA", "fromtype": "SCADA", "to": "Load_2", "totype": "LOAD"}
+        {
+            "from": "substation_1",
+            "fromtype": "RTU",
+            "to": "ARP_1",
+            "totype": "ARP"
+        },
+        {
+            "from": "substation_2",
+            "fromtype": "RTU",
+            "to": "ARP_1",
+            "totype": "ARP"
+        },
+        {
+            "from": "substation_3",
+            "fromtype": "RTU",
+            "to": "ARP_2",
+            "totype": "ARP"
+        },
+        {
+            "from": "substation_4",
+            "fromtype": "RTU",
+            "to": "ARP_2",
+            "totype": "ARP"
+        },
+        {
+            "from": "ARP_1",
+            "fromtype": "ARP",
+            "to": "SCADA",
+            "totype": "SCADA"
+        },
+        {
+            "from": "ARP_2",
+            "fromtype": "ARP",
+            "to": "SCADA",
+            "totype": "SCADA"
+        },
+        {
+            "from": "SCADA",
+            "fromtype": "SCADA",
+            "to": "Load_2",
+            "totype": "LOAD"
+        }
     ]
 }

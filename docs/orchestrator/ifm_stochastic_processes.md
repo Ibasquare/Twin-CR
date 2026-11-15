@@ -153,7 +153,41 @@ ctest --test-dir build-ifm-tests --output-on-failure
 The test project fetches only header-only dependencies and GoogleTest; it does not need NATS, ZMQ, ClickHouse or
 Dynawo. Statistical tests use fixed seeds and tolerances of a few percent with 10⁵ to 10⁶ samples.
 
-## 5. Known limits and next steps
+## 5. End-to-end check on the 4-bus example (2026-11-15)
+
+Run with the natively built `orchestrator_exec --from-toml` on `docs/orchestrator/examples/4Bus` (Dynawo 1.8, horizon
+100 s, coupling step 1 s, `speedup = 5`, `log_all_events = true`), `cyber_config_stochastic.json`,
+`scenarios_stochastic.json` and `[information_flow_model] seed = 20261115`. Configured processes: lognormal + FIFO
+delay and Gilbert-Elliott loss on every RTU to ARP link; on the ARP to SCADA links a delay ramp 0.1 s to 1.0 s
+between t = 40 and 60 s, FIFO, and a 20 % Bernoulli loss on [60, 80); an `outage_repair` on node `substation_2`
+with a first outage at t = 30 s (lognormal repair, mean 60 s); pushed by the scenario file at t = 50 s, an
+`outage_repair` on both `ARP_2`–`SCADA` links down on [55, 65), and at t = 70 s a ramped drop rate 0 to 0.8 on
+`substation_3` to `ARP_2` between 70 and 90 s. Each run: 100 simulated seconds in 22 s wall, no error.
+
+| Check | Result (ClickHouse tables of the run) |
+|---|---|
+| Outage drives availability and CG | `substation_2` delivers nothing on [30, 59.88); one CG to `substation_2` at t = 59.881 s (end of the drawn repair). Both `ARP_2` links are down on [55, 65): `substation_3` and `substation_4` deliver 0 of 95 and 0 of 105 messages per 5 s window there, and one CG to `ARP_2` at exactly t = 65.000 s |
+| Time-varying rate | Deliveries of `substation_3` per 5 s window from t = 70: 88, 68, 54, 29, 17 of 95, then 18 of 95 at the 0.8 plateau (combined with the 20 % loss until 80 s) |
+| Time-varying delay | Mean end-to-end delay of `substation_1`: 0.258 s before 40 s, 0.685 s on the ramp, 1.158 s after 60 s; minimum 0.156 s; no negative delay among 8336 deliveries |
+| FIFO end to end | 0 batch inversions over 343 emission batches (a batch is the set of measurements of a substation emitted at one coupling instant); a later batch is never delivered before an earlier one has fully arrived |
+| Reproducibility | Two runs with the same seed give identical `_MeasurementReceived` tables (8336 rows, same hash of id, topic, time_sent, time_received, value) and identical CGs; a run with seed 20261116 differs (8579 rows in the earlier configuration) |
+| Loss window | All substations deliver 275 to 276 of 350 (or 153 of 190) messages on [60, 80), the configured 20 % |
+
+Two findings for the other tracks:
+
+- **FIFO on batched emissions inflates the delay.** The 4-bus RTUs emit 35 measurements at the same instant; with a
+  jittered FIFO channel every message of the batch waits for the slowest earlier draw, so the batch arrives between
+  0.19 s (the nominal 0.01 + 0.08 + 0.1) and 0.28 s. This is the correct FIFO semantics, but the right model of a
+  batch on a channel is serialisation at the link rate (queueing track B), not independent jitter draws.
+- **Scenario file format.** `change_network_characteristics` reads `delay_function`, `drop_function` and
+  `corruption_functions` at the top level of the command (README 4.3.5). The stock `4Bus/scenarios.json` nested them
+  under a `characteristics` object, which the handler silently ignored; it is fixed on this branch.
+
+Host-run notes: the orchestrator spawns Dynawo without inheriting the environment, so a wrapper script that exports
+the library path (ICU 70 for the Ubuntu 22.04 Dynawo build) is needed when running outside the container; NATS and
+ClickHouse come from `docker-compose-dependencies.yaml`.
+
+## 6. Known limits and next steps
 
 - The two-state trajectories answer queries up to 60 s in the past of their latest query (`history_window_`);
   a path with more than 60 s of accumulated delay would see the committed state. Make it configurable if needed.
