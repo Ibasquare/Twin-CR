@@ -1,0 +1,17 @@
+[
+    {
+        "t_start": 40,
+        "command": "change_network_characteristics",
+        "links": [{"from": "ARP_1", "to": "SCADA"}],
+        "nodes": [],
+        "delay_function": {
+            "type": "queue",
+            "relative_times": true,
+            "link_rate_bps": 256000,
+            "message_size_bytes": 60,
+            "propagation_delay": 0.005,
+            "max_backlog_seconds": 2.0,
+            "background_load": {"type": "linear", "times": [0, 10, 20, 20.001], "values": [0.0, 1.5, 1.5, 0.0]}
+        }
+    }
+]

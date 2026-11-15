@@ -141,7 +141,9 @@ class CommunicationElement {
             }
 
             if (delay_function_) {
-                (*delay_function_)->apply(info);
+                if ((*delay_function_)->applyWithLoss(info)) {
+                    return 1;  // lost by the delay function (e.g. buffer overflow of a queue)
+                }
             }
 
             for (auto& corruption_function : corruption_functions_) {

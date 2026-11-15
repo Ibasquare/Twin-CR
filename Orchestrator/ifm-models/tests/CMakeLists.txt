@@ -78,6 +78,12 @@ target_include_directories(test_delay_drop_functions PRIVATE ${ALL_INCLUDES})
 target_link_libraries(test_delay_drop_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only GTest::gtest_main)
 gtest_discover_tests(test_delay_drop_functions)
 
+# 2b. The queue delay function (track B) against queueing theory and composition along paths
+add_executable(test_queueing test_queueing.cpp)
+target_include_directories(test_queueing PRIVATE ${ALL_INCLUDES})
+target_link_libraries(test_queueing PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only GTest::gtest_main)
+gtest_discover_tests(test_queueing)
+
 # 3. The plugin route: the models built as a shared library (same sources as Orchestrator/ifm-models) loaded with dlopen
 #    by a host that only contains the core registry; the host exports its symbols like orchestrator_exec does.
 add_library(ifm_models_plugin_test SHARED ${MODELS_DIR}/Register.cpp)

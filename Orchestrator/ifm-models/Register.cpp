@@ -20,6 +20,7 @@ co-simulation of power systems.
 #include "RelativeTimes.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
+#include "QueueDelayFunction.h"
 
 #include <nlohmann/json.hpp>
 
@@ -74,6 +75,12 @@ IFM_REGISTER_DISTRIBUTION_DELAY("uniform");
 IFM_REGISTER_DISTRIBUTION_DELAY("pareto");
 IFM_REGISTER_DISTRIBUTION_DELAY("weibull");
 
+// Queue: FIFO servers with link rate or service time, propagation, finite buffer and fluid background load (track B)
+IFM_REGISTER_DELAY_FUNCTION("queue", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DelayFunction> {
+        const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
+    return ifm::QueueDelay::fromJson(config, context.seed, context.now);
+});
+
 // --- Drop functions ----------------------------------------------------------------------------------------------------
 
 IFM_REGISTER_DROP_FUNCTION("random", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
@@ -94,5 +101,5 @@ IFM_REGISTER_DROP_FUNCTION("outage_repair", kProvider, [](const nlohmann::json& 
 // --- Plugin identification -------------------------------------------------------------------------------------------
 
 extern "C" const char* ifm_models_version() {
-    return "ifm-models 0.1 (issue #88, track A)";
+    return "ifm-models 0.2 (issue #88, tracks A and B)";
 }

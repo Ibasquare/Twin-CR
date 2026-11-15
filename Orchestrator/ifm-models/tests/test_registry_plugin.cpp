@@ -185,3 +185,23 @@ TEST(Plugin, F_RelativeTimesAreCountedFromActivation) {
     EXPECT_DOUBLE_EQ(after.time_received, 71.1);
 }
 
+
+TEST(Plugin, G_QueueIsRegisteredAndReportsLosses) {
+    ASSERT_TRUE(DelayFunctionRegistry::get().has("queue"));
+    EXPECT_EQ(DelayFunctionRegistry::get().provider("queue"), "ifm-models");
+    auto queue = DelayFunctionRegistry::get().create(json{
+        {"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 60}, {"max_queue_messages", 2}
+    }, FunctionContext{3, 0.0});
+    TestInfo a(1.0), b(1.0), c(1.0);
+    EXPECT_FALSE(queue->applyWithLoss(a));
+    EXPECT_FALSE(queue->applyWithLoss(b));
+    EXPECT_TRUE(queue->applyWithLoss(c));  // a third message finds two in the element
+    EXPECT_DOUBLE_EQ(a.time_received, 1.0075);
+    EXPECT_DOUBLE_EQ(b.time_received, 1.015);
+    EXPECT_EQ(queue->state()["dropped"], 1);
+    // Legacy delay functions never lose a message through the hook
+    auto fixed = DelayFunctionRegistry::get().create(json{{"type", "fixed"}, {"delay", 0.1}}, kContext);
+    TestInfo d(2.0);
+    EXPECT_FALSE(fixed->applyWithLoss(d));
+    EXPECT_DOUBLE_EQ(d.time_received, 2.1);
+}
