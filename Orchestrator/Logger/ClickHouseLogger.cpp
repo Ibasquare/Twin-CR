@@ -386,7 +386,11 @@ void ClickHouseLogger::pushBuffer(const ClickHouseBinaryBuffer& buffer, const st
         curl_easy_cleanup(curl);
         throw std::runtime_error("curl_easy_escape failed for query: " + query);
     }
-    std::string url = endpoint_ + "?query=" + escaped;
+    // Ask for a synchronous insert whatever the server default. Recent ClickHouse servers enable
+    // async_insert with wait_for_async_insert by default: each insert then waits for the async
+    // buffer flush (adaptive timeout, up to 200 ms). pushTimeUpdate() runs on the main loop,
+    // so that wait slows every period and can halve the pace of a 0.1 s period run (#87).
+    std::string url = endpoint_ + "?query=" + escaped + "&async_insert=0";
     curl_free(escaped);
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
