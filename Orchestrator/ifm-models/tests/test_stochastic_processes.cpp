@@ -449,3 +449,47 @@ TEST(Composition, PathDelayIsTheSumOfElementDelaysAndFifoHoldsEndToEnd) {
     // FIFO only delays messages, so the mean path delay is at least the sum of the element means
     EXPECT_GE(sum / n, expected * 0.99);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Relative times (RelativeTimes.h)
+// ---------------------------------------------------------------------------------------------------------------------
+
+#include "RelativeTimes.h"
+
+TEST(RelativeTimes, AbsoluteConfigsAreUnchanged) {
+    json absolute = {{"type", "fixed"}, {"delay", {{"type", "step"}, {"time", 10}, {"before", 0.1}, {"after", 1.0}}}};
+    EXPECT_EQ(resolveRelativeTimes(absolute, 500.0), absolute);
+    json explicit_false = absolute;
+    explicit_false["relative_times"] = false;
+    EXPECT_EQ(resolveRelativeTimes(explicit_false, 500.0), explicit_false);
+}
+
+TEST(RelativeTimes, InstantsAreShiftedDurationsAreNot) {
+    json outage = {
+        {"type", "outage_repair"}, {"relative_times", true}, {"first_transition_at", 5.0},
+        {"up_duration", {{"type", "exponential"}, {"mean", 1e6}}},
+        {"down_duration", {{"type", "fixed"}, {"value", {{"type", "ramp"}, {"start", 0}, {"end", 60}, {"from", 10}, {"to", 30}}}}}
+    };
+    auto r = resolveRelativeTimes(outage, 200.0);
+    EXPECT_FALSE(r.contains("relative_times"));
+    EXPECT_DOUBLE_EQ(r["first_transition_at"].get<double>(), 205.0);
+    EXPECT_DOUBLE_EQ(r["up_duration"]["mean"].get<double>(), 1e6);                    // a duration
+    EXPECT_DOUBLE_EQ(r["down_duration"]["value"]["start"].get<double>(), 200.0);      // instants of a time function
+    EXPECT_DOUBLE_EQ(r["down_duration"]["value"]["end"].get<double>(), 260.0);
+    EXPECT_DOUBLE_EQ(r["down_duration"]["value"]["from"].get<double>(), 10.0);        // values are not times
+
+    json drop = {{"type", "random"}, {"relative_times", true},
+                 {"value", {{"type", "hold"}, {"times", {0, 30}}, {"values", {0.0, 0.5, 0.0}}}}};
+    auto d = resolveRelativeTimes(drop, 42.0);
+    EXPECT_EQ(d["value"]["times"], json({42.0, 72.0}));
+    auto f = TimeFunction::fromJson(d["value"]);
+    EXPECT_DOUBLE_EQ(f(41.0), 0.0);
+    EXPECT_DOUBLE_EQ(f(50.0), 0.5);
+    EXPECT_DOUBLE_EQ(f(80.0), 0.0);
+
+    json periodic = {{"type", "fixed"}, {"relative_times", true},
+                     {"delay", {{"type", "periodic"}, {"period", 10}, {"interpolation", "hold"}, {"times", {5}}, {"values", {0.1, 1.0}}}}};
+    auto p = TimeFunction::fromJson(resolveRelativeTimes(periodic, 3.0)["delay"]);
+    EXPECT_DOUBLE_EQ(p(3.0 + 2.0), 0.1);   // 2 s after activation: first half of the period
+    EXPECT_DOUBLE_EQ(p(3.0 + 7.0), 1.0);   // 7 s after activation: second half
+}

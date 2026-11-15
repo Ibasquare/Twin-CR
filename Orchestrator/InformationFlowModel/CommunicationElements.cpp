@@ -233,14 +233,21 @@ void MonitoredPath::updateAvailability() {
     }
 
     if (!available_ && all_available) {  // Send CG when path becomes available (and was unavailable before)
-        Orchestrator::get().emit(ControlSent("CG", 0, Orchestrator::get().getCurrentTime(), destination_, path_, "CG",
+        double now = Orchestrator::get().getCurrentTime();
+        ControlSent cg("CG", 0, now, destination_, path_, "CG",
             tase2::Tase2Extension(
                 "CG",
                 tase2::SignalisationType::CG,
                 tase2::CAUSE_SPONTANEOUS,
                 tase2::QUALITY_VALIDITY_GOOD,
                 false
-            )));
+            ));
+        if (Orchestrator::get().isMainThread()) {
+            Orchestrator::get().emit(cg);
+        } else {
+            // Availability changed by a Game Master command applied while paused: emit() is reserved to the main thread
+            Orchestrator::get().emitLater(std::move(cg), now);
+        }
     }
     available_ = all_available;
 }

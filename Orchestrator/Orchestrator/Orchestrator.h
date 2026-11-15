@@ -142,6 +142,9 @@ class Orchestrator {
 
         double getCurrentTime() const { return current_time_; }
 
+        /** True while the simulation is paused (the main thread then processes no event). */
+        bool isPaused() const { return paused_; }
+
         /**
          * True if called from the main simulation thread (the only thread emit() may be called from).
          */
