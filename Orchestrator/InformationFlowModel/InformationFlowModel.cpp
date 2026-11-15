@@ -24,7 +24,12 @@ logger_(logger) {
     std::filesystem::path cyber_config_file = working_dir / get_or_throw<std::string>(config, {"input_files", "cyber_config_file"});
     std::string scada_location = get_or_throw<std::string>(config, {"hmi", "location"});
 
-    network_graph_ = std::make_unique<NetworkGraph>(cyber_config_file, scada_location, cycosim_config);
+    // Optional simulation seed: [information_flow_model] seed = 12345 (same config + same seed => same results)
+    std::optional<uint64_t> global_seed;
+    if (auto seed = get_or_continue<int64_t>(config, {"information_flow_model", "seed"}))
+        global_seed = static_cast<uint64_t>(*seed);
+
+    network_graph_ = std::make_unique<NetworkGraph>(cyber_config_file, scada_location, cycosim_config, global_seed);
 
     if (with_subscriptions) {
         initSubscriptions();

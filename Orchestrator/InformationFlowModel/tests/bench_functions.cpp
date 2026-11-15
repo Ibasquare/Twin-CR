@@ -1,0 +1,82 @@
+/*
+Copyright (c) 2025-2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+// Throughput of the IFM delay and drop functions: messages per second per function, single core.
+// The PSCC 2026 national case needs about 500 000 signals/s through paths of ~5 elements, i.e. a few million
+// element applications per second. Run: ./bench_functions
+
+#include "DelayFunctions.h"
+#include "DropFunctions.h"
+
+#include <chrono>
+#include <cstdio>
+#include <memory>
+
+namespace {
+
+struct BenchInfo : public InformationReceived {
+    BenchInfo(double t) : InformationReceived("TM_1", Value(1.0), t, "SCADA", {}, "topic", std::nullopt, t) {}
+    operator std::string() const override { return "BenchInfo"; }
+    int constexpr getType() const override { return -1; }
+    double getTime() const override { return time_received; }
+    void serialize(ClickHouseBinaryBuffer&) const override {}
+};
+
+template <class F>
+void bench(const char* name, F&& apply, int n = 5000000) {
+    auto start = std::chrono::steady_clock::now();
+    double checksum = 0;
+    for (int i = 0; i < n; i++) checksum += apply(i * 1e-4);
+    auto end = std::chrono::steady_clock::now();
+    double seconds = std::chrono::duration<double>(end - start).count();
+    std::printf("%-44s %8.1f M msg/s   (%5.1f ns/msg, checksum %.3g)\n", name, n / seconds / 1e6, seconds / n * 1e9, checksum);
+}
+
+}  // namespace
+
+int main() {
+    using namespace ifm;
+
+    FixedDelay fixed(0.1);
+    bench("FixedDelay (legacy constant)", [&](double t) { BenchInfo i(t); fixed.apply(i); return i.time_received; });
+
+    FixedDelay ramp(TimeFunction::ramp(100.0, 160.0, 0.1, 2.0), true);
+    bench("FixedDelay (ramp + fifo)", [&](double t) { BenchInfo i(t); ramp.apply(i); return i.time_received; });
+
+    GaussianDelay gauss(0.1, 0.01, 1);
+    bench("GaussianDelay (legacy)", [&](double t) { BenchInfo i(t); gauss.apply(i); return i.time_received; });
+
+    DistributionDelay lognormal(ShiftedDistribution::lognormal(0.1, 0.03, 0.01), 2, true);
+    bench("DistributionDelay lognormal + fifo", [&](double t) { BenchInfo i(t); lognormal.apply(i); return i.time_received; });
+
+    DistributionDelay gamma(ShiftedDistribution::fromJson({{"type", "gamma"}, {"mean", 0.1}, {"stddev", 0.03}}), 3);
+    bench("DistributionDelay gamma", [&](double t) { BenchInfo i(t); gamma.apply(i); return i.time_received; });
+
+    DistributionDelay pareto(ShiftedDistribution::fromJson({{"type", "pareto"}, {"scale", 0.05}, {"alpha", 2.5}}), 4);
+    bench("DistributionDelay pareto", [&](double t) { BenchInfo i(t); pareto.apply(i); return i.time_received; });
+
+    DistributionDelay varying(ShiftedDistribution::fromJson({{"type", "exponential"}, {"mean", {{"type", "ramp"}, {"start", 100}, {"end", 200}, {"from", 0.1}, {"to", 1.0}}}}), 5);
+    bench("DistributionDelay exponential, mean(t)", [&](double t) { BenchInfo i(t); varying.apply(i); return i.time_received; });
+
+    RandomDrop random(0.01, 6);
+    bench("RandomDrop (constant rate)", [&](double t) { return random.apply(t) ? 1.0 : 0.0; });
+
+    RandomDrop random_t(TimeFunction::step(300.0, 0.0, 0.3), 7);
+    bench("RandomDrop (step rate)", [&](double t) { return random_t.apply(t) ? 1.0 : 0.0; });
+
+    GilbertElliottDrop ge(GilbertElliottProcess(100.0, 2.0, TimeFunction(0.0), TimeFunction(1.0), 8));
+    bench("GilbertElliottDrop", [&](double t) { return ge.apply(t) ? 1.0 : 0.0; });
+
+    GilbertElliottDrop ge_fast(GilbertElliottProcess(0.01, 0.01, TimeFunction(0.1), TimeFunction(0.9), 9));
+    bench("GilbertElliottDrop (10 ms sojourns)", [&](double t) { return ge_fast.apply(t) ? 1.0 : 0.0; });
+
+    OutageRepairDrop outage(OutageRepairProcess(ShiftedDistribution::exponential(3600.0), ShiftedDistribution::lognormal(600.0, 300.0), 10));
+    bench("OutageRepairDrop", [&](double t) { return outage.apply(t) ? 1.0 : 0.0; });
+
+    return 0;
+}

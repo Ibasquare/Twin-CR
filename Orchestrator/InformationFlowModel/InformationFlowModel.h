@@ -95,6 +95,16 @@ class InformationFlowModel {
             return network_graph_->getNodeConfig(node_name);
         }
 
+        nlohmann::json getNodeState(const std::string& node_name) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return network_graph_->getNodeState(node_name);
+        }
+
+        nlohmann::json getLinkState(const std::string& source, const std::string& destination) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return network_graph_->getLinkState(source, destination);
+        }
+
         nlohmann::json getPathConfig(const std::string& source, const std::string& destination) {
             std::lock_guard<std::mutex> lock(mutex_);
             return network_graph_->getPathConfig(source, destination);
