@@ -14,6 +14,8 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 
 import { executeSSERequest } from "@/services/http-client";
 
+const bytes = (s: string) => new TextEncoder().encode(s);
+
 describe("executeSSERequest", () => {
   it.effect("should read SSE stream and encode correctly", () =>
     Effect.gen(function* () {
@@ -22,14 +24,14 @@ describe("executeSSERequest", () => {
           const channel = args.onEvent;
 
           setTimeout(
-            () => channel.onmessage('data: {"data": "chunk1"}\n\n'),
+            () => channel.onmessage(bytes('data: {"data": "chunk1"}\n\n')),
             10,
           );
           setTimeout(
-            () => channel.onmessage('data: {"data": "chunk2"}\n\n'),
+            () => channel.onmessage(bytes('data: {"data": "chunk2"}\n\n')),
             20,
           );
-          setTimeout(() => channel.onmessage("[CLOSE]"), 30);
+          setTimeout(() => channel.onmessage({ type: "end" }), 30);
         }
       });
 
@@ -52,12 +54,16 @@ describe("executeSSERequest", () => {
     }),
   );
 
-  it.effect("should propagate error if stream emits ERROR", () =>
+  it.effect("should propagate a terminal error", () =>
     Effect.gen(function* () {
       mockIPC((cmd, args: any) => {
         if (cmd === "sse") {
           const channel = args.onEvent;
-          setTimeout(() => channel.onmessage("ERROR: Connection lost"), 10);
+          setTimeout(
+            () =>
+              channel.onmessage({ type: "error", message: "Connection lost" }),
+            10,
+          );
         }
       });
 
@@ -68,7 +74,40 @@ describe("executeSSERequest", () => {
 
       expect(err._tag).toBe("ResponseError");
       expect(String((err as HttpClientError.ResponseError).cause)).toContain(
-        "ERROR: Connection lost",
+        "Connection lost",
+      );
+    }),
+  );
+
+  it.effect("ignores messages after the terminal error", () =>
+    Effect.gen(function* () {
+      mockIPC((cmd, args: any) => {
+        if (cmd === "sse") {
+          const channel = args.onEvent;
+          setTimeout(() => {
+            channel.onmessage({
+              type: "error",
+              message: "API request failed with status 404: ",
+              status: 404,
+            });
+            // Must not throw on the already errored stream.
+            channel.onmessage({ type: "end" });
+            channel.onmessage(bytes("data: late\n\n"));
+          }, 10);
+        }
+      });
+
+      const req = HttpClientRequest.get("https://api.test/stream");
+      const res = yield* executeSSERequest(
+        "client-1",
+        "req-err-close",
+        req,
+        {},
+      );
+
+      const err = yield* Effect.flip(Stream.runCollect(res.stream));
+      expect(String((err as HttpClientError.ResponseError).cause)).toContain(
+        "(HTTP 404)",
       );
     }),
   );

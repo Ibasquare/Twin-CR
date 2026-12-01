@@ -19,6 +19,11 @@ export {
   fetchManifestsFromRust,
 } from "./http-service/utils";
 export {
+  FetchRequestError,
+  sseData,
+  sseJsonStream,
+} from "./sse";
+export {
   ExtensionNotFoundError,
   TauriInvokeError,
 } from "./http-service/errors";

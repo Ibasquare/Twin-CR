@@ -58,6 +58,54 @@ const concatUint8Arrays = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
   return result;
 };
 
+/** Terminal message of a streamed body (Rust `StreamChunk`), sent after the raw chunks. */
+type StreamChunk =
+  | { type: "end" }
+  | { type: "error"; message: string; status?: number };
+
+/**
+ * A channel receiving a response body from Rust (raw chunks, then one
+ * `StreamChunk`) and the stream of its bytes. Cancelling the stream cancels the
+ * request; messages after the terminal one are ignored.
+ */
+const makeBodyStream = (clientId: string, reqId: string) => {
+  const channel = new Channel<ArrayBuffer | Uint8Array | StreamChunk>();
+  let isStreamAborted = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      channel.onmessage = (msg) => {
+        if (isStreamAborted) return;
+        if (msg instanceof ArrayBuffer) {
+          controller.enqueue(new Uint8Array(msg));
+        } else if (ArrayBuffer.isView(msg)) {
+          controller.enqueue(
+            new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength),
+          );
+        } else if (msg.type === "end") {
+          isStreamAborted = true;
+          controller.close();
+        } else {
+          isStreamAborted = true;
+          const status =
+            msg.status === undefined ? "" : ` (HTTP ${msg.status})`;
+          controller.error(
+            new TypeError(
+              `Failed to read response body${status}: ${msg.message}`,
+            ),
+          );
+        }
+      };
+    },
+    cancel() {
+      isStreamAborted = true;
+      invoke("cancel_http_request", { clientId, reqId }).catch(() => {});
+    },
+  });
+
+  return { channel, stream };
+};
+
 export const executeSSERequest = (
   clientId: string,
   reqId: string,
@@ -65,40 +113,17 @@ export const executeSSERequest = (
   headers: Record<string, string>,
 ) =>
   Effect.sync(() => {
-    const channel = new Channel<string>();
-    let isStreamAborted = false;
-    const encoder = new TextEncoder();
+    const { channel, stream } = makeBodyStream(clientId, reqId);
 
-    const stream = new ReadableStream({
-      start(controller) {
-        channel.onmessage = (event) => {
-          if (isStreamAborted) return;
-
-          if (event === "[CLOSE]") {
-            controller.close();
-          } else if (event.startsWith("ERROR: ")) {
-            controller.error(new Error(event));
-          } else {
-            // Receive a W3C standart SSE (data:, id:, \n\n)
-            controller.enqueue(encoder.encode(event));
-          }
-        };
-
-        invoke("sse", {
-          clientId,
-          reqId,
-          endpoint: request.url,
-          headers,
-          onEvent: channel,
-        }).catch((error) => {
-          if (!isStreamAborted) controller.error(error);
-        });
-      },
-      cancel() {
-        isStreamAborted = true;
-        invoke("cancel_http_request", { clientId, reqId }).catch(() => {});
-      },
-    });
+    invoke("sse", {
+      clientId,
+      reqId,
+      endpoint: request.url,
+      headers,
+      onEvent: channel,
+    }).catch((error) =>
+      channel.onmessage({ type: "error", message: String(error) }),
+    );
 
     return HttpClientResponse.fromWeb(
       request,
@@ -262,38 +287,7 @@ export const executeStandardRequest = (
       bodyPayload = new Uint8Array();
     }
 
-    const channel = new Channel<
-      | ArrayBuffer
-      | Uint8Array
-      | { type: "end" }
-      | { type: "error"; message: string }
-    >();
-    let isStreamAborted = false;
-
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        channel.onmessage = (msg: any) => {
-          if (isStreamAborted) return;
-          if (msg instanceof ArrayBuffer) {
-            controller.enqueue(new Uint8Array(msg));
-          } else if (ArrayBuffer.isView(msg)) {
-            controller.enqueue(
-              new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength),
-            );
-          } else if (msg.type === "end") {
-            controller.close();
-          } else {
-            controller.error(
-              new TypeError(`Failed to read response body: ${msg.message}`),
-            );
-          }
-        };
-      },
-      cancel() {
-        isStreamAborted = true;
-        invoke("cancel_http_request", { clientId, reqId }).catch(() => {});
-      },
-    });
+    const { channel, stream } = makeBodyStream(clientId, reqId);
 
     const { status, headers: responseHeaders } = yield* Effect.tryPromise({
       try: () =>

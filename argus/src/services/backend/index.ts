@@ -7,3 +7,4 @@ co-simulation of power systems.
 */
 
 export * from "./service";
+export * from "./fetchClient";

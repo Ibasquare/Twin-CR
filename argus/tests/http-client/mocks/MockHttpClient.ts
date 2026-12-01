@@ -88,9 +88,15 @@ export class MockHttpClient implements ResettableMock {
     const { onEvent } = args;
     if (onEvent && typeof onEvent.onmessage === "function") {
       events.forEach((evt, idx) => {
-        setTimeout(() => onEvent.onmessage(evt), 5 * (idx + 1));
+        setTimeout(
+          () => onEvent.onmessage(new TextEncoder().encode(evt)),
+          5 * (idx + 1),
+        );
       });
-      setTimeout(() => onEvent.onmessage("[CLOSE]"), 5 * (events.length + 1));
+      setTimeout(
+        () => onEvent.onmessage({ type: "end" }),
+        5 * (events.length + 1),
+      );
       return null;
     }
 
@@ -99,9 +105,12 @@ export class MockHttpClient implements ResettableMock {
 
     if (eventEmitter) {
       events.forEach((evt, idx) => {
-        setTimeout(() => eventEmitter(`${evt}\n\n`), 5 * (idx + 1));
+        setTimeout(
+          () => eventEmitter(new TextEncoder().encode(`${evt}\n\n`)),
+          5 * (idx + 1),
+        );
       });
-      setTimeout(() => eventEmitter("[CLOSE]"), 5 * (events.length + 1));
+      setTimeout(() => eventEmitter({ type: "end" }), 5 * (events.length + 1));
     }
     return null; // Result<()> in Rust
   }

@@ -12,11 +12,11 @@ use tauri::{ipc::InvokeResponseBody, AppHandle, Manager, State};
 use tokio_util::codec::{BytesCodec, FramedRead};
 
 use crate::{
-    channel::manager::{ChannelGuard, ChannelTaskManager},
+    channel::manager::ChannelTaskManager,
     http::{
         error::Error,
         types::{HttpResponseHead, MultipartManifest, MultipartResponsePayload},
-        utils::stream_http_response,
+        utils::{forward_body, stream_http_response},
     },
     http_client::utils::{
         client_manager::ClientManager,
@@ -113,11 +113,11 @@ pub async fn sse(
     req_id: String,
     endpoint: String,
     mut headers: HashMap<String, String>,
-    on_event: tauri::ipc::Channel<String>,
+    on_event: tauri::ipc::Channel<InvokeResponseBody>,
 ) -> Result<()> {
     let manager_arc = task_manager.inner().clone();
     let channel_id = on_event.id();
-    let mut cancel_rx = task_manager.register(&on_event);
+    let cancel_rx = task_manager.register(&on_event);
 
     let (client, endpoint) = prepare_request(
         &app_handle,
@@ -128,40 +128,15 @@ pub async fn sse(
     )
     .await?;
 
-    let mut response_rx = client.sse(req_id.clone(), endpoint, headers).await?;
-
-    tokio::spawn(async move {
-        let _guard = ChannelGuard {
-            channel_id,
-            manager: Arc::new(manager_arc),
-        };
-
-        loop {
-            tokio::select! {
-                _ = &mut cancel_rx => {
-                    log::info!(target: "HTTP_SSE", "SSE stream cancelled manually for {}.", req_id);
-                    break;
-                }
-                maybe_result = response_rx.recv() => {
-                    match maybe_result {
-                        Some(Ok(bytes)) => {
-                            let text = String::from_utf8_lossy(&bytes).to_string();
-                            if on_event.send(text).is_err() {
-                                log::info!(target: "HTTP_SSE", "Frontend disconnected (F5/Reload). Terminating {}.", req_id);
-                                break;
-                            }
-                        }
-                        _ => {
-                            let _ = on_event.send("ERROR: Stream closed".to_string());
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        let _ = on_event.send("[CLOSE]".to_string());
-    });
+    let response_rx = client.sse(req_id.clone(), endpoint, headers).await?;
+    forward_body(
+        manager_arc,
+        channel_id,
+        cancel_rx,
+        req_id,
+        response_rx,
+        on_event,
+    );
 
     Ok(())
 }

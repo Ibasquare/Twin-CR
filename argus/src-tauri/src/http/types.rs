@@ -39,11 +39,31 @@ impl TryFrom<crate::http_client::types::TauriHttpResponse> for tauri::ipc::Respo
     }
 }
 
+/// Terminal message of a streamed response body, sent as JSON after the raw chunks.
 #[derive(serde::Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum StreamChunk {
     End,
-    Error { message: String },
+    Error {
+        message: String,
+        /// HTTP status when the server rejected the request (e.g. an SSE reconnection).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
+    },
+}
+
+impl StreamChunk {
+    pub fn error(e: &crate::http_client::utils::http_client::error::Error) -> Self {
+        use crate::http_client::utils::http_client::error::Error;
+        let status = match e {
+            Error::ApiError { status, .. } => Some(*status),
+            _ => None,
+        };
+        Self::Error {
+            message: e.to_string(),
+            status,
+        }
+    }
 }
 
 #[derive(serde::Serialize)]

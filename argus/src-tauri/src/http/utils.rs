@@ -11,7 +11,7 @@ use tauri::{ipc::InvokeResponseBody, AppHandle};
 
 use crate::{
     channel::manager::{ChannelGuard, ChannelTaskManager},
-    http::types::HttpResponseHead,
+    http::types::{HttpResponseHead, StreamChunk},
     http_client::utils::{
         client_manager::ClientManager,
         http_client::{Client, Connected},
@@ -168,7 +168,7 @@ pub async fn stream_http_response(
 ) -> Result<super::types::HttpResponseHead> {
     let manager_arc = task_manager.clone();
     let channel_id = on_chunk.id();
-    let mut cancel_rx = task_manager.register(&on_chunk);
+    let cancel_rx = task_manager.register(&on_chunk);
 
     let http_response = response_rx
         .await
@@ -179,15 +179,37 @@ pub async fn stream_http_response(
         headers: http_response.headers,
     };
 
-    let mut body_rx = http_response.body_rx;
+    forward_body(
+        manager_arc,
+        channel_id,
+        cancel_rx,
+        req_id,
+        http_response.body_rx,
+        on_chunk,
+    );
 
+    Ok(head)
+}
+
+/// Forwards `body_rx` to `on_chunk` as raw bytes, then one terminal `StreamChunk` as JSON
+/// (unless cancelled or the frontend is gone).
+pub fn forward_body(
+    manager: ChannelTaskManager,
+    channel_id: u32,
+    mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    req_id: String,
+    mut body_rx: tokio::sync::mpsc::Receiver<
+        crate::http_client::utils::http_client::error::Result<bytes::Bytes>,
+    >,
+    on_chunk: tauri::ipc::Channel<InvokeResponseBody>,
+) {
     tokio::spawn(async move {
         let _guard = ChannelGuard {
             channel_id,
-            manager: Arc::new(manager_arc),
+            manager: Arc::new(manager),
         };
 
-        let mut error_msg: Option<String> = None;
+        let mut terminal_chunk = StreamChunk::End;
 
         loop {
             tokio::select! {
@@ -208,7 +230,7 @@ pub async fn stream_http_response(
                         }
                         Some(Err(e)) => {
                             log::warn!(target: "HTTP", "Stream chunk error for {}: {}", req_id, e);
-                            error_msg = Some(e.to_string());
+                            terminal_chunk = StreamChunk::error(&e);
                             break;
                         }
                         None => break,
@@ -217,14 +239,8 @@ pub async fn stream_http_response(
             }
         }
 
-        let terminal_chunk = match error_msg {
-            Some(message) => super::types::StreamChunk::Error { message },
-            None => super::types::StreamChunk::End,
-        };
         if let Ok(json) = serde_json::to_string(&terminal_chunk) {
             let _ = on_chunk.send(InvokeResponseBody::Json(json));
         }
     });
-
-    Ok(head)
 }
