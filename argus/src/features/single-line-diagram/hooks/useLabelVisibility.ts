@@ -32,11 +32,12 @@ export const useLabelVisibility = (props: UseLabelVisibilityProps) => {
       });
 
     svg
-      .querySelectorAll<SVGTextElement>("g.sld-feeder-info text.sld-label")
+      .querySelectorAll<SVGTextElement>("text.sld-label")
       .forEach((el) => {
-        if (!el.textContent?.startsWith("M:")) return;
-        const group = el.closest<SVGGElement>("g.sld-feeder-info");
-        if (group) group.style.display = showMeasurement ? "" : "none";
+        const label = el.textContent ?? "";
+        if (!label.startsWith("📡 ") && !label.startsWith("M:")) return;
+        const target = el.closest<SVGGElement>("g.sld-feeder-info") ?? el;
+        target.style.display = showMeasurement ? "" : "none";
       });
   });
 };

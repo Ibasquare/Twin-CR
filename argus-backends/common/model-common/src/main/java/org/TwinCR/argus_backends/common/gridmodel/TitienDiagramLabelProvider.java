@@ -37,6 +37,8 @@ import com.powsybl.iidm.network.ThreeSides;
 import com.powsybl.iidm.network.ThreeWindingsTransformer;
 import com.powsybl.iidm.network.TwoSides;
 import com.powsybl.iidm.network.VoltageLevel;
+import com.powsybl.iidm.network.extensions.Measurement;
+import com.powsybl.iidm.network.extensions.Measurements;
 import com.powsybl.sld.layout.LayoutParameters;
 import com.powsybl.sld.library.SldComponentLibrary;
 import com.powsybl.sld.model.coordinate.Direction;
@@ -129,6 +131,18 @@ public class TitienDiagramLabelProvider extends AbstractLabelProvider {
                         new LabelPosition("VOLTAGE_LABEL", -40, 9, false, 0),
                         null
                     ));
+                    if (withMeasurementLabelProvider) {
+                        Measurements<?> measurements = (Measurements<?>) bbs.getExtension(Measurements.class);
+                        if (measurements != null) {
+                            measurements.getMeasurements(Measurement.Type.VOLTAGE).stream().findFirst()
+                                .ifPresent(measurement -> nodeLabels.add(new NodeLabel(
+                                    MeasurementLabelProvider.MEASUREMENT_LABEL_PREFIX
+                                        + valueFormatter.formatVoltage(measurement.getValue(), "kV"),
+                                    new LabelPosition("MEASUREMENT_VOLTAGE_LABEL", -40, 21, false, 0),
+                                    measurement.getId()
+                                )));
+                        }
+                    }
                 }
             }
         }

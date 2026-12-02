@@ -440,7 +440,8 @@ public abstract class ApiServerCommon {
             if (showMeasurements) {
                 layoutParameters
                     .setSpaceForFeederInfos(120)  // Even more room for measurements
-                    .setCellWidth(70);
+                    .setCellWidth(70)
+                    .setVerticalSpaceBus(37);     // 25 (default) + 12: room for the measured busbar voltage row
             }
 
             SldParameters params = new SldParameters()
