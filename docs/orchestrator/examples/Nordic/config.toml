@@ -18,7 +18,7 @@ automata_commands = ["python tcp_blocker.py"]
 
 [master]
 period = 0.1
-speedup = 1
+speedup = 5
 myEnvDynawo_path = "/home/orchestrator/simulators/dynawo/dynawo.sh"
 
 [input_files]

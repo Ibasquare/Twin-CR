@@ -248,7 +248,7 @@ SCENARIOS = [
         "scenario_id": "Nordic.dsl",
         "start_time": 0,
         "stop_time": 200,
-        "timeout": 500,  # Cannot run in x5 speed on github (2vCPU machine), actually, sometimes even too slow
+        "timeout": 120,  # 200 s at speedup 5 takes ~41 s on 2 vCPUs (github runner), x3 margin
         "variables": ["NETWORK_L4032-4044_breaker1_state_value", "NETWORK_L4032-4044_breaker2_state_value", "NETWORK_4047_401_U_value",
             "NETWORK_L4011-4012_iS1ToS2Side1_value",
             "NETWORK_L4011-4012_iS2ToS1Side2_value",
