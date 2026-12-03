@@ -202,6 +202,24 @@ export async function deleteNode(
 
 // TEMPLATES
 
+/** Resources of the session services set by a template: service -> setting (cpu, memory, memory_max, java_opts) -> value */
+export type SessionResources = Record<string, Record<string, string>>;
+
+export interface SessionResourceDefaults {
+  services: string[];
+  /** Services that also take java_opts */
+  java_services: string[];
+  /** Defaults of the session job; an empty java_opts is the default of the image */
+  defaults: SessionResources;
+}
+
+/** Services whose resources a template can set ([resources.<service>] of its config.toml), with their defaults */
+export async function getSessionResourceDefaults(): Promise<SessionResourceDefaults> {
+  return apiFetch(`${getArgusConfig().session_manager_url}/templates/session_resources`, {
+    method: "GET",
+  });
+}
+
 export async function getTemplateDetails(
   template_id: number,
 ): Promise<TemplateDetails> {
@@ -225,6 +243,7 @@ export async function createTemplate(
   otherFiles: File[] = [],
   automataCommands: string[] = [],
   synopticFiles: { relativePath: string; file: File }[] = [],
+  resources: SessionResources = {},
 ) {
   const formData = new FormData();
   formData.append("template_name", templateName);
@@ -253,6 +272,9 @@ export async function createTemplate(
   for (const { relativePath, file } of synopticFiles) {
     formData.append("synoptic_files", file);
     formData.append("synoptic_relative_paths", relativePath);
+  }
+  if (Object.keys(resources).length > 0) {
+    formData.append("resources", JSON.stringify(resources));
   }
 
   return apiFetch(

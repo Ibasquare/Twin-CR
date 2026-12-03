@@ -14,3 +14,5 @@ retry_join = ["{{ hostvars[groups['nomad_servers'][0]]['ansible_facts']['default
 ui_config {
   enabled = true
 }
+
+enable_local_script_checks = true

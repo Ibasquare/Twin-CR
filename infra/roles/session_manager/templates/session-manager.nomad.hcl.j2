@@ -1,0 +1,120 @@
+# Session manager of the infrastructure (session-manager/docker-compose-session-manager.yaml with compose): sessions
+# are Nomad jobs that it submits (NOMAD_ADDR set). Same port as with compose (8090, published by the dev cluster), and
+# routed by Traefik (see the service tags).
+job "session-manager" {
+  datacenters = ["dc1"]
+  type        = "service"
+
+  group "session-manager" {
+    count = 1
+
+    # Its SQLite database is on this node, next to Keycloak, Garage and the Nomad server
+    constraint {
+      attribute = "${node.class}"
+      value     = "control-plane"
+    }
+
+    vault {
+      role = "nomad-workloads"
+    }
+
+    network {
+      mode = "host"
+      port "http" {
+        static = 8090
+      }
+    }
+
+    service {
+      name     = "session-manager"
+      port     = "http"
+      provider = "consul"
+
+      # <public_url>/lobby (prefix removed), and plain HTTP on the lobby-api entrypoint of Traefik (port 8000)
+      tags = [
+        "traefik.enable=true",
+        "traefik.http.routers.session-manager.rule=Host(`{{ public_host }}`) && PathPrefix(`/lobby`)",
+        "traefik.http.routers.session-manager.entrypoints=web,websecure",
+        "traefik.http.routers.session-manager.tls=true",
+        "traefik.http.routers.session-manager.service=session-manager",
+        "traefik.http.routers.session-manager.middlewares=strip-lobby",
+        "traefik.http.middlewares.strip-lobby.stripprefix.prefixes=/lobby",
+        "traefik.http.routers.session-manager-api.rule=PathPrefix(`/`)",
+        "traefik.http.routers.session-manager-api.entrypoints=lobby-api",
+        "traefik.http.routers.session-manager-api.service=session-manager",
+        "traefik.http.services.session-manager.loadbalancer.server.port=${NOMAD_PORT_http}"
+      ]
+
+      check {
+        type     = "script"
+        task     = "session-manager"
+        command  = "bash"
+        args     = ["/home/session-manager/healthcheck.sh"]
+        interval = "5s"
+        timeout  = "5s"
+      }
+    }
+
+    task "session-manager" {
+      driver = "docker"
+
+      # NOMAD_TOKEN: workload identity, granted the session-manager ACL policy (see the session_manager role)
+      identity {
+        env = true
+      }
+
+      template {
+        data        = <<EOT
+{% raw %}
+{{ with secret "secret/data/garage" }}
+AWS_ACCESS_KEY_ID="{{ .Data.data.access_key }}"
+AWS_SECRET_ACCESS_KEY="{{ .Data.data.secret_key }}"
+{{ end }}
+{% endraw %}
+EOT
+        destination = "secrets/s3.env"
+        env         = true
+      }
+
+      env {
+        DB_URL                = "sqlite:////data/database.db"
+        SESSION_MANAGER_PORT  = "${NOMAD_PORT_http}"
+        NOMAD_ADDR            = "http://${attr.unique.network.ip-address}:4646"
+        KEYCLOAK_INTERNAL_URL = "http://${attr.unique.network.ip-address}:8081"
+        KEYCLOAK_REALM        = "twincr"
+        KEYCLOAK_CLIENT_ID    = "session-manager-client"
+        GARAGE_HOST           = "${attr.unique.network.ip-address}"
+        GARAGE_PORT           = "3900"
+        BUCKET                = "context-library"
+        # Traefik routes of the session jobs, given to Argus when joining a session
+        SESSION_PUBLIC_URL    = "{{ public_url }}/sessions"
+        # Registry and Garage of this cluster for the session jobs (their defaults are those of the Docker backend)
+        SESSION_JOB_VARIABLES = "registry = \"{{ ansible_facts['default_ipv4']['address'] }}:5000\"\ngarage_endpoint = \"http://{{ ansible_facts['default_ipv4']['address'] }}:3900\""
+        # Traefik on this node (host network), to wait at launch until the routes of the session are live
+        SESSION_ROUTER_URL    = "https://127.0.0.1"
+      }
+
+      config {
+        image        = "{{ ansible_facts['default_ipv4']['address'] }}:5000/session-manager:latest"
+        # Pushed again under the same tag by infra:push
+        force_pull   = true
+        network_mode = "host"
+        ports        = ["http"]
+        volumes      = [
+          "/opt/twincr/session-manager/data:/data",
+{% if session_manager_rules.stat.isdir | default(false) %}
+          # Extra Dynawo model rules (EXTRA_RULES_PATH), see session_manager_rules_dir
+          "/opt/twincr/session-manager/dynawo_rules:/home/session-manager/dynawo_rules:ro",
+{% endif %}
+        ]
+      }
+
+      resources {
+        cpu        = 300
+        # memory_max: pypowsybl heap when creating a template (see session_manager_memory_max)
+        memory     = {{ session_manager_memory }}
+        memory_max = {{ session_manager_memory_max }}
+      }
+    }
+  }
+}

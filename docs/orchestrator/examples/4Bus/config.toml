@@ -75,3 +75,18 @@ sliders = []
 
 [game_master.plot_data]
 Voltages = ["NETWORK_B1_U_value", "NETWORK_B2_U_value", "NETWORK_B3_U_value", "NETWORK_B4_U_value"]
+
+# Resources of the session services in the Nomad infrastructure (ignored by docker compose)
+[resources.twincr-core]
+memory = 1024
+
+[resources.argus-scada]
+memory = 1024
+java_opts = "-Xmx1g"
+
+[resources.argus-gm]
+memory = 512
+java_opts = "-Xmx1g"
+
+[resources.clickhouse]
+memory = 1024

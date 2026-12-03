@@ -192,6 +192,11 @@ You can build Argus Windows executable by running :
 Note that this operation takes time. Resulting exe (`argus-debug.exe`, `argus-release.exe`) and installers (`argus_x64-debug-setup.exe`, `argus_x64-release-setup.exe`) are placed in the `Windows` directory.
 Argus uses default URLs for some services, stored in a config.json file (by default, localhost is used). See argus/README.md.
 
+## Multi-session infrastructure (Nomad)
+
+To run several simulation sessions at once, Twin-CR can be deployed on a Nomad cluster, locally (`mise run infra`) or
+on remote machines: see [docs/infra/README.md](docs/infra/README.md).
+
 ## Multi machine setup
 
 It is possible to run the services on one machine and to join a session from another machine.
@@ -264,7 +269,7 @@ pytest tests/nrt.py -vv -s 2>&1 | tee tests/nrt.log
 |                 | 3900     | S3 HTTP API     |
 |                 | 3903     | S3 WEB API      |
 | Session manager | 8090     | FastAPI server  |
-| Keycloak        | 8443     | HTTP API        |
+| Keycloak        | 443      | HTTP API        |
 
 ### Session
 
