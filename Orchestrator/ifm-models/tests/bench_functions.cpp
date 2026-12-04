@@ -93,7 +93,7 @@ int main() {
     // Out of order: two interleaved sources, the second one 30 ms later at the element
     auto shared = ifm::QueueDelay::fromJson({{"type", "queue"}, {"link_rate_bps", 100e6}, {"message_size_bytes", 600}}, 14, 0.0);
     int k = 0;
-    bench("Queue, out-of-order arrivals", [&](double t) { BenchInfo i(t + ((k++ & 1) ? 0.03 : 0.0)); shared->applyWithLoss(i); return i.time_received; });
+    bench("Queue, out-of-order arrivals", [&](double t) { BenchInfo i(t); if (k++ & 1) i.time_received += 0.03; shared->applyWithLoss(i); return i.time_received; });
 
     return 0;
 }

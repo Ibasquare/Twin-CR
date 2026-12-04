@@ -11,9 +11,10 @@ Sends change_network_characteristics and getter commands on GameMasterControl.Tr
 as a trainer would during a session, and prints each reply as one JSON line. The simulation time comes from the
 orchestrator's "time" NATS subject.
 
-Usage: python3 live_gm_driver.py nats://localhost:4222 > driver.jsonl
-Run it next to orchestrator_exec --from-toml on docs/orchestrator/examples/4Bus with cyber_config.json, an empty
-scenario file and speedup = 1; see docs/orchestrator/ifm_stochastic_processes.md, section 5.
+Usage: python3 live_gm_driver.py nats://localhost:4222 [legacy|queue] > driver.jsonl
+Run it next to orchestrator_exec --from-toml on docs/orchestrator/examples/4Bus with an empty scenario file and
+speedup = 1: plan "legacy" with cyber_config.json, plan "queue" with cyber_config_queueing.json; see
+docs/orchestrator/ifm_stochastic_processes.md, section 5.
 """
 
 import asyncio
@@ -76,7 +77,38 @@ PLAN = [
 ]
 
 
-async def main(url: str) -> None:
+# Second plan, for cyber_config_queueing.json (link queues): the trainer floods a link and changes message sizes live
+ARP1_TO_SCADA = [{"from": "ARP_1", "to": "SCADA"}]
+QUEUE_PLAN = [
+    (20, "Q0 unknown class of message in the sizes", {
+        "command": "change_network_characteristics", "nodes": [], "links": ARP1_TO_SCADA,
+        "delay_function": {"type": "queue", "update": True, "message_sizes_bytes": {"TX": 10}},
+    }),
+    (25, "Q1 update on a node that has no queue", {
+        "command": "change_network_characteristics", "nodes": ["substation_3"], "links": [],
+        "delay_function": {"type": "queue", "update": True, "background_load": 1.5},
+    }),
+    (40, "Q2 flood ARP_1 to SCADA: ramp to 150 % over 10 s, hold 10 s (only the flood is given)", {
+        "command": "change_network_characteristics", "nodes": [], "links": ARP1_TO_SCADA,
+        "delay_function": {"type": "queue", "update": True, "relative_times": True,
+                           "background_load": {"type": "linear", "times": [0, 10, 20, 20.001], "values": [0.0, 1.5, 1.5, 0.0]}},
+    }),
+    (45, "Q3 read back the link: the description in effect", {
+        "command": "get_link_characteristics", "link": {"from": "ARP_1", "to": "SCADA"},
+    }),
+    (70, "Q4 halve the measurement size on substation_1 to ARP_1", {
+        "command": "change_network_characteristics", "nodes": [], "links": [{"from": "substation_1", "to": "ARP_1"}],
+        "delay_function": {"type": "queue", "update": True, "message_sizes_bytes": {"measurement": 30}},
+    }),
+    (85, "Q5 start substation_4 to ARP_2 again from an empty queue at 32 kbit/s", {
+        "command": "change_network_characteristics", "nodes": [], "links": [{"from": "substation_4", "to": "ARP_2"}],
+        "delay_function": {"type": "queue", "reset": True, "link_rate_bps": 32000, "message_size_bytes": 60, "propagation_delay": 0.01},
+    }),
+]
+PLANS = {"legacy": PLAN, "queue": QUEUE_PLAN}
+
+
+async def main(url: str, plan_name: str = "legacy") -> None:
     nc = await nats.connect(url)
     state = {"t": -1.0, "stopped": False}
 
@@ -89,7 +121,7 @@ async def main(url: str) -> None:
     await nc.subscribe("time", cb=on_time)
     await nc.subscribe("stop", cb=on_stop)
 
-    for t_target, label, command in PLAN:
+    for t_target, label, command in PLANS[plan_name]:
         while state["t"] < t_target and not state["stopped"]:
             await asyncio.sleep(0.02)
         if state["stopped"]:
@@ -114,4 +146,4 @@ async def main(url: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "nats://localhost:4222"))
+    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "nats://localhost:4222", sys.argv[2] if len(sys.argv) > 2 else "legacy"))

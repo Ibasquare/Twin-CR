@@ -38,6 +38,19 @@ class DelayFunction {
         /** Live state of the function at simulation time now (for the Game Master view and logs). Empty for memoryless functions. */
         virtual nlohmann::json state(double now) const { (void) now; return nlohmann::json::object(); }
 
+        /**
+         * Called when the element is given a new delay function description 'config' while this function is in place
+         * ('current_config' is the description it was created or last reconfigured with, 'now' the simulation time).
+         * A stateful function may take the new description in place and keep its state (a queue keeps its backlog):
+         * it then returns true and may rewrite 'config' to the description now in effect. With 'apply' false it only
+         * checks: nothing changes. Returning false (the default) lets the element replace the function. Throws
+         * std::invalid_argument on an invalid description.
+         */
+        virtual bool reconfigure(nlohmann::json& config, const nlohmann::json& current_config, double now, bool apply) {
+            (void) config; (void) current_config; (void) now; (void) apply;
+            return false;
+        }
+
         template<class Archive>
         void serialize(Archive& ar) {
             ar();

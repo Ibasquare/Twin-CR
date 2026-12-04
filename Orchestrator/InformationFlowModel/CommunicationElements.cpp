@@ -36,8 +36,17 @@ void CommunicationElement::setDelayFunction(const nlohmann::json::basic_json::va
     }
 
     try {
+        const double now = Orchestrator::get().getCurrentTime();
+        if (delay_function_) {
+            // A stateful function may take the new description in place and keep its state (see DelayFunction::reconfigure)
+            nlohmann::json effective = config;
+            if ((*delay_function_)->reconfigure(effective, delay_function_config_, now, mode == Mode::Execute)) {
+                if (mode == Mode::Execute) delay_function_config_ = std::move(effective);
+                return;
+            }
+        }
         // The registry (core legacy functions, bundled models or plugins) builds the function from its JSON "type"
-        ifm::FunctionContext context{streamSeed(1), Orchestrator::get().getCurrentTime()};
+        ifm::FunctionContext context{streamSeed(1), now};
         auto delay_function = ifm::DelayFunctionRegistry::get().create(config, context);
         if (mode == Mode::Execute) {
             delay_function_ = delay_function;

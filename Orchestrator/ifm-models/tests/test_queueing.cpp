@@ -30,6 +30,8 @@ namespace {
 
 struct TestInfo : public InformationReceived {
     TestInfo(double t) : InformationReceived("TM_1", Value(1.0), t, "SCADA", {}, "topic", std::nullopt, t) {}
+    /** A message sent at 'sent' reaching the element under test at 'arrival' (delayed by upstream elements). */
+    TestInfo(double arrival, double sent) : InformationReceived("TM_1", Value(1.0), sent, "SCADA", {}, "topic", std::nullopt, arrival) {}
     operator std::string() const override { return "TestInfo"; }
     int constexpr getType() const override { return -1; }
     double getTime() const override { return time_received; }
@@ -131,8 +133,112 @@ TEST(ServerSchedule, PruningStaysCheapAtHighMessageRates) {
         s.commit(f);
         s.forgetBefore(t - 60.0);
     }
-    EXPECT_LE(s.periods(), 600000u + ServerSchedule::kPruneBatch);
+    EXPECT_LE(s.periods(), 600000u + ServerSchedule::kChunkMax);
 }
+
+namespace {
+
+/** Reference schedule: one sorted vector, straightforward code (the first implementation). Slow for shared elements. */
+class ReferenceSchedule {
+    public:
+        double plan(double ready, double service, ServerSchedule::Fragments& fragments) const {
+            fragments.clear();
+            auto it = std::upper_bound(busy_.begin(), busy_.end(), ready, [](double value, const P& p) { return value < p.end; });
+            double t = ready, remaining = service;
+            for (; it != busy_.end() && remaining > 0; ++it) {
+                if (it->start > t) {
+                    double use = std::min(it->start - t, remaining);
+                    fragments.emplace_back(t, t + use);
+                    remaining -= use;
+                    if (remaining <= 0) return t + use;
+                }
+                t = std::max(t, it->end);
+            }
+            if (remaining > 0) fragments.emplace_back(t, t + remaining);
+            return t + std::max(remaining, 0.0);
+        }
+        void commit(const ServerSchedule::Fragments& fragments) {
+            for (const auto& [start, end] : fragments) {
+                if (end <= start) continue;
+                auto it = std::lower_bound(busy_.begin(), busy_.end(), start, [](const P& p, double value) { return p.start < value; });
+                it = busy_.insert(it, P{start, end});
+                if (it != busy_.begin() && std::prev(it)->end >= it->start) {
+                    std::prev(it)->end = std::max(std::prev(it)->end, it->end);
+                    it = std::prev(busy_.erase(it));
+                }
+                auto next = std::next(it);
+                while (next != busy_.end() && next->start <= it->end) {
+                    it->end = std::max(it->end, next->end);
+                    next = busy_.erase(next);
+                    it = std::prev(next);
+                }
+            }
+        }
+        size_t periodsEndingAfter(double t) const {
+            return static_cast<size_t>(busy_.end() - std::upper_bound(busy_.begin(), busy_.end(), t, [](double value, const P& p) { return value < p.end; }));
+        }
+        double busyUntil() const { return busy_.empty() ? -std::numeric_limits<double>::infinity() : busy_.back().end; }
+
+    private:
+        struct P { double start, end; };
+        std::vector<P> busy_;
+};
+
+struct ScheduleWorkload {
+    const char* name;
+    double rate;        // messages per second
+    double disorder;    // arrivals are spread over [t, t + disorder) around the processing order
+    double service;     // mean service time (exponential), 0.3 to 0.9 load
+    bool prune;         // forget history one disorder behind the processing time, as the queue does
+};
+
+class ChunkedSchedule : public ::testing::TestWithParam<ScheduleWorkload> {};
+
+TEST_P(ChunkedSchedule, MatchesTheReferenceImplementationExactly) {
+    const auto w = GetParam();
+    ServerSchedule chunked;
+    ReferenceSchedule reference;
+    ServerSchedule::Fragments f1, f2;
+    Rng rng(4242);
+    std::exponential_distribution<double> gap(w.rate), service(1.0 / w.service);
+    std::uniform_real_distribution<double> jitter(0.0, 1.0);
+    double t = 0;
+    const int n = 60000;
+    for (int i = 0; i < n; i++) {
+        t += gap(rng);
+        double arrival = t + w.disorder * jitter(rng);
+        double s = service(rng);
+        double d1 = chunked.plan(arrival, s, f1);
+        double d2 = reference.plan(arrival, s, f2);
+        ASSERT_EQ(d1, d2) << w.name << " message " << i;   // bit for bit
+        ASSERT_EQ(f1, f2) << w.name << " message " << i;
+        chunked.commit(f1);
+        reference.commit(f2);
+        if (w.prune) chunked.forgetBefore(t);  // no later arrival is before t
+        if (i % 997 == 0) {
+            ASSERT_EQ(chunked.busyUntil(), reference.busyUntil());
+            if (!w.prune) {
+                ASSERT_EQ(chunked.periods(), reference.periodsEndingAfter(-1.0));
+            } else {  // pruned: the chunked schedule keeps at least every period that can still matter
+                ASSERT_GE(chunked.periods(), reference.periodsEndingAfter(t));
+            }
+        }
+    }
+    if (w.prune) {
+        EXPECT_LE(chunked.periods(), reference.periodsEndingAfter(t) + ServerSchedule::kChunkMax);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Workloads, ChunkedSchedule, ::testing::Values(
+    ScheduleWorkload{"in order", 1000.0, 0.0, 0.0007, false},
+    ScheduleWorkload{"mild disorder", 1000.0, 0.02, 0.0007, false},
+    ScheduleWorkload{"heavy disorder, many chunks", 20000.0, 1.0, 0.00003, false},
+    ScheduleWorkload{"heavy disorder, near saturation", 20000.0, 1.0, 0.000045, false},
+    ScheduleWorkload{"heavy disorder with pruning", 20000.0, 1.0, 0.00003, true},
+    ScheduleWorkload{"sparse with pruning", 50.0, 0.5, 0.004, true}
+));
+
+}  // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Queueing theory
@@ -293,7 +399,7 @@ TEST_P(OutOfOrder, ArrivalsStayCloseToTheExactQueue) {
     auto q = makeQueue(json{{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", service}}}});
     std::vector<double> model(messages.size());
     for (size_t i = 0; i < messages.size(); i++) {
-        TestInfo info(messages[i].arrival);
+        TestInfo info(messages[i].arrival, messages[i].emitted);
         q->applyWithLoss(info);
         model[i] = info.time_received - messages[i].arrival;
     }
@@ -430,4 +536,281 @@ TEST(QueueConfig, SameSeedSameTrajectoryAndDumpRestoreContinues) {
         ASSERT_DOUBLE_EQ(x.time_received, y.time_received) << i;
     }
     EXPECT_EQ(a->state(0.0), restored->state(0.0));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Message sizes per class
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+struct TypedInfo : public InformationReceived {
+    TypedInfo(double t, std::optional<tase2::SignalisationType> type, bool control)
+        : InformationReceived("ID", Value(1.0), t, "SCADA", {}, "topic",
+                              type ? std::optional<tase2::Tase2Extension>(tase2::Tase2Extension("id", *type, tase2::CAUSE_SPONTANEOUS, tase2::QUALITY_VALIDITY_GOOD, false)) : std::nullopt,
+                              t),
+          control_(control) {}
+    operator std::string() const override { return "TypedInfo"; }
+    int constexpr getType() const override {
+        return static_cast<int>(control_ ? SerializableInfo::ControlReceived : SerializableInfo::MeasurementReceived);
+    }
+    double getTime() const override { return time_received; }
+    void serialize(ClickHouseBinaryBuffer&) const override {}
+    bool control_;
+};
+
+/** Service time of one message of the given class on an idle queue. */
+double serviceOf(const json& config, std::optional<tase2::SignalisationType> type, bool control) {
+    auto q = makeQueue(config);
+    TypedInfo info(1.0, type, control);
+    EXPECT_FALSE(q->applyWithLoss(info));
+    return info.time_received - 1.0;
+}
+
+}  // namespace
+
+TEST(QueueSizes, SizeFollowsSignalisationTypeThenKindThenDefault) {
+    using T = tase2::SignalisationType;
+    json config = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 60},
+                   {"message_sizes_bytes", {{"TM", 28}, {"TS", 20}, {"control", 40}}}};
+    const double per_byte = 8.0 / 64000;
+    EXPECT_NEAR(serviceOf(config, T::TM, false), 28 * per_byte, 1e-12);
+    EXPECT_NEAR(serviceOf(config, T::TS, false), 20 * per_byte, 1e-12);
+    EXPECT_NEAR(serviceOf(config, T::CG, false), 60 * per_byte, 1e-12);          // type not listed, kind not listed: default
+    EXPECT_NEAR(serviceOf(config, std::nullopt, false), 60 * per_byte, 1e-12);   // no signalisation type: default
+    EXPECT_NEAR(serviceOf(config, std::nullopt, true), 40 * per_byte, 1e-12);    // a control
+    EXPECT_NEAR(serviceOf(config, T::TC, true), 40 * per_byte, 1e-12);           // type not listed: its kind
+    EXPECT_NEAR(serviceOf(config, T::TS, true), 20 * per_byte, 1e-12);           // a listed type wins over the kind
+
+    // A mixed burst is serialised with each message's own size: 28 + 20 + 40 + 60 bytes
+    auto q = makeQueue(config);
+    TypedInfo a(2.0, T::TM, false), b(2.0, T::TS, false), c(2.0, std::nullopt, true), d(2.0, std::nullopt, false);
+    q->applyWithLoss(a); q->applyWithLoss(b); q->applyWithLoss(c); q->applyWithLoss(d);
+    EXPECT_NEAR(a.time_received, 2.0 + 28 * per_byte, 1e-12);
+    EXPECT_NEAR(d.time_received, 2.0 + 148 * per_byte, 1e-12);
+
+    // With a link rate that varies in time the size table is used the same way
+    json varying = config;
+    varying["link_rate_bps"] = {{"type", "step"}, {"time", 100}, {"before", 64000}, {"after", 32000}};
+    EXPECT_NEAR(serviceOf(varying, T::TM, false), 28 * per_byte, 1e-12);
+}
+
+TEST(QueueSizes, EqualSizesGiveExactlyTheResultsOfASingleSize) {
+    using T = tase2::SignalisationType;
+    json plain = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 0.05}};
+    json sized = plain;
+    sized["message_sizes_bytes"] = {{"TM", 60}, {"control", 60}};
+    auto a = makeQueue(plain), b = makeQueue(sized);
+    auto arrivals = poissonArrivals(120.0, 50000, 91);
+    for (size_t i = 0; i < arrivals.size(); i++) {
+        TypedInfo x(arrivals[i], i % 3 ? std::optional<T>(T::TM) : std::nullopt, i % 7 == 0);
+        TypedInfo y(arrivals[i], i % 3 ? std::optional<T>(T::TM) : std::nullopt, i % 7 == 0);
+        ASSERT_EQ(a->applyWithLoss(x), b->applyWithLoss(y));
+        ASSERT_EQ(x.time_received, y.time_received);
+    }
+    EXPECT_GT(a->dropped(), 0u);
+}
+
+TEST(QueueSizes, BufferInBytes) {
+    // 600 bytes of buffer on 64 kbit/s is 75 ms of work: ten 60-byte messages of a burst fit, the rest is lost
+    json bytes = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 60}, {"max_queue_bytes", 600}};
+    auto q = makeQueue(bytes);
+    int served = 0;
+    for (int i = 0; i < 15; i++) {
+        TestInfo info(3.0);
+        served += !q->applyWithLoss(info);
+    }
+    EXPECT_EQ(served, 10);
+    // The smaller of the two buffers applies
+    json both = bytes;
+    both["max_backlog_seconds"] = 0.03;
+    auto q2 = makeQueue(both);
+    served = 0;
+    for (int i = 0; i < 15; i++) {
+        TestInfo info(3.0);
+        served += !q2->applyWithLoss(info);
+    }
+    EXPECT_EQ(served, 4);
+}
+
+TEST(QueueSizes, RejectsInvalidSizes) {
+    json base = {{"type", "queue"}, {"link_rate_bps", 64000}};
+    json unknown = base; unknown["message_sizes_bytes"] = {{"TX", 10}};
+    json negative = base; negative["message_sizes_bytes"] = {{"TM", -1}};
+    json not_object = base; not_object["message_sizes_bytes"] = 12;
+    EXPECT_THROW(makeQueue(unknown), std::invalid_argument);
+    EXPECT_THROW(makeQueue(negative), std::invalid_argument);
+    EXPECT_THROW(makeQueue(not_object), std::invalid_argument);
+    EXPECT_THROW(makeQueue(json{{"type", "queue"}, {"service_time", 0.01}, {"message_sizes_bytes", {{"TM", 28}}}}), std::invalid_argument);
+    EXPECT_THROW(makeQueue(json{{"type", "queue"}, {"service_time", 0.01}, {"max_queue_bytes", 100}}), std::invalid_argument);
+    json varying = base;
+    varying["link_rate_bps"] = {{"type", "step"}, {"time", 10}, {"before", 64000}, {"after", 32000}};
+    varying["max_queue_bytes"] = 600;
+    EXPECT_THROW(makeQueue(varying), std::invalid_argument);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Live changes: a queue reconfigured in place keeps its state
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+double delayAt(QueueDelay& q, double t, bool* lost = nullptr) {
+    TestInfo info(t);
+    bool l = q.applyWithLoss(info);
+    if (lost) *lost = l;
+    return info.time_received - t;
+}
+
+const json kLink = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}, {"propagation_delay", 0.02}};  // 10 ms per message
+
+}  // namespace
+
+TEST(QueueLive, TrainerStartsAFloodWithoutRestatingTheLink) {
+    auto q = makeQueue(kLink);
+    EXPECT_NEAR(delayAt(*q, 5.0), 0.03, 1e-12);
+
+    // At t = 10: "flood at 150 % for 10 s from now", only the background load is given
+    json command = {{"type", "queue"}, {"update", true}, {"relative_times", true},
+                    {"background_load", {{"type", "hold"}, {"times", {0, 10}}, {"values", {0.0, 1.5, 0.0}}}}};
+    ASSERT_TRUE(q->reconfigure(command, kLink, 10.0, true));
+    // The description in effect: the link as it was, plus the flood with absolute times
+    EXPECT_EQ(command["link_rate_bps"], 64000);
+    EXPECT_EQ(command["propagation_delay"], 0.02);
+    EXPECT_EQ(command["background_load"]["times"], json({10.0, 20.0}));
+    EXPECT_FALSE(command.contains("update"));
+    EXPECT_FALSE(command.contains("relative_times"));
+
+    EXPECT_NEAR(delayAt(*q, 10.0), 0.03, 1e-9);
+    EXPECT_NEAR(delayAt(*q, 14.0), 2.0 + 0.03, 1e-9);        // backlog grows by 0.5 s per second
+    EXPECT_NEAR(delayAt(*q, 20.0), 5.0 + 0.03, 1e-9);
+    EXPECT_NEAR(delayAt(*q, 23.0), 2.0 + 0.03 + 0.01, 1e-9);  // drains at 1 s per second (behind the message of t = 20)
+    EXPECT_NEAR(delayAt(*q, 26.0), 0.03, 1e-9);
+    EXPECT_EQ(q->state(0.0)["live_changes"], 1);
+}
+
+TEST(QueueLive, StoppingAFloodKeepsTheBacklogWhichThenDrains) {
+    json flooded = kLink;
+    flooded["background_load"] = 1.5;  // flood from t = 0, no end
+    auto q = makeQueue(flooded);
+    EXPECT_NEAR(delayAt(*q, 6.0), 3.0 + 0.03, 1e-9);
+
+    json stop = {{"type", "queue"}, {"update", true}, {"background_load", nullptr}};  // null removes the parameter
+    ASSERT_TRUE(q->reconfigure(stop, flooded, 8.0, true));                           // backlog is 4 s at t = 8
+    EXPECT_FALSE(stop.contains("background_load"));
+    EXPECT_NEAR(delayAt(*q, 8.0), 4.0 + 0.03, 1e-9);
+    EXPECT_NEAR(delayAt(*q, 10.0), 2.0 + 0.03 + 0.01, 1e-9);
+    EXPECT_NEAR(delayAt(*q, 13.0), 0.03, 1e-9);
+
+    // "reset": true is not handled in place: the caller replaces the function by an empty queue
+    json reset = flooded;
+    reset["reset"] = true;
+    EXPECT_FALSE(q->reconfigure(reset, stop, 14.0, true));
+}
+
+TEST(QueueLive, ScheduledMessagesAndCountersSurviveAChangeOfParameters) {
+    auto q = makeQueue(kLink);
+    for (int i = 0; i < 20; i++) delayAt(*q, 5.0);  // a burst: the server is busy until 5.2
+    ASSERT_EQ(q->served(), 20u);
+
+    // Full new description (no "update"): the link is upgraded to 128 kbit/s at t = 5
+    json faster = {{"type", "queue"}, {"link_rate_bps", 128000}, {"message_size_bytes", 80}};
+    ASSERT_TRUE(q->reconfigure(faster, kLink, 5.0, true));
+    EXPECT_NEAR(delayAt(*q, 5.0), 0.2 + 0.005, 1e-12);  // behind the burst already scheduled, served at the new rate, no propagation any more
+    EXPECT_EQ(q->served(), 21u);
+
+    // A full description must be complete
+    json incomplete = {{"type", "queue"}, {"propagation_delay", 0.1}};
+    EXPECT_THROW(q->reconfigure(incomplete, faster, 6.0, true), std::invalid_argument);
+    json invalid = {{"type", "queue"}, {"update", true}, {"link_rate_bps", -5}};
+    EXPECT_THROW(q->reconfigure(invalid, faster, 6.0, true), std::invalid_argument);
+    EXPECT_NEAR(delayAt(*q, 7.0), 0.005, 1e-12);  // a refused change leaves the queue as it was
+
+    // Another type of function is not handled in place
+    json fixed = {{"type", "fixed"}, {"delay", 0.1}};
+    EXPECT_FALSE(q->reconfigure(fixed, faster, 8.0, true));
+}
+
+TEST(QueueLive, ValidationOnlyChangesNothing) {
+    auto a = makeQueue(kLink, 5), b = makeQueue(kLink, 5);
+    json command = {{"type", "queue"}, {"update", true}, {"background_load", 1.5}};
+    json checked = command;
+    EXPECT_TRUE(a->reconfigure(checked, kLink, 2.0, /*apply=*/false));
+    EXPECT_EQ(checked, command);
+    for (int i = 0; i < 2000; i++) ASSERT_EQ(delayAt(*a, 2.0 + i * 0.007), delayAt(*b, 2.0 + i * 0.007));
+    EXPECT_EQ(a->state(0.0), b->state(0.0));
+}
+
+TEST(QueueLive, UpdateNeedsAnExistingQueueAndRelativeTimesOfTheOldDescriptionStayPut) {
+    EXPECT_THROW(makeQueue(json{{"type", "queue"}, {"update", true}, {"background_load", 1.5}}), std::invalid_argument);
+
+    // A queue created at t = 100 with a relative flood [5, 15) -> absolute [105, 115); an unrelated update at t = 108
+    // must not move that flood
+    json relative = kLink;
+    relative["relative_times"] = true;
+    relative["background_load"] = {{"type", "hold"}, {"times", {5, 15}}, {"values", {0.0, 1.5, 0.0}}};
+    auto q = makeQueue(relative, 1, 100.0);
+    json update = {{"type", "queue"}, {"update", true}, {"propagation_delay", 0.0}};
+    ASSERT_TRUE(q->reconfigure(update, relative, 108.0, true));  // backlog 1.5 s at t = 108
+    EXPECT_EQ(update["background_load"]["times"], json({105.0, 115.0}));
+    EXPECT_NEAR(delayAt(*q, 115.0), 5.0 + 0.01, 1e-9);
+}
+
+TEST(QueueLive, DumpAndRestoreAfterALiveChangeContinuesIdentically) {
+    json config = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"max_queue_messages", 30}};
+    auto q = makeQueue(config, 77);
+    auto arrivals = poissonArrivals(80.0, 30000, 78);
+    for (size_t i = 0; i < 10000; i++) delayAt(*q, arrivals[i]);
+    json command = {{"type", "queue"}, {"update", true}, {"relative_times", true},
+                    {"background_load", {{"type", "hold"}, {"times", {0, 20}}, {"values", {0.0, 1.2, 0.0}}}}, {"max_backlog_seconds", 2.0}};
+    ASSERT_TRUE(q->reconfigure(command, config, arrivals[10000], true));
+    for (size_t i = 10000; i < 12000; i++) delayAt(*q, arrivals[i]);
+
+    std::shared_ptr<DelayFunction> base = q;
+    auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    for (size_t i = 12000; i < arrivals.size(); i++) {
+        TestInfo x(arrivals[i]), y(arrivals[i]);
+        ASSERT_EQ(q->applyWithLoss(x), restored->applyWithLoss(y)) << i;
+        ASSERT_EQ(x.time_received, y.time_received) << i;
+    }
+    EXPECT_EQ(q->state(0.0), restored->state(0.0));
+    EXPECT_GT(q->dropped(), 0u);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// History kept in memory
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(QueueHistory, ForgettingHistoryNeverChangesAResult) {
+    // The same flooded queue fed twice: once with send times that let it prune every step, once with send times that
+    // carry no information (history kept for the whole run). Every delivery time must be equal bit for bit.
+    json config = {{"type", "queue"}, {"link_rate_bps", 256000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 2.0}, {"max_queue_messages", 400},
+                   {"history_window", 1e9}, {"background_load", {{"type", "linear"}, {"times", {40, 50, 60, 60.001}}, {"values", {0.0, 1.5, 1.5, 0.0}}}}};
+    auto pruning = makeQueue(config, 3), keeping = makeQueue(config, 3);
+    for (int step = 0; step < 100; step++) {
+        for (int i = 0; i < 54; i++) {
+            const double arrival = step + 0.0175 + 0.001875 * i;
+            TestInfo x(arrival, static_cast<double>(step)), y(arrival, -1.0);
+            ASSERT_EQ(pruning->applyWithLoss(x), keeping->applyWithLoss(y)) << step;
+            ASSERT_EQ(x.time_received, y.time_received) << step;
+        }
+    }
+    EXPECT_GT(pruning->dropped(), 0u);
+    EXPECT_LT(pruning->historySize(), keeping->historySize() / 10);
+}
+
+TEST(QueueHistory, OnlyWhatAFutureMessageCanSeeIsKept) {
+    // 100 s of traffic at 1000 messages/s with a message buffer: the history stays at about one second of messages,
+    // because nothing can arrive before the latest send time
+    auto q = makeQueue(json{{"type", "queue"}, {"link_rate_bps", 1e6}, {"message_size_bytes", 60}, {"max_queue_messages", 500}});
+    size_t largest = 0;
+    for (int step = 0; step < 100; step++) {
+        for (int i = 0; i < 1000; i++) {
+            TestInfo info(static_cast<double>(step) + 0.0005 * (i % 7), static_cast<double>(step));  // sent at the coupling step
+            q->applyWithLoss(info);
+        }
+        largest = std::max(largest, q->historySize());
+    }
+    EXPECT_LE(largest, 2500u);
+    EXPECT_EQ(q->served() + q->dropped(), 100000u);
 }

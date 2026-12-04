@@ -1,0 +1,257 @@
+/*
+Copyright (c) 2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+// National-scale benchmark of the IFM delay functions (issue #88): cost of the delay path of every message of a
+// French-network-size cyber graph, in CPU seconds per simulated second, and the memory the functions keep.
+//
+// The synthetic graph has the public orders of magnitude of the national case: 6000 substations and 500 000 signals/s.
+// As in the orchestrator, every substation (RTU) emits its batch of measurements at each coupling step and each
+// message crosses the delay functions of its path at emission:
+//   star: RTU link -> SCADA                       (the shape of the national configuration used today)
+//   tree: RTU link -> ARP link (shared) -> SCADA  (the shape of the 4-bus example, 100 RTUs per ARP)
+// Emission order: "grouped" (one RTU after the other, so a shared element sees arrivals far out of order, the hard
+// case) or "interleaved" (message i of every RTU, then message i + 1, nearly in order).
+//
+// Real time on one core needs a result well below 1 CPU s per simulated second: the orchestrator also has to route,
+// log and publish every message.
+//
+//   ./bench_national                       all scenarios
+//   ./bench_national <scenario> [seconds]  one scenario (see the list printed by --list)
+
+#include "QueueDelayFunction.h"
+#include "StochasticDelayFunctions.h"
+
+#include <sys/resource.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Message : public InformationReceived {
+    Message(const char* id, Value v, std::optional<tase2::Tase2Extension> ext, int type)
+        : InformationReceived(id, v, 0.0, "SCADA", {}, "topic", std::move(ext), 0.0), type_(type) {}
+    operator std::string() const override { return "Message"; }
+    int constexpr getType() const override { return type_; }
+    double getTime() const override { return time_received; }
+    void serialize(ClickHouseBinaryBuffer&) const override {}
+    int type_;
+};
+
+tase2::Tase2Extension extension(tase2::SignalisationType type) {
+    return tase2::Tase2Extension("id", type, tase2::CAUSE_SPONTANEOUS, tase2::QUALITY_VALIDITY_GOOD, false);
+}
+
+double rssMb() {
+    FILE* f = std::fopen("/proc/self/statm", "r");
+    long pages = 0, resident = 0;
+    if (f) {
+        if (std::fscanf(f, "%ld %ld", &pages, &resident) != 2) resident = 0;
+        std::fclose(f);
+    }
+    return static_cast<double>(resident) * 4096.0 / 1e6;
+}
+
+using nlohmann::json;
+using Function = std::shared_ptr<DelayFunction>;
+
+struct Scenario {
+    const char* name;
+    const char* description;
+    bool tree;         // false: star
+    bool interleaved;  // false: grouped
+    json rtu_link;     // delay function of every RTU link ("fixed" or "queue")
+    json arp_link;     // delay function of every ARP link (tree only)
+    json scada_node;   // delay function of the SCADA node, or null
+    int flooded_links; // number of RTU links given a 150 % flood from t = 5 s (0: none)
+    bool live = false; // the flood is sent at t = 5 s as a live command ("update": true) instead of being configured
+};
+
+Function make(const json& config, uint64_t seed) {
+    if (config.is_null()) return nullptr;
+    if (config.at("type") == "fixed") return std::make_shared<FixedDelay>(config.at("delay").get<double>());
+    return ifm::QueueDelay::fromJson(config, seed, 0.0);
+}
+
+struct Result {
+    double cpu_per_sim_s;
+    double ns_per_message;
+    double rss_mb;
+    double mean_delay;
+    double max_delay;
+    double lost_share;
+    double live_us_per_command;
+};
+
+Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s = 500000, double period = 1.0, int rtus_per_arp = 100) {
+    const int arps = s.tree ? (rtus + rtus_per_arp - 1) / rtus_per_arp : 0;
+
+    // Substations differ, as in a real grid: batch sizes are skewed (many small substations, a few large ones, here
+    // from 0.25 to 4 times the mean) and every RTU link has its own propagation delay (5 to 15 ms). Without this, all
+    // batches would reach a shared element at exactly the same instants, which hides the cost of out-of-order arrivals.
+    std::vector<int> batch(static_cast<size_t>(rtus));
+    std::vector<double> propagation(static_cast<size_t>(rtus));
+    {
+        ifm::Rng rng(20261204);
+        std::lognormal_distribution<double> size(0.0, 0.7);
+        std::uniform_real_distribution<double> delay(0.005, 0.015);
+        double total = 0;
+        std::vector<double> weight(static_cast<size_t>(rtus));
+        for (auto& w : weight) { w = std::clamp(size(rng), 0.25, 4.0); total += w; }
+        for (size_t r = 0; r < weight.size(); r++) {
+            batch[r] = std::max(1, static_cast<int>(weight[r] / total * signals_per_s * period + 0.5));
+            propagation[r] = delay(rng);
+        }
+    }
+    int largest = 0;
+    for (int b : batch) largest = std::max(largest, b);
+
+    std::vector<Function> rtu_links(static_cast<size_t>(rtus)), arp_links(static_cast<size_t>(arps));
+    std::vector<json> live_configs;
+    for (int r = 0; r < rtus; r++) {
+        json config = s.rtu_link;
+        if (config.at("type") == "queue") config["propagation_delay"] = propagation[static_cast<size_t>(r)];
+        if (r < s.flooded_links && !s.live) config["background_load"] = {{"type", "hold"}, {"times", {5.0, 15.0}}, {"values", {0.0, 1.5, 0.0}}};
+        rtu_links[static_cast<size_t>(r)] = make(config, 1000 + static_cast<uint64_t>(r));
+        if (r < s.flooded_links && s.live) live_configs.push_back(config);
+    }
+    for (int a = 0; a < arps; a++) arp_links[static_cast<size_t>(a)] = make(s.arp_link, 500000 + static_cast<uint64_t>(a));
+    Function scada = make(s.scada_node, 7);
+
+    // One reusable message per kind: 3 of 4 messages are measurements (TM), 1 of 4 a signalisation (TS)
+    Message tm("NETWORK_LINE_P1_value", Value(1.0), extension(tase2::SignalisationType::TM), static_cast<int>(SerializableInfo::MeasurementReceived));
+    Message ts("NETWORK_BREAKER_state_value", Value(true), extension(tase2::SignalisationType::TS), static_cast<int>(SerializableInfo::MeasurementReceived));
+
+    const double rss_before = rssMb();
+    uint64_t messages = 0, lost = 0;
+    double delay_sum = 0, delay_max = 0;
+    auto cross = [&](int r, int i, double t) {
+        Message& m = (i & 3) == 3 ? ts : tm;
+        m.time_sent = t;
+        m.time_received = t;
+        messages++;
+        if (rtu_links[static_cast<size_t>(r)]->applyWithLoss(m)) { lost++; return; }
+        if (s.tree && arp_links[static_cast<size_t>(r / rtus_per_arp)]->applyWithLoss(m)) { lost++; return; }
+        if (scada && scada->applyWithLoss(m)) { lost++; return; }
+        double d = m.time_received - t;
+        delay_sum += d;
+        if (d > delay_max) delay_max = d;
+    };
+
+    double live_us_per_command = 0;
+    auto start = std::chrono::steady_clock::now();
+    const int steps = static_cast<int>(seconds / period);
+    for (int k = 0; k < steps; k++) {
+        const double t = k * period;
+        if (s.live && k == 5) {  // the trainer floods the links for 10 s from now, without restating them
+            auto begin = std::chrono::steady_clock::now();
+            for (size_t r = 0; r < live_configs.size(); r++) {
+                json command = {{"type", "queue"}, {"update", true}, {"relative_times", true},
+                                {"background_load", {{"type", "hold"}, {"times", {0.0, 10.0}}, {"values", {0.0, 1.5, 0.0}}}}};
+                if (!rtu_links[r]->reconfigure(command, live_configs[r], t, true)) std::abort();
+            }
+            live_us_per_command = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() * 1e6 / static_cast<double>(live_configs.size());
+        }
+        if (s.interleaved) {
+            for (int i = 0; i < largest; i++)
+                for (int r = 0; r < rtus; r++)
+                    if (i < batch[static_cast<size_t>(r)]) cross(r, i, t);
+        } else {
+            for (int r = 0; r < rtus; r++)
+                for (int i = 0; i < batch[static_cast<size_t>(r)]; i++) cross(r, i, t);
+        }
+    }
+    double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+    Result result;
+    result.cpu_per_sim_s = wall / (steps * period);
+    result.ns_per_message = wall / static_cast<double>(messages) * 1e9;
+    result.rss_mb = rssMb() - rss_before;
+    result.mean_delay = delay_sum / static_cast<double>(messages - lost);
+    result.max_delay = delay_max;
+    result.lost_share = static_cast<double>(lost) / static_cast<double>(messages);
+    result.live_us_per_command = live_us_per_command;
+    return result;
+}
+
+std::vector<Scenario> scenarios() {
+    // 83 messages of 60 bytes per RTU and per second on average, up to 4 times that: at most 160 kbit/s on a 256 kbit/s link;
+    // 100 RTUs per ARP: 4 Mbit/s on a 10 Mbit/s link (load 0.4); SCADA front end: 2 us per message (load 1.0 at 500 000/s
+    // would saturate, so 1 us: load 0.5)
+    const json fixed = {{"type", "fixed"}, {"delay", 0.1}};
+    const json rtu_queue = {{"type", "queue"}, {"link_rate_bps", 256000}, {"message_size_bytes", 60}, {"propagation_delay", 0.01}};
+    json rtu_queue_buffer = rtu_queue;
+    rtu_queue_buffer["max_queue_messages"] = 200;
+    json rtu_queue_backlog = rtu_queue;
+    rtu_queue_backlog["max_backlog_seconds"] = 2.0;
+    const json arp_queue = {{"type", "queue"}, {"link_rate_bps", 10e6}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}};
+    // Sizes per class: measurements (TM) 68 bytes, signalisations (TS) 36 bytes: 60 bytes on average with 1 TS in 4
+    const json sizes = {{"TM", 68}, {"TS", 36}, {"control", 40}};
+    json rtu_queue_sizes = rtu_queue, arp_queue_sizes = arp_queue;
+    rtu_queue_sizes["message_sizes_bytes"] = sizes;
+    arp_queue_sizes["message_sizes_bytes"] = sizes;
+    json rtu_queue_bytes = rtu_queue_sizes;
+    rtu_queue_bytes["max_queue_bytes"] = 64000;  // 2 s of work at 256 kbit/s
+    const json scada_queue = {{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", 1e-6}}}};
+    json scada_queue_seconds = scada_queue, scada_queue_messages = scada_queue;
+    scada_queue_seconds["max_backlog_seconds"] = 0.05;
+    scada_queue_messages["max_queue_messages"] = 50000;
+    return {
+        {"star-fixed", "star, legacy fixed delay on every link (reference)", false, false, fixed, nullptr, nullptr, 0},
+        {"star-queue", "star, queue on every RTU link", false, false, rtu_queue, nullptr, nullptr, 0},
+        {"star-queue-buffer", "star, queue with a 200-message buffer on every RTU link", false, false, rtu_queue_buffer, nullptr, nullptr, 0},
+        {"star-queue-flood", "star, queue on every RTU link, 600 of them flooded at 150 % for 10 s", false, false, rtu_queue_backlog, nullptr, nullptr, 600},
+        {"star-queue-sizes", "star, queue with sizes per class of message on every RTU link", false, false, rtu_queue_sizes, nullptr, nullptr, 0},
+        {"star-queue-live-flood", "star, sizes and a byte buffer, 600 links flooded by a live command at t = 5 s", false, false, rtu_queue_bytes, nullptr, nullptr, 600, true},
+        {"star-queue-scada", "star, queue on every RTU link and on the SCADA node (shared, out of order)", false, false, rtu_queue, nullptr, scada_queue, 0},
+        {"star-queue-scada-interleaved", "same, interleaved emission", false, true, rtu_queue, nullptr, scada_queue, 0},
+        {"star-queue-scada-seconds", "star, SCADA node queue with a buffer in seconds of work (cheap on a shared element)", false, false, rtu_queue, nullptr, scada_queue_seconds, 0},
+        {"star-queue-scada-messages", "star, SCADA node queue with a buffer counted in messages (costly on a shared element)", false, false, rtu_queue, nullptr, scada_queue_messages, 0},
+        {"tree-fixed", "tree, legacy fixed delay on every link (reference)", true, false, fixed, fixed, nullptr, 0},
+        {"tree-queue", "tree, queue on every RTU and ARP link (shared, out of order)", true, false, rtu_queue, arp_queue, nullptr, 0},
+        {"tree-queue-interleaved", "same, interleaved emission", true, true, rtu_queue, arp_queue, nullptr, 0},
+        {"tree-queue-sizes", "tree, queues with sizes per class on every RTU and ARP link", true, false, rtu_queue_sizes, arp_queue_sizes, nullptr, 0},
+    };
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    auto all = scenarios();
+    if (argc > 1 && std::strcmp(argv[1], "--list") == 0) {
+        for (const auto& s : all) std::printf("%-30s %s\n", s.name, s.description);
+        return 0;
+    }
+    const double seconds = argc > 2 ? std::atof(argv[2]) : 30.0;
+    if (argc > 1) {
+        // One scenario per process, so that the memory figure is that of the scenario alone
+        for (const auto& s : all) {
+            if (std::strcmp(argv[1], s.name) != 0) continue;
+            Result r = run(s, seconds);
+            std::printf("%-30s %7.3f CPU s per sim s  %6.1f ns/msg  %7.1f MB  delay mean %.3f s max %.3f s  lost %.2f %%\n",
+                        s.name, r.cpu_per_sim_s, r.ns_per_message, r.rss_mb, r.mean_delay, r.max_delay, 100.0 * r.lost_share);
+            if (s.live) std::printf("%-30s live command: %.1f us per link\n", "", r.live_us_per_command);
+            return 0;
+        }
+        std::fprintf(stderr, "unknown scenario %s (see --list)\n", argv[1]);
+        return 1;
+    }
+    std::printf("6000 RTUs, 500 000 messages per simulated second, %.0f simulated seconds per scenario\n", seconds);
+    for (const auto& s : all) {
+        std::string command = std::string(argv[0]) + " " + s.name + " " + std::to_string(seconds);
+        std::fflush(stdout);
+        if (std::system(command.c_str()) != 0) return 1;
+    }
+    return 0;
+}
