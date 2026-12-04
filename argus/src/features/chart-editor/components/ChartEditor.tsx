@@ -35,7 +35,14 @@ import {
 } from "solid-icons/fi";
 
 import { useMappingView } from "../hooks/useMappingView";
-import { ChartDataRow, ChartService, getUniqueKey } from "@/services/chart";
+import {
+  ChartDataRow,
+  ChartService,
+  getUniqueKey,
+  CHART_SELECTION_CHANGED_EVENT,
+  notifyChartSelectionChanged,
+} from "@/services/chart";
+import { listen } from "@tauri-apps/api/event";
 import { useAppMode } from "@/hooks/useAppMode";
 import { agGridCustomTheme } from "@/styles/agGridCustomTheme";
 import { ChartEditorProps } from "../types";
@@ -101,6 +108,11 @@ export const ChartEditor: Component<ChartEditorProps> = (props) => {
     loadSelection();
     window.addEventListener("chart-selection-added", handleSelectionEvent);
     window.addEventListener("chart-selection-cleared", handleSelectionEvent);
+
+    const unlistenPromise = listen(
+      CHART_SELECTION_CHANGED_EVENT,
+      () => loadSelection(),
+    );
 
     const gridOptions: GridOptions = {
       theme: agGridCustomTheme,
@@ -173,6 +185,7 @@ export const ChartEditor: Component<ChartEditorProps> = (props) => {
         "chart-selection-cleared",
         handleSelectionEvent,
       );
+      unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
       if (api && !api.isDestroyed()) api.destroy();
     });
   });
@@ -335,11 +348,7 @@ export const ChartEditor: Component<ChartEditorProps> = (props) => {
         }),
       )
       .then(() => {
-        window.dispatchEvent(
-          new CustomEvent("chart-selection-added", {
-            detail: { chartId: dId(), addedItems: newData },
-          }),
-        );
+        notifyChartSelectionChanged(dId(), "added");
         api.deselectAll();
       });
   };
@@ -376,11 +385,7 @@ export const ChartEditor: Component<ChartEditorProps> = (props) => {
         }),
       )
       .then(() => {
-        window.dispatchEvent(
-          new CustomEvent("chart-selection-cleared", {
-            detail: { chartId: dId() },
-          }),
-        );
+        notifyChartSelectionChanged(dId(), "cleared");
         api.deselectAll();
       });
   };
@@ -394,11 +399,7 @@ export const ChartEditor: Component<ChartEditorProps> = (props) => {
         }),
       )
       .then(() => {
-        window.dispatchEvent(
-          new CustomEvent("chart-selection-cleared", {
-            detail: { chartId: dId() },
-          }),
-        );
+        notifyChartSelectionChanged(dId(), "cleared");
         gridApi()?.deselectAll();
       });
   };

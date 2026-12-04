@@ -23,6 +23,24 @@ pub async fn create_child_window(
     parent_label: String,
     title: String,
     route: String,
-) -> Result<(), String> {
-    wm.create_child(&parent_label, &title, &route).await
+    label: Option<String>,
+) -> Result<String, String> {
+    wm.create_child(&parent_label, &title, &route, label.as_deref()).await
 }
+
+#[tauri::command]
+pub async fn focus_window(
+    handle: tauri::AppHandle,
+    label: String,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    if let Some(window) = handle.get_webview_window(&label) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+

@@ -25,8 +25,9 @@ import { GmClient, GmHistoryItem, GmSseData } from "@/services/game-master/servi
 import { Mode } from "@/services/app-mode";
 import { EstimItem, ScadaClient, ScadaHistoryItem, ScadaSseData } from "@/services/scada/service";
 import { SelectionChart } from "./SelectionChart";
-import { ChartDataRow, ChartService, getUniqueKey } from "@/services/chart";
+import { ChartDataRow, ChartService, getUniqueKey, CHART_SELECTION_CHANGED_EVENT } from "@/services/chart";
 import { makeBackendClient } from "@/services/backend";
+import { listen } from "@tauri-apps/api/event";
 import { useAppMode } from "@/hooks/useAppMode";
 import { SimulationTime } from "@/services/time";
 
@@ -86,12 +87,22 @@ export const CurveViewer: Component<CurveViewerProps> = (props) => {
     window.addEventListener("chart-selection-added", handleSelectionEvent);
     window.addEventListener("chart-selection-cleared", handleSelectionEvent);
 
+    const unlistenPromise = listen(
+      CHART_SELECTION_CHANGED_EVENT,
+      (event: any) => {
+        if (!event.payload?.chartId || event.payload.chartId === dId()) {
+          loadSelection();
+        }
+      },
+    );
+
     onCleanup(() => {
       window.removeEventListener("chart-selection-added", handleSelectionEvent);
       window.removeEventListener(
         "chart-selection-cleared",
         handleSelectionEvent,
       );
+      unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
     });
   });
 

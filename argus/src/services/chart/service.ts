@@ -6,12 +6,33 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { Context, Effect, Layer, Ref } from "effect";
+import { Context, Effect, Layer } from "effect";
+import { emit } from "@tauri-apps/api/event";
 import { ChartDataRow } from "./types";
+
+export const CHART_SELECTION_CHANGED_EVENT = "argus:chart-selection-changed";
+
+export interface ChartSelectionChangedPayload {
+  chartId: string;
+  action: "added" | "cleared" | "updated";
+}
+
+export const notifyChartSelectionChanged = (
+  chartId: string,
+  action: "added" | "cleared" | "updated" = "updated",
+) => {
+  const payload: ChartSelectionChangedPayload = { chartId, action };
+  // Dispatch locally in DOM for current window components
+  window.dispatchEvent(
+    new CustomEvent("chart-selection-added", { detail: payload }),
+  );
+  // Broadcast via Tauri across all windows
+  emit(CHART_SELECTION_CHANGED_EVENT, payload).catch(console.error);
+};
 
 const STORAGE_KEY = "curve_buckets_data";
 
-const loadInitialState = (): Record<string, ChartDataRow[]> => {
+const readStore = (): Record<string, ChartDataRow[]> => {
   const stored = localStorage.getItem(STORAGE_KEY);
   if (stored) {
     try {
@@ -23,7 +44,7 @@ const loadInitialState = (): Record<string, ChartDataRow[]> => {
   return {};
 };
 
-const persistStore = (newState: Record<string, ChartDataRow[]>) => {
+const writeStore = (newState: Record<string, ChartDataRow[]>) => {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(newState));
 };
 
@@ -41,35 +62,28 @@ export class ChartService extends Context.Tag("ChartService")<
   }
 >() {}
 
-export const ChartServiceLive = Layer.effect(
+export const ChartServiceLive = Layer.succeed(
   ChartService,
-  Effect.gen(function* () {
-    const stateRef = yield* Ref.make(loadInitialState());
+  ChartService.of({
+    getSelection: (dashboardId: string) =>
+      Effect.sync(() => {
+        const state = readStore();
+        return state[dashboardId] || [];
+      }),
 
-    return ChartService.of({
-      getSelection: (dashboardId: string) =>
-        Effect.gen(function* () {
-          const state = yield* Ref.get(stateRef);
-          return state[dashboardId] || [];
-        }),
+    setSelection: (dashboardId: string, data: ChartDataRow[]) =>
+      Effect.sync(() => {
+        const state = readStore();
+        const newState = { ...state, [dashboardId]: data };
+        writeStore(newState);
+      }),
 
-      setSelection: (dashboardId: string, data: ChartDataRow[]) =>
-        Effect.gen(function* () {
-          yield* Ref.update(stateRef, (state) => {
-            const newState = { ...state, [dashboardId]: data };
-            persistStore(newState);
-            return newState;
-          });
-        }),
-
-      clearSelection: (dashboardId: string) =>
-        Effect.gen(function* () {
-          yield* Ref.update(stateRef, (state) => {
-            const newState = { ...state, [dashboardId]: [] };
-            persistStore(newState);
-            return newState;
-          });
-        }),
-    });
+    clearSelection: (dashboardId: string) =>
+      Effect.sync(() => {
+        const state = readStore();
+        const newState = { ...state, [dashboardId]: [] };
+        writeStore(newState);
+      }),
   }),
 );
+

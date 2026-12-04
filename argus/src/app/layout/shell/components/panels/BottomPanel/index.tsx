@@ -17,20 +17,18 @@ import {
   activeBottomRightId,
   isLeftOpen,
   isRightOpen,
-  PanelState,
   setActiveBottomLeftId,
   setActiveBottomRightId,
   setIsLeftOpen,
   setIsRightOpen,
-} from "./utils";
+  getChildWindowLabel,
+} from "../../../utils";
+import { WindowBootstrapper } from "@/services/window-bootstrap";
+import { getSystemRuntime } from "@/utils/getSystemRuntime";
+import { Effect } from "effect";
+import { PanelState } from "../../../types";
 import { PanelView } from "./PanelView";
 import { Resizer } from "./Resizer";
-
-export {
-  activeBottomLeftId,
-  activeBottomRightId,
-  hasVisibleBottomPanels,
-} from "./utils";
 
 export const BottomPanel = () => {
   const loadSavedPanel = (key: string): PanelState | null => {
@@ -98,7 +96,7 @@ export const BottomPanel = () => {
     );
   });
 
-  const handleOpen = (
+  const handleOpen = async (
     e: Event,
     activeId: string | null,
     isOpen: boolean,
@@ -106,9 +104,28 @@ export const BottomPanel = () => {
     setData: (d: PanelState) => void,
     setActiveId: (id: string) => void,
   ) => {
-    const payload = (e as CustomEvent<OpenCentralParams>).detail;
+    const payload = (
+      e as CustomEvent<OpenCentralParams & { forceOpen?: boolean }>
+    ).detail;
 
-    if (activeId === payload.id && isOpen) {
+    // Single-instance check: if panel is already detached in a sub-window, focus it (unless we are reattaching upon closing that subwindow)
+    if (!payload.forceOpen) {
+      const childLabel = getChildWindowLabel(payload.id);
+      const focusProgram = Effect.gen(function* () {
+        const wm = yield* WindowBootstrapper;
+        return yield* wm.focusWindow(childLabel);
+      });
+
+      const isFocused = await getSystemRuntime()
+        .runPromise(focusProgram)
+        .catch(() => false);
+
+      if (isFocused) {
+        return;
+      }
+    }
+
+    if (activeId === payload.id && isOpen && !payload.forceOpen) {
       setIsOpen(false);
     } else {
       setData({
@@ -178,6 +195,7 @@ export const BottomPanel = () => {
         {(panel) => (
           <PanelView
             panel={panel()}
+            location="bottom-left"
             style={{
               width: isRightOpen() && rightData() ? `${leftWidth()}%` : "100%",
               "flex-shrink": 0,
@@ -198,6 +216,7 @@ export const BottomPanel = () => {
         {(panel) => (
           <PanelView
             panel={panel()}
+            location="bottom-right"
             class="flex-1"
             onClose={() => setIsRightOpen(false)}
           />

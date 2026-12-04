@@ -16,8 +16,13 @@ import { SelectedActionItem } from "../hooks/useActionPanelSelection";
 import { Chart } from "@/features/chart-editor/types";
 
 import { MappingItem, MappingService } from "@/services/mapping";
-import { ChartDataRow, ChartService } from "@/services/chart";
+import {
+  ChartDataRow,
+  ChartService,
+  notifyChartSelectionChanged,
+} from "@/services/chart";
 import { typeOf } from "@/services/network-properties";
+import { backendGet } from "@/services/backend";
 import { SingleElementPopup } from "@/features/network-properties-viewer/components/SingleElementPopup";
 
 interface Props {
@@ -135,14 +140,7 @@ export const SldActionPanel: Component<Props> = (props) => {
           );
 
           yield* chartSvc.setSelection(chartId, unique);
-
-          const event = new CustomEvent("chart-selection-added", {
-            detail: {
-              chartId: chartId,
-              addedItems: convertedItems,
-            },
-          });
-          window.dispatchEvent(event);
+          notifyChartSelectionChanged(chartId, "added");
         }),
       )
       .then(() => {
