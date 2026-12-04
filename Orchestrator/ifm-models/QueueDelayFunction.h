@@ -17,7 +17,6 @@ co-simulation of power systems.
 #include <nlohmann/json.hpp>
 #include <ser20/types/array.hpp>
 #include <ser20/types/optional.hpp>
-#include <ser20/types/utility.hpp>
 #include <ser20/types/vector.hpp>
 
 #include <algorithm>
@@ -115,7 +114,7 @@ class QueueDelay: public DelayFunction {
                 }
             }
 
-            if (p_.max_queue_messages > 0 && inSystem(arrival) >= static_cast<size_t>(p_.max_queue_messages)) {
+            if (p_.max_queue_messages > 0 && inSystem(arrival) >= static_cast<uint64_t>(p_.max_queue_messages)) {
                 dropped_++;
                 return true;
             }
@@ -125,7 +124,10 @@ class QueueDelay: public DelayFunction {
             }
 
             schedules_[best].commit(best_fragments_);
-            if (p_.max_queue_messages > 0) recordStay(arrival, departure);
+            if (p_.max_queue_messages > 0) {
+                arrivals_.insert(arrival);
+                departures_.insert(departure);
+            }
             served_++;
             busy_time_ += service;
             last_backlog_ = backlog;
@@ -169,7 +171,10 @@ class QueueDelay: public DelayFunction {
             } else {
                 background_.reset();
             }
-            if (p_.max_queue_messages <= 0) stays_.clear();
+            if (p_.max_queue_messages <= 0) {
+                arrivals_.clear();
+                departures_.clear();
+            }
             activation_time_ = now;
             reconfigurations_++;
             config = std::move(effective);
@@ -195,17 +200,17 @@ class QueueDelay: public DelayFunction {
         uint64_t served() const { return served_; }
         uint64_t dropped() const { return dropped_; }
 
-        /** Scheduled busy periods and recorded stays kept in memory (tests, benchmarks). */
+        /** Scheduled busy periods and recorded arrival and departure instants kept in memory (tests, benchmarks). */
         size_t historySize() const {
-            size_t n = stays_.size();
+            size_t n = arrivals_.size() + departures_.size();
             for (const auto& schedule : schedules_) n += schedule.periods();
             return n;
         }
 
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(ser20::base_class<DelayFunction>(this), p_, schedules_, background_, stays_, first_arrival_, latest_arrival_,
-               latest_recorded_arrival_, now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_);
+            ar(ser20::base_class<DelayFunction>(this), p_, schedules_, background_, arrivals_, departures_, first_arrival_, latest_arrival_,
+               now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_);
             serializeEngine(ar, rng_);
         }
 
@@ -327,40 +332,30 @@ class QueueDelay: public DelayFunction {
             return p_.service_time->sample(rng_, t);
         }
 
-        /** Messages in the element at time t (arrived at or before t, not yet departed). */
-        size_t inSystem(double t) const {
-            auto it = std::upper_bound(stays_.begin(), stays_.end(), t,
-                                       [](double value, const std::pair<double, double>& stay) { return value < stay.first; });
-            if (t >= latest_recorded_arrival_) return static_cast<size_t>(stays_.end() - it);  // in order: all arrived by t
-            size_t n = 0;
-            for (; it != stays_.end(); ++it) n += it->second <= t;
-            return n;
-        }
-
-        void recordStay(double arrival, double departure) {
-            auto it = std::upper_bound(stays_.begin(), stays_.end(), departure,
-                                       [](double value, const std::pair<double, double>& stay) { return value < stay.first; });
-            stays_.insert(it, {departure, arrival});
-            if (arrival > latest_recorded_arrival_) latest_recorded_arrival_ = arrival;
+        /**
+         * Messages in the element at time t: arrived at or before t and not yet departed, that is the arrivals up to t
+         * minus the departures up to t. Exact whatever the order in which the messages were processed.
+         */
+        uint64_t inSystem(double t) const {
+            const uint64_t arrived = arrivals_.countUpTo(t);
+            const uint64_t departed = departures_.countUpTo(t);
+            return arrived > departed ? arrived - departed : 0;
         }
 
         void forgetBefore(double t) {
             for (auto& schedule : schedules_) schedule.forgetBefore(t);
             if (background_) background_->forgetBefore(t);
-            if (stays_.empty() || stays_.front().first > t) return;
-            auto it = std::upper_bound(stays_.begin(), stays_.end(), t,
-                                       [](double value, const std::pair<double, double>& stay) { return value < stay.first; });
-            size_t stale = static_cast<size_t>(it - stays_.begin());
-            if (stale >= ServerSchedule::kPruneBatch || (stale > 0 && 2 * stale >= stays_.size())) stays_.erase(stays_.begin(), it);  // batched
+            arrivals_.forgetUpTo(t);    // no message will arrive before t: these instants are in every future count
+            departures_.forgetUpTo(t);
         }
 
         Parameters p_;
         std::vector<ServerSchedule> schedules_;
         std::optional<FluidBacklog> background_;
-        std::vector<std::pair<double, double>> stays_;  // (departure, arrival), sorted by departure; only with max_queue_messages
+        RankedTimes arrivals_;      // of the accepted messages; both only with max_queue_messages
+        RankedTimes departures_;
         double first_arrival_ = std::numeric_limits<double>::infinity();
         double latest_arrival_ = -std::numeric_limits<double>::infinity();
-        double latest_recorded_arrival_ = -std::numeric_limits<double>::infinity();  // over stays_
         double now_ = -std::numeric_limits<double>::infinity();           // latest send time seen: lower bound of the simulation time
         double pruned_until_ = -std::numeric_limits<double>::infinity();
         double activation_time_ = 0.0;                                    // when the current description took effect

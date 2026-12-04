@@ -32,6 +32,7 @@ co-simulation of power systems.
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <deque>
 #include <limits>
 #include <stdexcept>
@@ -206,6 +207,165 @@ class ServerSchedule {
         std::deque<Chunk> chunks_;  // non-empty chunks; periods sorted, non-overlapping and merged across chunks
         std::deque<double> ends_;   // ends_[c] == chunks_[c].back().end: contiguous search keys
         size_t count_ = 0;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// RankedTimes: how many of the recorded instants are at or before t
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * A sorted collection of instants (duplicates allowed) answering countUpTo(t). A message-count buffer needs the number
+ * of messages in the element at an arbitrary instant: the arrivals up to t minus the departures up to t, each given by
+ * one RankedTimes.
+ *
+ * Up to kChunkMax instants are kept in one sorted vector: this is the case of a link used by one source, and it costs
+ * what a plain vector costs. Beyond that (a shared element of a national-size graph, fed far out of order), the
+ * instants are kept like the busy periods of ServerSchedule, in sorted chunks of at most kChunkMax values, with the
+ * largest value of each chunk in a contiguous array (search) and a Fenwick tree over the chunk sizes (rank). An
+ * insertion or a count then costs two binary searches, a move inside one chunk and a walk of the tree, instead of a
+ * move or a scan of every later instant.
+ *
+ * forgetUpTo(t) drops instants that every future question includes (questions at or after t): they stay counted.
+ */
+class RankedTimes {
+    public:
+        void insert(double x) {
+            kept_++;
+            if (chunks_.empty()) {  // few instants: one sorted vector
+                if (single_.empty() || x >= single_.back()) single_.push_back(x);
+                else single_.insert(std::upper_bound(single_.begin(), single_.end(), x), x);
+                if (single_.size() > kChunkMax) {  // too many: two chunks from now on
+                    const auto half = single_.begin() + static_cast<std::ptrdiff_t>(single_.size() / 2);
+                    chunks_.emplace_back(single_.begin(), half);
+                    chunks_.emplace_back(half, single_.end());
+                    maxima_ = {chunks_[0].back(), chunks_[1].back()};
+                    Chunk().swap(single_);
+                    rebuildTree();
+                }
+                return;
+            }
+            if (x >= maxima_.back()) {  // at or after everything recorded: at the back
+                if (chunks_.back().size() >= kChunkMax) {
+                    chunks_.emplace_back();
+                    maxima_.push_back(x);
+                    appendToTree();
+                }
+                chunks_.back().push_back(x);
+                maxima_.back() = x;
+                addToTree(chunks_.size() - 1);
+                return;
+            }
+            // First chunk whose largest value exceeds x: x goes inside it and the largest value does not change
+            const size_t c = static_cast<size_t>(std::upper_bound(maxima_.begin(), maxima_.end(), x) - maxima_.begin());
+            Chunk& chunk = chunks_[c];
+            chunk.insert(std::upper_bound(chunk.begin(), chunk.end(), x), x);
+            if (chunk.size() <= kChunkMax) {
+                addToTree(c);
+                return;
+            }
+            const size_t half = chunk.size() / 2;  // split in two halves
+            Chunk second(chunk.begin() + static_cast<std::ptrdiff_t>(half), chunk.end());
+            chunk.resize(half);
+            const double first_max = chunk.back();
+            chunks_.insert(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1), std::move(second));  // invalidates 'chunk'
+            maxima_.insert(maxima_.begin() + static_cast<std::ptrdiff_t>(c), first_max);
+            rebuildTree();
+        }
+
+        /** Number of instants at or before t, forgotten ones included (exact for t at or after the last forgetUpTo). */
+        uint64_t countUpTo(double t) const {
+            if (chunks_.empty()) {
+                if (single_.empty() || t >= single_.back()) return forgotten_ + kept_;
+                if (t < single_.front()) return forgotten_;  // a burst at one instant: nothing has left yet
+                return forgotten_ + static_cast<uint64_t>(std::upper_bound(single_.begin(), single_.end(), t) - single_.begin());
+            }
+            if (t >= maxima_.back()) return forgotten_ + kept_;
+            const size_t c = static_cast<size_t>(std::upper_bound(maxima_.begin(), maxima_.end(), t) - maxima_.begin());
+            const Chunk& chunk = chunks_[c];
+            const size_t i = static_cast<size_t>(std::upper_bound(chunk.begin(), chunk.end(), t) - chunk.begin());
+            if (c + 1 == chunks_.size()) return forgotten_ + kept_ - (chunk.size() - i);  // in the last chunk: from the back
+            uint64_t before = 0;  // values in the chunks before c
+            for (size_t k = c; k > 0; k -= k & (~k + 1)) before += tree_[k];
+            return forgotten_ + before + i;
+        }
+
+        /**
+         * Forget instants at or before t; they stay counted. Whole chunks go at once, the head of the first chunk
+         * when it is worth a move, so a few instants at or before t may be kept: the counts do not depend on it.
+         */
+        void forgetUpTo(double t) {
+            if (chunks_.empty()) {
+                if (single_.empty() || single_.front() > t) return;
+                forgetHeadOf(single_, t);
+                return;
+            }
+            if (chunks_.front().front() > t) return;
+            size_t whole = 0;
+            uint64_t removed = 0;
+            while (whole < chunks_.size() && maxima_[whole] <= t) removed += chunks_[whole++].size();
+            if (whole > 0) {
+                chunks_.erase(chunks_.begin(), chunks_.begin() + static_cast<std::ptrdiff_t>(whole));
+                maxima_.erase(maxima_.begin(), maxima_.begin() + static_cast<std::ptrdiff_t>(whole));
+                kept_ -= removed;
+                forgotten_ += removed;
+            }
+            if (!chunks_.empty()) removed += forgetHeadOf(chunks_.front(), t);
+            if (removed > 0) rebuildTree();  // when no chunk is left, the next instants go to the single vector again
+        }
+
+        void clear() { *this = RankedTimes(); }
+
+        /** Instants kept in memory. */
+        size_t size() const { return static_cast<size_t>(kept_); }
+
+        static constexpr size_t kChunkMax = 512;  // instants per chunk: 4 kB, as a chunk of ServerSchedule
+
+        template<class Archive>
+        void serialize(Archive& ar) {
+            ar(single_, chunks_, maxima_, tree_, kept_, forgotten_);
+        }
+
+    private:
+        using Chunk = std::vector<double>;
+
+        /** Drop the values at or before t at the head of a sorted vector, when there are enough of them to be worth a move. */
+        size_t forgetHeadOf(Chunk& values, double t) {
+            const size_t stale = static_cast<size_t>(std::upper_bound(values.begin(), values.end(), t) - values.begin());
+            if (stale < kChunkMax / 8 && 2 * stale < values.size()) return 0;
+            values.erase(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(stale));
+            kept_ -= stale;
+            forgotten_ += stale;
+            return stale;
+        }
+
+        // Fenwick tree over the chunk sizes, 1-based: tree_[k] is the number of values in chunks (k - lowbit(k), k]
+        void addToTree(size_t c) {
+            for (size_t k = c + 1; k < tree_.size(); k += k & (~k + 1)) tree_[k]++;
+        }
+
+        void appendToTree() {  // for a new, empty last chunk
+            const size_t k = tree_.size();
+            uint32_t value = 0;
+            for (size_t j = k - 1; j > k - (k & (~k + 1)); j -= j & (~j + 1)) value += tree_[j];
+            tree_.push_back(value);
+        }
+
+        void rebuildTree() {
+            const size_t n = chunks_.size();
+            tree_.assign(n + 1, 0);
+            for (size_t k = 1; k <= n; k++) {
+                tree_[k] += static_cast<uint32_t>(chunks_[k - 1].size());
+                const size_t parent = k + (k & (~k + 1));
+                if (parent <= n) tree_[parent] += tree_[k];
+            }
+        }
+
+        Chunk single_;                 // every instant, sorted, while chunks_ is empty
+        std::vector<Chunk> chunks_;    // non-empty sorted chunks; every value of a chunk is at most any value of the next
+        std::vector<double> maxima_;   // maxima_[c] == chunks_[c].back(): contiguous search keys
+        std::vector<uint32_t> tree_;   // chunks_.size() + 1 entries while chunks_ is not empty
+        uint64_t kept_ = 0;
+        uint64_t forgotten_ = 0;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------

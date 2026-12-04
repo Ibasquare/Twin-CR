@@ -207,6 +207,8 @@ std::vector<Scenario> scenarios() {
     json scada_queue_seconds = scada_queue, scada_queue_messages = scada_queue;
     scada_queue_seconds["max_backlog_seconds"] = 0.05;
     scada_queue_messages["max_queue_messages"] = 50000;
+    json arp_queue_messages = arp_queue;
+    arp_queue_messages["max_queue_messages"] = 2000;
     return {
         {"star-fixed", "star, legacy fixed delay on every link (reference)", false, false, fixed, nullptr, nullptr, 0},
         {"star-queue", "star, queue on every RTU link", false, false, rtu_queue, nullptr, nullptr, 0},
@@ -217,11 +219,12 @@ std::vector<Scenario> scenarios() {
         {"star-queue-scada", "star, queue on every RTU link and on the SCADA node (shared, out of order)", false, false, rtu_queue, nullptr, scada_queue, 0},
         {"star-queue-scada-interleaved", "same, interleaved emission", false, true, rtu_queue, nullptr, scada_queue, 0},
         {"star-queue-scada-seconds", "star, SCADA node queue with a buffer in seconds of work (cheap on a shared element)", false, false, rtu_queue, nullptr, scada_queue_seconds, 0},
-        {"star-queue-scada-messages", "star, SCADA node queue with a buffer counted in messages (costly on a shared element)", false, false, rtu_queue, nullptr, scada_queue_messages, 0},
+        {"star-queue-scada-messages", "star, SCADA node queue with a buffer counted in messages (shared, out of order)", false, false, rtu_queue, nullptr, scada_queue_messages, 0},
         {"tree-fixed", "tree, legacy fixed delay on every link (reference)", true, false, fixed, fixed, nullptr, 0},
         {"tree-queue", "tree, queue on every RTU and ARP link (shared, out of order)", true, false, rtu_queue, arp_queue, nullptr, 0},
         {"tree-queue-interleaved", "same, interleaved emission", true, true, rtu_queue, arp_queue, nullptr, 0},
         {"tree-queue-sizes", "tree, queues with sizes per class on every RTU and ARP link", true, false, rtu_queue_sizes, arp_queue_sizes, nullptr, 0},
+        {"tree-queue-messages", "tree, buffers counted in messages on every RTU and ARP link", true, false, rtu_queue_buffer, arp_queue_messages, nullptr, 0},
     };
 }
 
