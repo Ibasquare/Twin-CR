@@ -103,3 +103,8 @@ gtest_discover_tests(test_registry_plugin)
 add_executable(bench_functions bench_functions.cpp)
 target_include_directories(bench_functions PRIVATE ${ALL_INCLUDES})
 target_link_libraries(bench_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
+
+# 5. National-scale benchmark (not a test): ./bench_national
+add_executable(bench_national bench_national.cpp)
+target_include_directories(bench_national PRIVATE ${ALL_INCLUDES})
+target_link_libraries(bench_national PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)

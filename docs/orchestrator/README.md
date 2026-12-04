@@ -344,7 +344,7 @@ Change the properties of a list of communication links and nodes, the example be
 }
 ```
 
-For a command sent live by a trainer, `"relative_times": true` inside a delay or drop function counts its instants (steps, ramps, `first_transition_at`, ...) from the moment the command takes effect instead of from the start of the simulation, see [ifm_stochastic_processes.md](ifm_stochastic_processes.md#22-time-varying-parameters).
+A `queue` delay function given a new `queue` description keeps its backlog, and `"update": true` changes only the listed parameters, so a flood can be started on a link without restating it, see [ifm_queueing.md](ifm_queueing.md#14-live-changes). For a command sent live by a trainer, `"relative_times": true` inside a delay or drop function counts its instants (steps, ramps, `first_transition_at`, ...) from the moment the command takes effect instead of from the start of the simulation, see [ifm_stochastic_processes.md](ifm_stochastic_processes.md#22-time-varying-parameters).
 
 ### 4.3.6 Get communication network properties
 

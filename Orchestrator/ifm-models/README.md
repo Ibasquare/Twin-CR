@@ -8,7 +8,9 @@ Delay and drop models of the information flow model (issue #88), kept outside th
 - `QueueingProcesses.h`, `QueueDelayFunction.h`: the `queue` delay function (track B, `docs/orchestrator/ifm_queueing.md`).
 - `RelativeTimes.h`: `"relative_times": true`, instants counted from the activation of a function.
 - `Register.cpp`: registration under the JSON `type` names (`IFM_REGISTER_DELAY_FUNCTION`, `IFM_REGISTER_DROP_FUNCTION`).
-- `tests/`: standalone CMake project (GoogleTest), see its `CMakeLists.txt` for the commands.
+- `tests/`: standalone CMake project (GoogleTest), see its `CMakeLists.txt` for the commands; `bench_functions` (cost per
+  function) and `bench_national` (6000 substations, 500 000 messages per simulated second). Run `bench_national` before
+  and after any change to a model: real time at national scale is a requirement.
 
 Built as an object library linked into `orchestrator_exec` (CMake option `IFM_BUNDLE_MODELS`) and as the plugin
 `libifm_models.so` (`IFM_BUILD_PLUGIN`) loadable with `[information_flow_model] plugins = ["libifm_models.so"]`.
