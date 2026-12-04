@@ -238,6 +238,89 @@ INSTANTIATE_TEST_SUITE_P(Workloads, ChunkedSchedule, ::testing::Values(
     ScheduleWorkload{"sparse with pruning", 50.0, 0.5, 0.004, true}
 ));
 
+struct RankWorkload {
+    const char* name;
+    double rate;        // instants per second
+    double disorder;    // instants are spread over [t, t + disorder) around the processing order
+    double grid;        // instants rounded to this grid (many equal instants), 0 for none
+    bool forget;        // forget what is behind the processing time, as the queue does
+};
+
+class RankedInstants : public ::testing::TestWithParam<RankWorkload> {};
+
+TEST_P(RankedInstants, CountsMatchAPlainSortedVectorExactly) {
+    const auto w = GetParam();
+    RankedTimes ranked;
+    std::vector<double> reference;  // every instant ever recorded, sorted
+    auto countUpTo = [&reference](double t) {
+        return static_cast<uint64_t>(std::upper_bound(reference.begin(), reference.end(), t) - reference.begin());
+    };
+    Rng rng(777);
+    std::exponential_distribution<double> gap(w.rate);
+    std::uniform_real_distribution<double> jitter(0.0, 1.0);
+    double t = 0;
+    const int n = 60000;
+    for (int i = 0; i < n; i++) {
+        t += gap(rng);
+        double x = t + w.disorder * jitter(rng);
+        if (w.grid > 0) x = t + std::ceil((x - t) / w.grid) * w.grid;  // at or after t, on a grid relative to t
+        ranked.insert(x);
+        reference.insert(std::upper_bound(reference.begin(), reference.end(), x), x);
+        const double question = t + 1.2 * w.disorder * jitter(rng);  // anywhere a later message may arrive, and beyond
+        ASSERT_EQ(ranked.countUpTo(question), countUpTo(question)) << w.name << " instant " << i;
+        ASSERT_EQ(ranked.countUpTo(x), countUpTo(x)) << w.name << " instant " << i;  // ties are counted
+        ASSERT_EQ(ranked.countUpTo(t), countUpTo(t)) << w.name << " instant " << i;
+        if (w.forget) ranked.forgetUpTo(t);  // no later question is before t
+        if (i == n / 2) ranked = loadFromString<RankedTimes>(saveToString(ranked));  // dump and restore, then carry on
+    }
+    const size_t still_needed = reference.size() - static_cast<size_t>(countUpTo(t));
+    if (w.forget) {
+        EXPECT_GE(ranked.size(), still_needed);
+        EXPECT_LE(ranked.size(), still_needed + RankedTimes::kChunkMax);
+    } else {
+        EXPECT_EQ(ranked.size(), reference.size());
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Workloads, RankedInstants, ::testing::Values(
+    RankWorkload{"in order", 1000.0, 0.0, 0.0, false},
+    RankWorkload{"in order, forgetting", 1000.0, 0.0, 0.0, true},
+    RankWorkload{"mild disorder", 1000.0, 0.02, 0.0, false},
+    RankWorkload{"heavy disorder, many chunks", 20000.0, 1.0, 0.0, false},
+    RankWorkload{"heavy disorder, forgetting", 20000.0, 1.0, 0.0, true},
+    RankWorkload{"equal instants, forgetting", 20000.0, 0.5, 0.01, true},
+    RankWorkload{"sparse, forgetting", 50.0, 0.5, 0.0, true}
+));
+
+TEST(RankedInstants, SmallAndLargeCollectionsFollowEachOther) {
+    // Bursts of 3000 instants out of order (chunks), each forgotten entirely before a handful of instants (one vector),
+    // then the next burst: the counts must stay those of a plain sorted vector through every change of representation
+    RankedTimes ranked;
+    std::vector<double> reference;
+    auto countUpTo = [&reference](double t) {
+        return static_cast<uint64_t>(std::upper_bound(reference.begin(), reference.end(), t) - reference.begin());
+    };
+    Rng rng(31);
+    std::uniform_real_distribution<double> jitter(0.0, 1.0);
+    for (int round = 0; round < 6; round++) {
+        const double start = 10.0 * round;
+        for (int i = 0; i < 3010; i++) {
+            const double x = i < 3000 ? start + jitter(rng) : start + 5.0 + jitter(rng);  // a burst, then 10 instants later
+            if (i == 3000) {
+                ranked.forgetUpTo(start + 2.0);  // the whole burst
+                ASSERT_EQ(ranked.size(), 0u);
+            }
+            ranked.insert(x);
+            reference.insert(std::upper_bound(reference.begin(), reference.end(), x), x);
+            const double question = (i < 3000 ? start : start + 5.0) + jitter(rng);
+            ASSERT_EQ(ranked.countUpTo(question), countUpTo(question)) << "round " << round << " instant " << i;
+        }
+        EXPECT_EQ(ranked.size(), 10u);
+        ranked = loadFromString<RankedTimes>(saveToString(ranked));
+    }
+    EXPECT_EQ(ranked.countUpTo(1e9), reference.size());
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -775,6 +858,45 @@ TEST(QueueLive, DumpAndRestoreAfterALiveChangeContinuesIdentically) {
     }
     EXPECT_EQ(q->state(), restored->state());
     EXPECT_GT(q->dropped(), 0u);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Buffer counted in messages on a shared element
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(QueueBuffer, MessageCountIsExactWhateverTheProcessingOrder) {
+    // 40 sources reach one element with a 300-message buffer. Each coupling step, one source after the other pushes
+    // its whole batch (as the IFM does), so the element sees arrivals far out of order. The reference keeps every
+    // accepted message and counts those in the element at the arrival (arrived, not yet departed): a message must be
+    // lost exactly when that count has reached the buffer, although the queue forgets its history every step. The
+    // element is slightly overloaded, so that messages are still in it when the history before a step is forgotten.
+    const int K = 300, sources = 40, batch = 25, steps = 20;
+    auto q = makeQueue(json{{"type", "queue"}, {"max_queue_messages", K}, {"service_time", {{"type", "exponential"}, {"mean", 0.00105}}}}, 11);
+    std::vector<std::pair<double, double>> accepted;  // (arrival, departure)
+    Rng rng(12);
+    std::uniform_real_distribution<double> offset(0.0, 0.9), spacing(0.0005, 0.003);
+    uint64_t lost_count = 0, carried_over = 0;
+    for (int step = 0; step < steps; step++) {
+        for (const auto& [a, d] : accepted) carried_over += (a < step && step < d);  // in the element across the step
+        for (int source = 0; source < sources; source++) {
+            const double first = step + offset(rng), gap = spacing(rng);
+            for (int i = 0; i < batch; i++) {
+                const double arrival = first + gap * i;
+                size_t in_element = 0;
+                for (const auto& [a, d] : accepted) in_element += (a <= arrival && arrival < d);
+                TestInfo info(arrival, static_cast<double>(step));
+                const bool lost = q->applyWithLoss(info);
+                ASSERT_EQ(lost, in_element >= static_cast<size_t>(K)) << "step " << step << " source " << source << " message " << i;
+                if (lost) lost_count++;
+                else accepted.emplace_back(arrival, info.time_received);
+            }
+        }
+    }
+    EXPECT_GT(lost_count, 500u);         // the buffer is reached...
+    EXPECT_GT(accepted.size(), 15000u);  // ...and most messages still pass
+    EXPECT_GT(carried_over, 1000u);      // messages cross the instants at which history is forgotten
+    EXPECT_EQ(q->dropped(), lost_count);
+    EXPECT_LT(q->historySize(), 6000u);  // about one step of arrivals and departures, not the 20 steps
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
