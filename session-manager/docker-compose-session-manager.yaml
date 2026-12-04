@@ -25,5 +25,10 @@ services:
         target: /data
         bind:
           create_host_path: true
+      - type: bind
+        source: ./session-manager-cache
+        target: /cache
+        bind:
+          create_host_path: true
     ports:
       - "${SESSION_MANAGER_EXPOSED_PORT}:8090"

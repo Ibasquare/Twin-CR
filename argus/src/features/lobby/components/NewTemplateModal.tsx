@@ -6,18 +6,19 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { createSignal, For, onMount, Show, onCleanup } from "solid-js";
+import { createSignal, createEffect, For, onMount, Show, onCleanup } from "solid-js";
 import {
   createTemplate,
   createTemplateExpert,
   dynawoDependencies,
   getSessionResourceDefaults,
   getTemplateFolders,
+  listDynawoMetadata,
   type SessionResourceDefaults,
   type SessionResources,
 } from "@/services/session-manager/service";
 import { parse } from "smol-toml";
-import { TemplateFolder } from "@/services/session-manager/types";
+import { DynawoMetadata, TemplateFolder } from "@/services/session-manager/types";
 import { Icon } from "@iconify-icon/solid";
 
 type NewTemplateModalProps = {
@@ -123,10 +124,31 @@ export function NewTemplateModal(props: NewTemplateModalProps) {
         ] as const)
         .filter(([, settings]) => Object.keys(settings).length > 0),
     );
-  const [dynawoVariant, setDynawoVariant] = createSignal<"public" | "rte">(
-    "rte",
-  );
+    const [dynawoScope, setDynawoScope] = createSignal<"public" | "RTE">("public");
 
+    const [metadata, setMetadata] = createSignal<DynawoMetadata[]>([]);
+    const [selectedVersion, setSelectedVersion] = createSignal<string>();
+
+    createEffect(async () => {
+        try {
+            const result = await listDynawoMetadata({
+                scope: dynawoScope(),
+            });
+
+            setMetadata(result.items);
+
+            if (result.items.length > 0) {
+                setSelectedVersion(dynawoVersionLabel(result.items[0]));
+            }
+        } catch (err) {
+            console.error("Failed to load dynawo metadata", err);
+            setMetadata([]);
+        }
+    });
+
+    function dynawoVersionLabel(item: DynawoMetadata) {
+        return `${item.version}${item.tag ? `-${item.tag}` : ""}`;
+    }
   const isSubmitDisabled = () => loading() || !canCreate();
 
   onMount(() => {
@@ -457,9 +479,12 @@ export function NewTemplateModal(props: NewTemplateModalProps) {
       setProgress(
         `Uploading ${dynawoFiles.length + 1} files, then generating outputs (this can take a while)...`,
       );
+
+      const dynawoVersion = "dynawo" + (dynawoScope() === "public" ? "" : dynawoScope()) + selectedVersion();
+
       await createTemplate(
         templateName(), parent, job, dynawoFiles, optional, period(),
-        effectiveHmiLocation(), dynawoVariant(), otherFiles(),
+        effectiveHmiLocation(), dynawoVersion, dynawoScope(), otherFiles(),
         automataCommands().split("\n").map((c) => c.trim()).filter((c) => c.length > 0),
         synopticFolder()?.files ?? [],
         enteredResources(),
@@ -592,20 +617,55 @@ export function NewTemplateModal(props: NewTemplateModalProps) {
                     </Show>
                   </div>
 
-                  <label class="text-xs text-gray-500">
-                    Dynawo build
-                  </label>
-                  <select
-                    class="border border-gray-300 rounded px-2 py-1"
-                    value={dynawoVariant()}
-                    onChange={(e) =>
-                      setDynawoVariant(
-                        e.currentTarget.value as "public" | "rte",
-                      )}
-                  >
-                    <option value="public">Public</option>
-                    <option value="rte">RTE</option>
-                  </select>
+                  <div class="flex flex-col gap-2">
+                      <label class="text-xs text-gray-500">Dynawo build</label>
+
+                      <div class="flex gap-4">
+                          <label class="flex items-center gap-2 cursor-pointer">
+                              <input
+                                  type="radio"
+                                  name="dynawo-build"
+                                  value="public"
+                                  checked={dynawoScope() === "public"}
+                                  onChange={() => setDynawoScope("public")}
+                              />
+                              <span>Public</span>
+                          </label>
+
+                          <label class="flex items-center gap-2 cursor-pointer">
+                              <input
+                                  type="radio"
+                                  name="dynawo-build"
+                                  value="RTE"
+                                  checked={dynawoScope() === "RTE"}
+                                  onChange={() => setDynawoScope("RTE")}
+                              />
+                              <span>RTE</span>
+                          </label>
+                      </div>
+                  </div>
+
+                  <div class="flex flex-col gap-1">
+                      <label class="text-xs text-gray-500">Version</label>
+
+                      <select
+                        class="border border-gray-300 rounded px-2 py-1"
+                        value={selectedVersion()}
+                        onChange={(e) => setSelectedVersion(e.currentTarget.value)}
+                      >
+                        <For each={metadata()}>
+                          {(item) => {
+                            const versionLabel = dynawoVersionLabel(item);
+
+                            return (
+                              <option value={versionLabel}>
+                                {versionLabel}
+                              </option>
+                            );
+                          }}
+                        </For>
+                      </select>
+                  </div>
 
                   <label class="text-xs text-gray-500">
                     Master period (s)
@@ -826,6 +886,33 @@ export function NewTemplateModal(props: NewTemplateModalProps) {
                   </For>
                   <span class="mt-0.5 text-[11px] leading-snug text-gray-400">
                     Files used at runtime but not generated, e.g. a python automaton (config.toml other_files).
+                  </span>
+                </div>
+
+                <div class="flex flex-col">
+                  <div class="flex gap-1">
+                    <button
+                      type="button"
+                      class="flex-1 border border-gray-300 rounded px-2 py-1 text-left text-xs"
+                      onClick={() => pickSynopticFolder()}
+                    >
+                      {synopticFolder()
+                        ? `${synopticFolder()!.name}/ (${synopticFolder()!.files.length} files)`
+                        : "Select synoptics folder"}
+                    </button>
+                    <Show when={synopticFolder()}>
+                      <button
+                        type="button"
+                        class="border border-gray-300 rounded px-2 py-1 text-xs text-gray-500 hover:text-red-600"
+                        onClick={() => setSynopticFolder(undefined)}
+                        title="Clear selection"
+                      >
+                        ✕
+                      </button>
+                    </Show>
+                  </div>
+                  <span class="mt-0.5 text-[11px] leading-snug text-gray-400">
+                    Synoptic diagrams of the argus Synoptic window
                   </span>
                 </div>
 

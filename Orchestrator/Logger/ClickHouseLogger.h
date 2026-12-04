@@ -64,7 +64,7 @@ class ClickHouseLogger : public ClickHouseLoggerInterface {
          * Fetch the input files from the clickhouse database in table simulation_id.input_files,
          * then write the files to a temporary folder.
          */
-        static void fetch_input_files_from_simulation_id(const std::string& simulation_id);
+        static void fetch_input_files_from_simulation_id(const std::string& simulation_id, const std::filesystem::path& config_path);
 
     private:
         void logFile(const std::filesystem::path& path, const std::string& table_name);

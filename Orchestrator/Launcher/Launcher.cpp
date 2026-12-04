@@ -284,7 +284,7 @@ void Launcher::init_from_clickhouse() {
 
         if (valid_message) {
             try {
-                ClickHouseLogger::fetch_input_files_from_simulation_id(simulation_id);
+                ClickHouseLogger::fetch_input_files_from_simulation_id(simulation_id, config_path);
 
                 bool save_input_files = false;  // Don't need to save input files as they already come from clickhouse
 
