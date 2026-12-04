@@ -42,7 +42,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes cppzmq-dev libzmq3-dev ninja-build
+          sudo apt-get install --yes cppzmq-dev libcurl4-openssl-dev libzmq3-dev ninja-build
 
       - name: Cache fetched C++ dependencies
         uses: actions/cache@v4
