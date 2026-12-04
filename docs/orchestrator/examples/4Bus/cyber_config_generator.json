@@ -1,0 +1,25 @@
+{
+    "links": [
+        {"from": "substation_1", "fromtype": "RTU", "to": "ARP_1", "totype": "ARP", "link_type": "station_bus"},
+        {"from": "substation_2", "fromtype": "RTU", "to": "ARP_1", "totype": "ARP", "link_type": "station_bus"},
+        {"from": "substation_3", "fromtype": "RTU", "to": "ARP_2", "totype": "ARP", "link_type": "station_bus"},
+        {"from": "substation_4", "fromtype": "RTU", "to": "ARP_2", "totype": "ARP", "link_type": "station_bus"},
+        {"from": "ARP_1", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA", "link_type": "wan_iccp"},
+        {"from": "ARP_2", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA", "link_type": "wan_iccp"}
+    ],
+    "generator": {
+        "seed": 20261204,
+        "node_profiles": [
+            {"type": "RTU", "profile": "rtu_gateway"},
+            {"type": "ARP", "profile": "router"},
+            {"type": "SCADA", "profile": "scada_front_end"}
+        ],
+        "traffic": {
+            "sink": "SCADA",
+            "messages_per_second": {"RTU": 83},
+            "message_size_bytes": 60,
+            "max_utilisation": 0.7,
+            "coupling_step": 1.0
+        }
+    }
+}

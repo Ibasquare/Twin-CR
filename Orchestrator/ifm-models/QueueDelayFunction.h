@@ -9,6 +9,7 @@ co-simulation of power systems.
 #ifndef IFM_QUEUE_DELAY_FUNCTION_H
 #define IFM_QUEUE_DELAY_FUNCTION_H
 
+#include "ContingencyPatterns.h"
 #include "DelayFunctions.h"
 #include "QueueingProcesses.h"
 #include "RelativeTimes.h"
@@ -62,7 +63,8 @@ co-simulation of power systems.
  * messages already scheduled, the backlog of the background load and its counters. The parameters are replaced by
  * the new description, or only the listed ones with "update": true (a null value removes a parameter), so a trainer can
  * start a flood with {"type": "queue", "update": true, "relative_times": true, "background_load": {...}} without
- * restating the link. "reset": true starts from an empty queue instead.
+ * restating the link. "reset": true starts from an empty queue instead. A named contingency does the same with a few
+ * parameters: {"type": "pattern", "pattern": "ddos", "intensity": 1.5, "duration": 60} (ContingencyPatterns.h).
  */
 namespace ifm {
 
@@ -145,8 +147,18 @@ class QueueDelay: public DelayFunction {
          * counters are kept (see the header comment). Any other type, or "reset": true, replaces the function.
          */
         bool reconfigure(nlohmann::json& config, const nlohmann::json& current_config, double now, bool apply) override {
-            if (!config.is_object() || config.value("type", std::string()) != "queue" || config.value("reset", false)) return false;
-            nlohmann::json effective = resolveRelativeTimes(config, now);
+            if (!config.is_object()) return false;
+            const std::string type = config.value("type", std::string());
+            nlohmann::json effective;
+            if (type == "pattern") {
+                // A named contingency (ContingencyPatterns.h): the few parameters of the queue that it changes
+                effective = expandQueuePattern(config, resolveRelativeTimes(current_config, activation_time_), now);
+                effective["update"] = true;
+            } else if (type == "queue" && !config.value("reset", false)) {
+                effective = resolveRelativeTimes(config, now);
+            } else {
+                return false;
+            }
             if (effective.value("update", false)) {
                 // Only the listed parameters change: start from the current description, with its times made absolute
                 nlohmann::json merged = resolveRelativeTimes(current_config, activation_time_);
@@ -159,11 +171,23 @@ class QueueDelay: public DelayFunction {
             effective.erase("update");
             effective.erase("reset");
             Parameters parameters = Parameters::parse(effective);  // throws on an invalid description
+            const size_t requested_servers = static_cast<size_t>(parameters.servers);
+            if (requested_servers < schedules_.size()) {
+                const size_t busy_servers = static_cast<size_t>(std::count_if(
+                    schedules_.begin(), schedules_.end(), [now](const ServerSchedule& schedule) { return schedule.busyUntil() > now; }));
+                if (busy_servers > requested_servers)
+                    throw std::invalid_argument("Delay function 'queue': cannot reduce 'servers' below the number with scheduled messages");
+            }
             if (!apply) return true;
 
             const double backlog = background_ ? background_->at(now) : 0.0;
             p_ = std::move(parameters);
-            schedules_.resize(static_cast<size_t>(p_.servers));  // a removed server takes its scheduled messages with it
+            if (requested_servers < schedules_.size()) {
+                // Server identity has no semantics. Keep every busy schedule and remove only idle ones.
+                std::stable_partition(schedules_.begin(), schedules_.end(),
+                                      [now](const ServerSchedule& schedule) { return schedule.busyUntil() > now; });
+            }
+            schedules_.resize(requested_servers);
             if (p_.background || backlog > 0) {
                 // The backlog built so far stays ahead of the next messages and drains at the server rate
                 background_ = FluidBacklog(p_.background ? *p_.background : TimeFunction(0.0), now, p_.fluid_step, p_.max_backlog_seconds,
@@ -293,6 +317,7 @@ class QueueDelay: public DelayFunction {
                     p.max_backlog_seconds = std::min(p.max_backlog_seconds, bytes * 8.0 / (*p.link_rate_bps)(0.0));
                 }
                 p.history_window = j.value("history_window", 60.0);
+                if (p.history_window <= 0) throw std::invalid_argument("Delay function 'queue': 'history_window' must be positive");
                 p.fluid_step = j.value("fluid_step", 0.01);
                 if (j.contains("background_load")) {
                     if (p.servers != 1) throw std::invalid_argument("Delay function 'queue': 'background_load' needs a single server");

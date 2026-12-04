@@ -6,7 +6,7 @@
 # co-simulation of power systems.
 #
 
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.13)
 
 # Release mode by default
 if(NOT CMAKE_BUILD_TYPE)
@@ -87,6 +87,7 @@ if(IFM_BUILD_PLUGIN AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
     message(STATUS "IFM plugins are supported on Linux and macOS only: IFM_BUILD_PLUGIN forced OFF")
     set(IFM_BUILD_PLUGIN OFF CACHE BOOL "Build libifm_models.so, loadable through [information_flow_model] plugins" FORCE)
 endif()
+option(IFM_BUILD_TOOLS "Build and install the offline IFM network generator" ON)
 add_subdirectory(ifm-models)
 if(ORCHESTRATOR_BUILD_TESTS)
     add_subdirectory(ifm-models/tests)
