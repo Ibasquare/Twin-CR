@@ -23,7 +23,9 @@ travels for the propagation delay:
 - **Buffer**: a message is lost when the work ahead of it plus its own service exceeds `max_backlog_seconds`, or the
   same buffer given in bytes with `max_queue_bytes` (*B* bytes on a link of rate *R* hold *8B/R* seconds of work; needs
   a constant link rate; the smaller of the two applies), or when it finds `max_queue_messages` messages in the element
-  (waiting or in service). Prefer the buffer in seconds or bytes on an element shared by many sources (section 3).
+  (waiting or in service). The count is exact whatever the order in which the IFM processed the messages: arrivals
+  up to the instant minus departures up to it. On an element shared by many sources the buffer in seconds or bytes
+  is about three times cheaper (section 3).
 
 ```json
 {"type": "queue",
@@ -156,6 +158,8 @@ delay function unchanged:
 | Live change of parameters | scheduled messages, backlog and counters kept; refused change leaves the queue as it was | computed delays | exact |
 | Validation only | `apply` false | untouched twin queue | exact |
 | Dump/restore after a live change | dump in the middle of a live flood | identical trajectory | exact |
+| Ranked instants | 7 random workloads (in order, out of order, equal instants, with and without forgetting, dump/restore) and bursts alternating small and large collections | plain sorted vector | exact |
+| Message buffer on a shared element | 40 sources, 20 000 messages out of order, history forgotten every step, messages carried across steps | count over every accepted message | exact, each loss decision |
 | History | 100 s at 1000 messages/s with a message buffer | at most 2500 entries kept | |
 | Pruning neutrality | flooded queue with and without pruning | same delivery times | exact, bit for bit |
 
@@ -180,16 +184,18 @@ every message.
 | star, legacy `fixed` delay (reference) | 0.001 | 2 | 0.1 MB |
 | star, queue on every RTU link | 0.007 | 13 | 4 MB |
 | star, queue with sizes per class | 0.007 | 14 | 4 MB |
-| star, queue with a 200-message buffer | 0.008 | 16 | 15 MB |
+| star, queue with a 200-message buffer | 0.009 | 17 | 15 MB |
 | star, 600 links flooded (configured) | 0.007 | 14 | 12 MB |
 | star, sizes, byte buffer, 600 links flooded by live command | 0.007 | 14 | 12 MB |
 | star, plus a queue on the SCADA node (shared, grouped emission) | 0.077 | 154 | 6 MB |
 | same, interleaved emission | 0.025 | 50 | 4 MB |
 | same, SCADA queue with a buffer in seconds | 0.079 | 158 | 2 MB |
+| same, SCADA queue with a 50 000-message buffer | 0.23 | 455 | 14 MB |
 | tree, legacy `fixed` delay (reference) | 0.002 | 4 | 0.1 MB |
 | tree, queue on every RTU and ARP link (shared, grouped) | 0.055 | 110 | 5 MB |
 | same, interleaved emission | 0.023 | 46 | 4 MB |
 | tree, queues with sizes per class | 0.056 | 112 | 5 MB |
+| tree, message buffers on every RTU and ARP link | 0.15 | 302 | 28 MB |
 
 A live command costs 2.8 microseconds per link (600 links flooded in 1.7 ms).
 
@@ -201,11 +207,16 @@ What made these numbers possible, measured with the same benchmark before the ch
 - **Exact pruning** (section 1.5). A 200-message buffer on every link kept 312 MB after 30 s and was still growing:
   15 MB now.
 
-**One combination to avoid**: `max_queue_messages` on an element shared by many sources that receives arrivals out of
-order at a high rate. Counting the messages present at an arbitrary past instant is not O(1): with a 50 000-message
-buffer on the SCADA node the benchmark measures 16 CPU s per simulated second. Use `max_backlog_seconds` or
-`max_queue_bytes` there (0.08). On a link that carries one substation's traffic, arrivals are in order and the message
-buffer is cheap (0.008 for 6000 links).
+- **Ranked instants for the message count.** With a 50 000-message buffer on the SCADA node, counting the messages
+  present at the arrival of an out-of-order message scanned a sorted list of stays, and recording one moved it: 16 CPU s
+  per simulated second. The arrival and departure instants are now kept in two rank structures (sorted chunks, a
+  Fenwick tree over the chunk sizes), and the count is a difference of two ranks: 0.23, with the same losses and
+  delays. Up to 512 instants stay in one plain vector, so a link that carries one substation's traffic costs what it
+  did (17.3 ns per message against 16.8 before, same run).
+
+A buffer counted in messages on a shared element fed out of order still costs about three times a buffer in seconds
+or bytes on the same element (0.23 against 0.08): four searches in memory that is not in cache. Both leave a wide
+margin for real time.
 
 ## 4. 4-bus check (2026-11-15, rerun 2026-12-04)
 
@@ -240,10 +251,15 @@ messages). Later in that session: halving the measurement size on `substation_1`
 gives 331.875 ms for the last of its 21 messages; substation 3 is unchanged; an unknown class of message and an update
 on an element without a queue are refused with explicit messages; no negative delay.
 
+**Message buffers in the orchestrator (2026-12-04).** The same run with `"max_queue_messages": 25` on the RTU links
+and 30 on the ARP links (bursts of 35 measurements per substation, two substations per ARP link) delivers 8602 of
+the 9900 measurements sent. The rank structures of section 3 and the previous implementation give the same
+`_MeasurementReceived` table (same hash).
+
 ## 5. Known limits and next steps
 
 - Sizes are per class of message (signalisation type or kind), not per signal identifier (section 1.3).
-- `max_queue_messages` is costly on a shared element fed out of order at a high rate (section 3).
+- `max_queue_messages` on a shared element fed out of order costs about three times a buffer in seconds (section 3).
 - The link rate is evaluated at the arrival of each message.
 - A fluid background below capacity creates no waiting; stochastic cross traffic is not modelled yet (a Poisson
   background generator would add it at a cost proportional to its rate).
