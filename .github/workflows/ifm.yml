@@ -76,7 +76,8 @@ jobs:
       - name: Build and stage the deployable tools
         run: |
           cmake -S Orchestrator -B build-orchestrator -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/twin-cr
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/twin-cr \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake --build build-orchestrator --target all --parallel 2
           DESTDIR=/tmp/twin-cr-stage cmake --install build-orchestrator
           test -x /tmp/twin-cr-stage/opt/twin-cr/bin/orchestrator_exec
