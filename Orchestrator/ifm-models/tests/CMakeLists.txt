@@ -68,6 +68,11 @@ add_executable(ifm_bench_functions EXCLUDE_FROM_ALL bench_functions.cpp)
 target_include_directories(ifm_bench_functions PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_bench_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
 
+# 5. National-scale benchmark (not a test, not built by default): make ifm_bench_national && ./ifm-models/tests/ifm_bench_national
+add_executable(ifm_bench_national EXCLUDE_FROM_ALL bench_national.cpp)
+target_include_directories(ifm_bench_national PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_bench_national PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
+
 # Same entry point as `make dsl-tests`
 add_custom_target(ifm-tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --label-regex ifm

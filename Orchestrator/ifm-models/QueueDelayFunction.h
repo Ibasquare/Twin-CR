@@ -11,17 +11,21 @@ co-simulation of power systems.
 
 #include "DelayFunctions.h"
 #include "QueueingProcesses.h"
+#include "RelativeTimes.h"
 #include "StochasticProcesses.h"
 
 #include <nlohmann/json.hpp>
+#include <ser20/types/array.hpp>
 #include <ser20/types/optional.hpp>
 #include <ser20/types/utility.hpp>
 #include <ser20/types/vector.hpp>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -36,16 +40,30 @@ co-simulation of power systems.
  *
  *   {"type": "queue",
  *    "link_rate_bps": 64000, "message_size_bytes": 60,      // service = size * 8 / rate (rate may vary in time)
- *    "service_time": {"type": "exponential", "mean": 0.002}, // or a service time distribution instead of the two above
+ *    "message_sizes_bytes": {"TM": 28, "TS": 20, "control": 40},  // optional sizes per class of message, see below
+ *    "service_time": {"type": "exponential", "mean": 0.002}, // or a service time distribution instead of the above
  *    "servers": 1,
  *    "propagation_delay": 0.01,                             // after service, not queued (seconds, may vary in time)
  *    "max_queue_messages": 50,                              // optional: messages in the element, waiting or in service
  *    "max_backlog_seconds": 2.0,                            // optional: buffer as seconds of work, background included
+ *    "max_queue_bytes": 16000,                              // optional: the same buffer in bytes (constant link rate)
  *    "background_load": {"type": "ramp", "start": 40, "end": 50, "from": 0, "to": 1.5},  // optional, single server
  *    "fluid_step": 0.01, "history_window": 60}
  *
  * A message is lost (applyWithLoss returns true) when it finds 'max_queue_messages' messages in the element or when
- * the work ahead of it plus its own service exceeds 'max_backlog_seconds'.
+ * the work ahead of it plus its own service exceeds the buffer ('max_backlog_seconds', 'max_queue_bytes').
+ *
+ * Message sizes. 'message_sizes_bytes' gives a size per class of message; a class is a TASE.2 signalisation type
+ * ("TS", "TC", "TVC", "TM", "CG") or a kind ("measurement", "control"). A message takes the size of its signalisation
+ * type if it has one that is listed, else of its kind if listed, else 'message_size_bytes'. The size of a message is
+ * read from a 12-entry table, so sizes cost nothing measurable per message; sizes per signal identifier are not
+ * offered because they would need a string lookup for every message on every element.
+ *
+ * Live changes. When a queue is given a new "queue" description (Game Master command), it keeps its state: the
+ * messages already scheduled, the backlog of the background load and its counters. The parameters are replaced by
+ * the new description, or only the listed ones with "update": true (a null value removes a parameter), so a trainer can
+ * start a flood with {"type": "queue", "update": true, "relative_times": true, "background_load": {...}} without
+ * restating the link. "reset": true starts from an empty queue instead.
  */
 namespace ifm {
 
@@ -53,53 +71,38 @@ class QueueDelay: public DelayFunction {
     public:
         QueueDelay() = default;  // Default constructor needed for deserialization
 
+        /** 'j' with absolute times (see resolveRelativeTimes). */
         static std::shared_ptr<QueueDelay> fromJson(const nlohmann::json& j, uint64_t seed, double now) {
+            if (j.value("update", false))
+                throw std::invalid_argument("Delay function 'queue': \"update\": true needs an existing queue on the element; give the full description");
             auto q = std::make_shared<QueueDelay>();
-            bool has_rate = j.contains("link_rate_bps");
-            bool has_service = j.contains("service_time");
-            if (has_rate == has_service)
-                throw std::invalid_argument("Delay function 'queue': give either 'link_rate_bps' (with 'message_size_bytes') or 'service_time'");
-            if (has_rate) {
-                q->link_rate_bps_ = TimeFunction::fromJson(j.at("link_rate_bps"));
-                if (q->link_rate_bps_->minValue() <= 0) throw std::invalid_argument("Delay function 'queue': 'link_rate_bps' must be positive");
-                q->message_size_bytes_ = j.value("message_size_bytes", 64.0);
-                if (q->message_size_bytes_ <= 0) throw std::invalid_argument("Delay function 'queue': 'message_size_bytes' must be positive");
-            } else {
-                q->service_time_ = ShiftedDistribution::fromJson(j.at("service_time"));
-            }
-            int servers = j.value("servers", 1);
-            if (servers < 1) throw std::invalid_argument("Delay function 'queue': 'servers' must be at least 1");
-            q->schedules_.resize(static_cast<size_t>(servers));
-            if (j.contains("propagation_delay")) {
-                q->propagation_ = TimeFunction::fromJson(j.at("propagation_delay"));
-                if (q->propagation_.minValue() < 0) throw std::invalid_argument("Delay function 'queue': 'propagation_delay' must be non-negative");
-            }
-            q->max_queue_messages_ = j.value("max_queue_messages", 0);
-            if (q->max_queue_messages_ < 0) throw std::invalid_argument("Delay function 'queue': 'max_queue_messages' must be non-negative");
-            q->max_backlog_seconds_ = j.value("max_backlog_seconds", std::numeric_limits<double>::infinity());
-            if (q->max_backlog_seconds_ <= 0) throw std::invalid_argument("Delay function 'queue': 'max_backlog_seconds' must be positive");
-            q->history_window_ = j.value("history_window", 60.0);
-            if (j.contains("background_load")) {
-                if (servers != 1) throw std::invalid_argument("Delay function 'queue': 'background_load' needs a single server");
-                q->background_ = FluidBacklog(TimeFunction::fromJson(j.at("background_load")), now, j.value("fluid_step", 0.01), q->max_backlog_seconds_);
-            }
+            q->p_ = Parameters::parse(j);
+            q->schedules_.resize(static_cast<size_t>(q->p_.servers));
+            if (q->p_.background) q->background_ = FluidBacklog(*q->p_.background, now, q->p_.fluid_step, q->p_.max_backlog_seconds);
             q->rng_ = Rng(seed);
-            q->first_arrival_ = std::numeric_limits<double>::infinity();
-            q->latest_arrival_ = -std::numeric_limits<double>::infinity();
+            q->activation_time_ = now;
             return q;
         }
 
         bool applyWithLoss(InformationReceived& info) override {
             const double arrival = info.time_received;
             first_arrival_ = std::min(first_arrival_, arrival);
-            if (arrival > latest_arrival_) {
-                latest_arrival_ = arrival;
-                forgetBefore(latest_arrival_ - history_window_);
+            if (arrival > latest_arrival_) latest_arrival_ = arrival;
+            // History that no future message can see is dropped. A message is sent at or before the current simulation
+            // time and never arrives before it, so nothing will arrive before the latest send time seen: this bound is
+            // exact and keeps about one coupling step of history. 'history_window' is the fallback for callers whose
+            // send times carry no information.
+            const double sent = std::min(info.time_sent, arrival);
+            if (sent > now_) now_ = sent;
+            const double horizon = std::max(now_, latest_arrival_ - p_.history_window);
+            if (horizon > pruned_until_) {
+                pruned_until_ = horizon;
+                forgetBefore(horizon);
             }
 
             const double backlog = background_ ? background_->at(arrival) : 0.0;
             const double ready = arrival + backlog;
-            const double service = serviceTime(arrival);
+            const double service = serviceTime(info, arrival);
 
             size_t best = 0;
             double departure = std::numeric_limits<double>::infinity();
@@ -112,27 +115,65 @@ class QueueDelay: public DelayFunction {
                 }
             }
 
-            if (max_queue_messages_ > 0 && inSystem(arrival) >= static_cast<size_t>(max_queue_messages_)) {
+            if (p_.max_queue_messages > 0 && inSystem(arrival) >= static_cast<size_t>(p_.max_queue_messages)) {
                 dropped_++;
                 return true;
             }
-            if (departure - arrival > max_backlog_seconds_) {  // work ahead plus own service exceeds the buffer
+            if (departure - arrival > p_.max_backlog_seconds) {  // work ahead plus own service exceeds the buffer
                 dropped_++;
                 return true;
             }
 
             schedules_[best].commit(best_fragments_);
-            if (max_queue_messages_ > 0) recordStay(arrival, departure);
+            if (p_.max_queue_messages > 0) recordStay(arrival, departure);
             served_++;
             busy_time_ += service;
             last_backlog_ = backlog;
-            info.time_received = departure + propagation_(departure);
+            info.time_received = departure + p_.propagation(departure);
             return false;
         }
 
         /** Without loss reporting (unit tests, benchmarks); a lost message keeps its arrival time. */
         void apply(InformationReceived& info) override {
             applyWithLoss(info);
+        }
+
+        /**
+         * A new "queue" description is applied in place: the scheduled messages, the background backlog and the
+         * counters are kept (see the header comment). Any other type, or "reset": true, replaces the function.
+         */
+        bool reconfigure(nlohmann::json& config, const nlohmann::json& current_config, double now, bool apply) override {
+            if (!config.is_object() || config.value("type", std::string()) != "queue" || config.value("reset", false)) return false;
+            nlohmann::json effective = resolveRelativeTimes(config, now);
+            if (effective.value("update", false)) {
+                // Only the listed parameters change: start from the current description, with its times made absolute
+                nlohmann::json merged = resolveRelativeTimes(current_config, activation_time_);
+                for (auto& [key, value] : effective.items()) {
+                    if (value.is_null()) merged.erase(key);
+                    else merged[key] = value;
+                }
+                effective = std::move(merged);
+            }
+            effective.erase("update");
+            effective.erase("reset");
+            Parameters parameters = Parameters::parse(effective);  // throws on an invalid description
+            if (!apply) return true;
+
+            const double backlog = background_ ? background_->at(now) : 0.0;
+            p_ = std::move(parameters);
+            schedules_.resize(static_cast<size_t>(p_.servers));  // a removed server takes its scheduled messages with it
+            if (p_.background || backlog > 0) {
+                // The backlog built so far stays ahead of the next messages and drains at the server rate
+                background_ = FluidBacklog(p_.background ? *p_.background : TimeFunction(0.0), now, p_.fluid_step, p_.max_backlog_seconds,
+                                           std::min(backlog, p_.max_backlog_seconds));
+            } else {
+                background_.reset();
+            }
+            if (p_.max_queue_messages <= 0) stays_.clear();
+            activation_time_ = now;
+            reconfigurations_++;
+            config = std::move(effective);
+            return true;
         }
 
         nlohmann::json state(double /*now*/) const override {
@@ -147,30 +188,150 @@ class QueueDelay: public DelayFunction {
                 {"utilisation", elapsed > 0 ? busy_time_ / (elapsed * static_cast<double>(schedules_.size())) : 0.0},
             };
             if (background_) s["background_backlog_seconds"] = last_backlog_;
+            if (reconfigurations_ > 0) s["live_changes"] = reconfigurations_;
             return s;
         }
 
         uint64_t served() const { return served_; }
         uint64_t dropped() const { return dropped_; }
 
+        /** Scheduled busy periods and recorded stays kept in memory (tests, benchmarks). */
+        size_t historySize() const {
+            size_t n = stays_.size();
+            for (const auto& schedule : schedules_) n += schedule.periods();
+            return n;
+        }
+
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(ser20::base_class<DelayFunction>(this), link_rate_bps_, message_size_bytes_, service_time_, schedules_, propagation_,
-               max_queue_messages_, max_backlog_seconds_, history_window_, background_, stays_, first_arrival_, latest_arrival_,
-               served_, dropped_, busy_time_, last_backlog_);
+            ar(ser20::base_class<DelayFunction>(this), p_, schedules_, background_, stays_, first_arrival_, latest_arrival_,
+               latest_recorded_arrival_, now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_);
             serializeEngine(ar, rng_);
         }
 
     private:
-        double serviceTime(double t) {
-            if (link_rate_bps_) return message_size_bytes_ * 8.0 / (*link_rate_bps_)(t);
-            return service_time_->sample(rng_, t);
+        // Classes of messages for sizes: kind (measurement, control) x TASE.2 signalisation type (TS, TC, TVC, TM, CG, none)
+        static constexpr size_t kTypes = 6;
+        static constexpr size_t kClasses = 2 * kTypes;
+
+        struct Parameters {
+            std::optional<TimeFunction> link_rate_bps;
+            std::array<double, kClasses> size_bytes{};       // per class of message
+            std::array<double, kClasses> service_seconds{};  // size * 8 / rate, when the rate is constant
+            bool uniform_size = true;                        // every class has the same size: no classification needed
+            bool constant_rate = true;
+            std::optional<ShiftedDistribution> service_time;
+            int servers = 1;
+            TimeFunction propagation{0.0};
+            int max_queue_messages = 0;
+            double max_backlog_seconds = std::numeric_limits<double>::infinity();  // 'max_queue_bytes' folded in
+            double history_window = 60.0;
+            std::optional<TimeFunction> background;
+            double fluid_step = 0.01;
+
+            static Parameters parse(const nlohmann::json& j) {
+                Parameters p;
+                bool has_rate = j.contains("link_rate_bps");
+                bool has_service = j.contains("service_time");
+                if (has_rate == has_service)
+                    throw std::invalid_argument("Delay function 'queue': give either 'link_rate_bps' (with 'message_size_bytes') or 'service_time'");
+                if (has_rate) {
+                    p.link_rate_bps = TimeFunction::fromJson(j.at("link_rate_bps"));
+                    if (p.link_rate_bps->minValue() <= 0) throw std::invalid_argument("Delay function 'queue': 'link_rate_bps' must be positive");
+                    p.constant_rate = p.link_rate_bps->isConstant();
+                    const double default_size = j.value("message_size_bytes", 64.0);
+                    if (default_size <= 0) throw std::invalid_argument("Delay function 'queue': 'message_size_bytes' must be positive");
+                    p.size_bytes.fill(default_size);
+                    if (j.contains("message_sizes_bytes")) {
+                        static const char* const kTypeNames[kTypes - 1] = {"TS", "TC", "TVC", "TM", "CG"};  // tase2::SignalisationType order
+                        static const char* const kKindNames[2] = {"measurement", "control"};
+                        const auto& sizes = j.at("message_sizes_bytes");
+                        if (!sizes.is_object()) throw std::invalid_argument("Delay function 'queue': 'message_sizes_bytes' must be an object");
+                        for (const auto& [key, value] : sizes.items()) {
+                            bool known = key == kKindNames[0] || key == kKindNames[1];
+                            for (const char* name : kTypeNames) known = known || key == name;
+                            if (!known) throw std::invalid_argument("Delay function 'queue': unknown class '" + key + "' in 'message_sizes_bytes' (TS, TC, TVC, TM, CG, measurement, control)");
+                            if (!value.is_number() || value.get<double>() <= 0) throw std::invalid_argument("Delay function 'queue': size of '" + key + "' must be positive");
+                        }
+                        for (size_t kind = 0; kind < 2; kind++) {
+                            for (size_t type = 0; type < kTypes; type++) {
+                                double size = sizes.value(kKindNames[kind], default_size);
+                                if (type < kTypes - 1 && sizes.contains(kTypeNames[type])) size = sizes.at(kTypeNames[type]).get<double>();
+                                p.size_bytes[kind * kTypes + type] = size;
+                                if (size != default_size) p.uniform_size = false;
+                            }
+                        }
+                    }
+                    if (p.constant_rate) {
+                        const double rate = (*p.link_rate_bps)(0.0);
+                        for (size_t c = 0; c < kClasses; c++) p.service_seconds[c] = p.size_bytes[c] * 8.0 / rate;
+                    }
+                } else {
+                    if (j.contains("message_sizes_bytes") || j.contains("message_size_bytes"))
+                        throw std::invalid_argument("Delay function 'queue': message sizes need 'link_rate_bps', not 'service_time'");
+                    p.service_time = ShiftedDistribution::fromJson(j.at("service_time"));
+                }
+                p.servers = j.value("servers", 1);
+                if (p.servers < 1) throw std::invalid_argument("Delay function 'queue': 'servers' must be at least 1");
+                if (j.contains("propagation_delay")) {
+                    p.propagation = TimeFunction::fromJson(j.at("propagation_delay"));
+                    if (p.propagation.minValue() < 0) throw std::invalid_argument("Delay function 'queue': 'propagation_delay' must be non-negative");
+                }
+                p.max_queue_messages = j.value("max_queue_messages", 0);
+                if (p.max_queue_messages < 0) throw std::invalid_argument("Delay function 'queue': 'max_queue_messages' must be non-negative");
+                p.max_backlog_seconds = j.value("max_backlog_seconds", std::numeric_limits<double>::infinity());
+                if (p.max_backlog_seconds <= 0) throw std::invalid_argument("Delay function 'queue': 'max_backlog_seconds' must be positive");
+                if (j.contains("max_queue_bytes")) {
+                    const double bytes = j.at("max_queue_bytes").get<double>();
+                    if (bytes <= 0) throw std::invalid_argument("Delay function 'queue': 'max_queue_bytes' must be positive");
+                    if (!has_rate || !p.constant_rate) throw std::invalid_argument("Delay function 'queue': 'max_queue_bytes' needs a constant 'link_rate_bps'");
+                    p.max_backlog_seconds = std::min(p.max_backlog_seconds, bytes * 8.0 / (*p.link_rate_bps)(0.0));
+                }
+                p.history_window = j.value("history_window", 60.0);
+                p.fluid_step = j.value("fluid_step", 0.01);
+                if (j.contains("background_load")) {
+                    if (p.servers != 1) throw std::invalid_argument("Delay function 'queue': 'background_load' needs a single server");
+                    p.background = TimeFunction::fromJson(j.at("background_load"));
+                    if (p.background->minValue() < 0) throw std::invalid_argument("Background load must be non-negative");
+                    if (p.fluid_step <= 0) throw std::invalid_argument("Background load: 'fluid_step' must be positive");
+                }
+                return p;
+            }
+
+            template<class Archive>
+            void serialize(Archive& ar) {
+                ar(link_rate_bps, size_bytes, service_seconds, uniform_size, constant_rate, service_time, servers, propagation,
+                   max_queue_messages, max_backlog_seconds, history_window, background, fluid_step);
+            }
+        };
+
+        /** Class of a message: O(1), no string involved. */
+        static size_t classOf(const InformationReceived& info) {
+            const int kind_id = info.getType();
+            const size_t kind = (kind_id == static_cast<int>(SerializableInfo::ControlReceived) ||
+                                 kind_id == static_cast<int>(SerializableInfo::CycosimControlReceived)) ? 1 : 0;
+            size_t type = kTypes - 1;  // no signalisation type
+            if (info.tase2_data) {
+                const auto value = static_cast<uint32_t>(info.tase2_data->signalisation_type);
+                if (value < kTypes - 1) type = value;
+            }
+            return kind * kTypes + type;
+        }
+
+        double serviceTime(const InformationReceived& info, double t) {
+            if (p_.link_rate_bps) {
+                const size_t c = p_.uniform_size ? 0 : classOf(info);
+                if (p_.constant_rate) return p_.service_seconds[c];
+                return p_.size_bytes[c] * 8.0 / (*p_.link_rate_bps)(t);
+            }
+            return p_.service_time->sample(rng_, t);
         }
 
         /** Messages in the element at time t (arrived at or before t, not yet departed). */
         size_t inSystem(double t) const {
             auto it = std::upper_bound(stays_.begin(), stays_.end(), t,
                                        [](double value, const std::pair<double, double>& stay) { return value < stay.first; });
+            if (t >= latest_recorded_arrival_) return static_cast<size_t>(stays_.end() - it);  // in order: all arrived by t
             size_t n = 0;
             for (; it != stays_.end(); ++it) n += it->second <= t;
             return n;
@@ -180,31 +341,32 @@ class QueueDelay: public DelayFunction {
             auto it = std::upper_bound(stays_.begin(), stays_.end(), departure,
                                        [](double value, const std::pair<double, double>& stay) { return value < stay.first; });
             stays_.insert(it, {departure, arrival});
+            if (arrival > latest_recorded_arrival_) latest_recorded_arrival_ = arrival;
         }
 
         void forgetBefore(double t) {
             for (auto& schedule : schedules_) schedule.forgetBefore(t);
             if (background_) background_->forgetBefore(t);
+            if (stays_.empty() || stays_.front().first > t) return;
             auto it = std::upper_bound(stays_.begin(), stays_.end(), t,
                                        [](double value, const std::pair<double, double>& stay) { return value < stay.first; });
             size_t stale = static_cast<size_t>(it - stays_.begin());
             if (stale >= ServerSchedule::kPruneBatch || (stale > 0 && 2 * stale >= stays_.size())) stays_.erase(stays_.begin(), it);  // batched
         }
 
-        std::optional<TimeFunction> link_rate_bps_;
-        double message_size_bytes_ = 64.0;
-        std::optional<ShiftedDistribution> service_time_;
+        Parameters p_;
         std::vector<ServerSchedule> schedules_;
-        TimeFunction propagation_{0.0};
-        int max_queue_messages_ = 0;
-        double max_backlog_seconds_ = std::numeric_limits<double>::infinity();
-        double history_window_ = 60.0;
         std::optional<FluidBacklog> background_;
         std::vector<std::pair<double, double>> stays_;  // (departure, arrival), sorted by departure; only with max_queue_messages
         double first_arrival_ = std::numeric_limits<double>::infinity();
         double latest_arrival_ = -std::numeric_limits<double>::infinity();
+        double latest_recorded_arrival_ = -std::numeric_limits<double>::infinity();  // over stays_
+        double now_ = -std::numeric_limits<double>::infinity();           // latest send time seen: lower bound of the simulation time
+        double pruned_until_ = -std::numeric_limits<double>::infinity();
+        double activation_time_ = 0.0;                                    // when the current description took effect
         uint64_t served_ = 0;
         uint64_t dropped_ = 0;
+        uint64_t reconfigurations_ = 0;
         double busy_time_ = 0.0;
         double last_backlog_ = 0.0;
         Rng rng_;

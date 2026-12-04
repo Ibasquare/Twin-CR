@@ -15,21 +15,25 @@ An element with a `queue` is a FIFO queue in front of `servers` identical non-pr
 propagation delay. A message arriving at time *a* waits for the work ahead of it, is served for *s* seconds, then
 travels for the propagation delay:
 
-- **Service time** *s*: `message_size_bytes * 8 / link_rate_bps` (transmission on a link), or a `service_time`
-  distribution (processing in a node: an RTU, a gateway CPU). The rate and every distribution parameter may vary in time.
+- **Service time** *s*: message size `* 8 / link_rate_bps` (transmission on a link), or a `service_time`
+  distribution (processing in a node: an RTU, a gateway CPU). The rate and every distribution parameter may vary in
+  time. The size is `message_size_bytes`, or a size per class of message (section 1.3).
 - **Work ahead**: the IFM messages already scheduled on the servers, plus the backlog of an optional fluid
   `background_load` (cross traffic or a flood not represented by IFM messages).
-- **Buffer**: a message is lost when it finds `max_queue_messages` messages in the element (waiting or in service), or
-  when the work ahead of it plus its own service exceeds `max_backlog_seconds` (a buffer of *B* bytes on a link of
-  rate *R* holds *8B/R* seconds of work).
+- **Buffer**: a message is lost when the work ahead of it plus its own service exceeds `max_backlog_seconds`, or the
+  same buffer given in bytes with `max_queue_bytes` (*B* bytes on a link of rate *R* hold *8B/R* seconds of work; needs
+  a constant link rate; the smaller of the two applies), or when it finds `max_queue_messages` messages in the element
+  (waiting or in service). Prefer the buffer in seconds or bytes on an element shared by many sources (section 3).
 
 ```json
 {"type": "queue",
  "link_rate_bps": 64000, "message_size_bytes": 60,
+ "message_sizes_bytes": {"TM": 28, "TS": 20, "control": 40},
  "servers": 1,
  "propagation_delay": 0.01,
  "max_queue_messages": 50,
  "max_backlog_seconds": 2.0,
+ "max_queue_bytes": 16000,
  "background_load": {"type": "ramp", "start": 40, "end": 50, "from": 0.0, "to": 1.5},
  "fluid_step": 0.01,
  "history_window": 60}
@@ -69,12 +73,62 @@ The backlog *B(t)* of the background follows *dB/dt = rho(t) - 1*, reflected at 
 messages ahead of it. A fluid below capacity creates no backlog: it models a deterministic flood or bulk transfer, not
 the randomness of cross traffic (send such traffic through the IFM, or use a stochastic `service_time`).
 
-### 1.3. Core interface
+### 1.3. Message sizes per class
 
-Losses in a queue need one addition to the core interface (`DelayFunctions.h`): `applyWithLoss(info)` returns true when
-the delay function loses the message; the default implementation calls `apply()` and returns false, so every existing
-delay function is unchanged, and `CommunicationElement::genericApply` drops the message when it returns true. This is
-the only core change of track B (9 lines in 2 files).
+`message_sizes_bytes` gives a size per class of message. A class is a TASE.2 signalisation type (`TS`, `TC`, `TVC`,
+`TM`, `CG`) or a kind (`measurement`, `control`). A message takes the size of its signalisation type if it has one that
+is listed, else the size of its kind if listed, else `message_size_bytes`:
+
+```json
+"message_size_bytes": 60,
+"message_sizes_bytes": {"TM": 28, "TS": 20, "control": 40}
+```
+
+The class of a message is read from fields it already carries and its size from a 12-entry table, so sizes cost nothing
+measurable per message (section 3). Sizes per signal identifier are deliberately not offered: they would need a string
+lookup for every message on every element of its path.
+
+### 1.4. Live changes
+
+When an element that has a queue is given a new `queue` description, by a Game Master command or a scheduled scenario,
+the queue keeps its state: the messages already scheduled, the backlog of the background load and its counters. What
+changes is the description:
+
+- **Full description** (default): the parameters are replaced by the new ones, which must be complete.
+- **`"update": true`**: only the listed parameters change; a `null` value removes one. A trainer can start a flood
+  without restating the link:
+
+```json
+{"command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}], "nodes": [],
+ "delay_function": {"type": "queue", "update": true, "relative_times": true,
+                    "background_load": {"type": "linear", "times": [0, 10, 20, 20.001], "values": [0.0, 1.5, 1.5, 0.0]}}}
+```
+
+- **`"reset": true`**: the queue starts again empty, as with any other type of delay function.
+
+A flood that is stopped (`"background_load": null`) leaves its backlog in place, and that backlog then drains at the
+server rate. `get_link_characteristics` returns the description in effect after an in-place change, with absolute
+times. An update on an element without a queue is refused with an explicit message.
+
+### 1.5. History kept in memory
+
+A queue keeps the busy periods of its servers so that messages arriving out of order see a consistent state. It only
+needs those a future message can still see. A message is sent at or before the current simulation time and never
+arrives before it, so nothing will arrive before the latest send time the queue has seen: older history is dropped,
+exactly, and a queue keeps about one coupling step of it. `history_window` (default 60 s) remains as a fallback for
+callers whose send times carry no information. Dropping history never changes a result, not even in the last bit
+(test `ForgettingHistoryNeverChangesAResult`).
+
+### 1.6. Core interface
+
+Track B adds two methods to the core interface (`DelayFunctions.h`), both with a default that leaves every existing
+delay function unchanged:
+
+- `applyWithLoss(info)` returns true when the delay function loses the message (default: `apply()`, no loss);
+  `CommunicationElement::genericApply` then drops the message.
+- `reconfigure(config, current_config, now, apply)` lets a stateful function take a new description in place and keep
+  its state (default: not handled, the element replaces the function); `CommunicationElement::setDelayFunction` calls
+  it before asking the registry.
 
 ## 2. Validation
 
@@ -94,12 +148,66 @@ the only core change of track B (9 lines in 2 files).
 | Full buffer | 1.5 s buffer under a flood | losses while full, admission after draining | exact |
 | Reproducibility, dump/restore | same seed, dump in the middle of a flood | identical trajectory | exact |
 | Pruning cost | 2 million messages, 60 s history | not quadratic | < 1 s |
+| Chunked schedule | 6 random workloads, in order to heavily out of order, with and without pruning | reference implementation (one sorted vector) | exact, bit for bit |
+| Sizes per class | signalisation type, then kind, then default; mixed burst | computed service times | 1e-12 |
+| Equal sizes | sizes all equal to the default | same queue without sizes | exact |
+| Buffer in bytes | 600 bytes on 64 kbit/s, burst of 15 | 10 served | exact |
+| Live flood | `update` with only the background load, relative times | backlog growth and drain | 1e-9 |
+| Live change of parameters | scheduled messages, backlog and counters kept; refused change leaves the queue as it was | computed delays | exact |
+| Validation only | `apply` false | untouched twin queue | exact |
+| Dump/restore after a live change | dump in the middle of a live flood | identical trajectory | exact |
+| History | 100 s at 1000 messages/s with a message buffer | at most 2500 entries kept | |
+| Pruning neutrality | flooded queue with and without pruning | same delivery times | exact, bit for bit |
 
-Cost per message on one core (`bench_functions`, AMD Ryzen 9 9900X VM): 88 ns with a link rate, 157 ns with an
-exponential service and a message buffer, 68 ns with a fluid flood, 83 ns with out-of-order arrivals, i.e. 6 to 15
-million element applications per second.
+Cost per message on one element, one core (`bench_functions`, AMD Ryzen 9 9900X VM): 31 ns with a link rate, 57 ns
+with an exponential service and a message buffer, 36 ns with a fluid flood, 53 ns with out-of-order arrivals.
 
-## 3. 4-bus check (2026-11-15)
+## 3. Performance at national scale
+
+`Orchestrator/ifm-models/tests/bench_national.cpp` drives the delay functions of a synthetic graph with the orders of
+magnitude of the national case: 6000 substations and 500 000 messages per simulated second. Every substation emits
+its batch at each coupling step, as the orchestrator does; batch sizes are skewed (0.25 to 4 times the mean) and every
+link has its own propagation delay. Two shapes: a **star** (every RTU linked to the SCADA, the shape of the national
+configuration used today) and a **tree** (100 RTUs per ARP, the shape of the 4-bus example). Emission is grouped by
+substation, which makes a shared element see arrivals far out of order, or interleaved.
+
+The figure that matters is the CPU time of the delay path per simulated second, on one core (30 simulated seconds,
+AMD Ryzen 9 9900X VM, `-O3`). Real time needs it well below 1, because the orchestrator also routes, logs and publishes
+every message.
+
+| Scenario | CPU s per simulated s | ns per message | Memory kept |
+|---|---|---|---|
+| star, legacy `fixed` delay (reference) | 0.001 | 2 | 0.1 MB |
+| star, queue on every RTU link | 0.007 | 13 | 4 MB |
+| star, queue with sizes per class | 0.007 | 14 | 4 MB |
+| star, queue with a 200-message buffer | 0.008 | 16 | 15 MB |
+| star, 600 links flooded (configured) | 0.007 | 14 | 12 MB |
+| star, sizes, byte buffer, 600 links flooded by live command | 0.007 | 14 | 12 MB |
+| star, plus a queue on the SCADA node (shared, grouped emission) | 0.077 | 154 | 6 MB |
+| same, interleaved emission | 0.025 | 50 | 4 MB |
+| same, SCADA queue with a buffer in seconds | 0.079 | 158 | 2 MB |
+| tree, legacy `fixed` delay (reference) | 0.002 | 4 | 0.1 MB |
+| tree, queue on every RTU and ARP link (shared, grouped) | 0.055 | 110 | 5 MB |
+| same, interleaved emission | 0.023 | 46 | 4 MB |
+| tree, queues with sizes per class | 0.056 | 112 | 5 MB |
+
+A live command costs 2.8 microseconds per link (600 links flooded in 1.7 ms).
+
+What made these numbers possible, measured with the same benchmark before the change:
+
+- **Chunked server schedule.** A queue on the SCADA node with grouped emission cost 2.7 CPU s per simulated second: every
+  out-of-order message moved all later busy periods of one sorted array. Busy periods are now kept in chunks of 256
+  (a binary search over the chunks, then a move inside one chunk), with O(1) paths for in-order arrivals: 0.08.
+- **Exact pruning** (section 1.5). A 200-message buffer on every link kept 312 MB after 30 s and was still growing:
+  15 MB now.
+
+**One combination to avoid**: `max_queue_messages` on an element shared by many sources that receives arrivals out of
+order at a high rate. Counting the messages present at an arbitrary past instant is not O(1): with a 50 000-message
+buffer on the SCADA node the benchmark measures 16 CPU s per simulated second. Use `max_backlog_seconds` or
+`max_queue_bytes` there (0.08). On a link that carries one substation's traffic, arrivals are in order and the message
+buffer is cheap (0.008 for 6000 links).
+
+## 4. 4-bus check (2026-11-15, rerun 2026-12-04)
 
 `docs/orchestrator/examples/4Bus/cyber_config_queueing.json`: RTU to ARP links at 64 kbit/s (10 ms propagation, 5 s
 buffer), ARP to SCADA links at 256 kbit/s (5 ms propagation, 2 s buffer), 60-byte messages.
@@ -122,13 +230,26 @@ Host-run note: when another simulation already holds the Dynawo ZMQ ports 5555/5
 the orchestrator can run in a private network namespace without root with
 `pasta --config-net -T <nats port>,<clickhouse port> -- bash -c "exec orchestrator_exec --from-toml config.toml"`.
 
-## 4. Known limits and next steps
+**Rerun and live commands (2026-12-04, Twin-CR, assert-enabled build).** After the changes of sections 1.3 to 1.5 the
+run above is bit-identical (9522 received messages, same hash), and so is the stochastic check of track A (8342). The
+scheduled flood is now applied in place on the existing queue. The same flood sent live by
+`live_gm_driver.py ... queue` during a real-time session (an `update` with only the background load, relative times)
+gives delivery times bit-identical to the scheduled run for every message sent before the next command (6522
+messages). Later in that session: halving the measurement size on `substation_1` to `ARP_1` changes its batch from
+24.375..279.375 ms to 20.625..148.125 ms, the computed values; `"reset": true` at 32 kbit/s on `substation_4` to `ARP_2`
+gives 331.875 ms for the last of its 21 messages; substation 3 is unchanged; an unknown class of message and an update
+on an element without a queue are refused with explicit messages; no negative delay.
 
-- One message size per element: measurements and controls of different sizes are not distinguished yet.
+## 5. Known limits and next steps
+
+- Sizes are per class of message (signalisation type or kind), not per signal identifier (section 1.3).
+- `max_queue_messages` is costly on a shared element fed out of order at a high rate (section 3).
 - The link rate is evaluated at the arrival of each message.
 - A fluid background below capacity creates no waiting; stochastic cross traffic is not modelled yet (a Poisson
   background generator would add it at a cost proportional to its rate).
-- Replacing a queue with a Game Master command creates a new, empty queue (the backlog of the old one is forgotten).
+- A live change that removes a server drops the messages scheduled on it.
+- `max_queue_bytes` needs a constant link rate.
 - The analytic network-level tools of the plan (Jackson/BCMP steady state over a whole cyber configuration, a
   network-calculus bound checker) are not implemented; the same theory is used as test oracles above.
-- History of 60 s (`history_window`): a message arriving more than that before the latest arrival sees a free server.
+- History relies on send times not being ahead of the simulation time (section 1.5); every emitter of the orchestrator
+  satisfies this.
