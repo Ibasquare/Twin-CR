@@ -8,6 +8,8 @@
 
 # CMake configuration for InformationFlowModel library
 
+include(GNUInstallDirs)
+
 # Add the library
 add_library(informationflowmodel)
 
@@ -23,6 +25,7 @@ file(GLOB INFORMATIONFLOWMODEL
 message(STATUS "INFORMATIONFLOWMODEL: ${INFORMATIONFLOWMODEL}")
 
 target_sources(informationflowmodel PRIVATE ${INFORMATIONFLOWMODEL})
+target_compile_definitions(informationflowmodel PRIVATE IFM_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}")
 
 # Include directories
 target_include_directories(informationflowmodel

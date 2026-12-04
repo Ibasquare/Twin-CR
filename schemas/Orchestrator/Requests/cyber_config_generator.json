@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GeneratedCyberConfigurationInput",
+  "type": "object",
+  "description": "Cyber graph and seeded offline queue-network generator configuration",
+  "properties": {
+    "links": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {"$ref": "link.json"},
+          {"type": "object", "required": ["fromtype", "totype"]}
+        ]
+      }
+    },
+    "links_characteristics": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {"$ref": "cyber_characteristics.json"},
+          {"type": "object", "required": ["from", "to"]}
+        ]
+      }
+    },
+    "nodes_characteristics": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {"$ref": "cyber_characteristics.json"},
+          {"type": "object", "required": ["node"]}
+        ]
+      }
+    },
+    "generator": {
+      "type": "object",
+      "properties": {
+        "seed": {"type": "integer", "minimum": 0},
+        "link_profiles": {"type": "array"},
+        "node_profiles": {"type": "array"},
+        "default_link_profile": {"type": "string"},
+        "default_node_profile": {"type": "string"},
+        "profiles": {"type": "object"},
+        "traffic": {
+          "type": "object",
+          "properties": {
+            "sink": {"type": "string"},
+            "sink_type": {"type": "string"},
+            "messages_per_second": {
+              "type": "object",
+              "additionalProperties": {"type": "number", "minimum": 0}
+            },
+            "messages_per_second_by_node": {
+              "type": "object",
+              "additionalProperties": {"type": "number", "minimum": 0}
+            },
+            "max_utilisation": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+            "coupling_step": {"type": "number", "minimum": 0},
+            "message_size_bytes": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["seed"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["links", "generator"]
+}

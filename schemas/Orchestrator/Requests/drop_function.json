@@ -138,6 +138,72 @@
           }
         }
       ]
+    },
+    {
+      "title": "CombinedDropFunction",
+      "type": "object",
+      "properties": {
+        "type": {"const": "combined"},
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#"}
+        }
+      },
+      "required": ["type", "functions"]
+    },
+    {
+      "title": "DropContingencyPattern",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {
+              "enum": ["failure", "router_failure", "major_router_failure", "node_failure", "link_failure", "outage"]
+            },
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "required": ["type", "pattern"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "flapping"},
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0},
+            "mean_up": {"type": "number", "exclusiveMinimum": 0},
+            "mean_down": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "required": ["type", "pattern"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "packet_loss"},
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0},
+            "rate": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+            "mean_burst": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "required": ["type", "pattern", "rate"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "clear"}
+          },
+          "required": ["type", "pattern"],
+          "additionalProperties": false
+        }
+      ]
     }
   ]
 }

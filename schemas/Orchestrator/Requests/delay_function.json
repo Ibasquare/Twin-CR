@@ -3,6 +3,15 @@
   "title": "DelayFunction",
   "description": "Delay function applied to links or nodes",
   "type": "object",
+  "definitions": {
+    "timeValue": {
+      "description": "A constant or a time-function object (step, ramp, linear, hold or periodic)",
+      "oneOf": [
+        {"type": "number"},
+        {"type": "object", "required": ["type"]}
+      ]
+    }
+  },
   "oneOf": [
     {
       "title": "FixedDelayFunction",
@@ -82,6 +91,85 @@
       "required": [
         "type",
         "distribution"
+      ]
+    },
+    {
+      "title": "QueueDelayFunction",
+      "type": "object",
+      "properties": {
+        "type": {"const": "queue"},
+        "link_rate_bps": {"$ref": "#/definitions/timeValue"},
+        "message_size_bytes": {"type": "number", "exclusiveMinimum": 0},
+        "message_sizes_bytes": {"type": "object"},
+        "service_time": {"type": "object"},
+        "servers": {"type": "integer", "minimum": 1},
+        "propagation_delay": {"$ref": "#/definitions/timeValue"},
+        "max_queue_messages": {"type": "integer", "minimum": 1},
+        "max_queue_bytes": {"type": "number", "exclusiveMinimum": 0},
+        "max_backlog_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "background_load": {"$ref": "#/definitions/timeValue"},
+        "history_window": {"type": "number", "exclusiveMinimum": 0},
+        "update": {"type": "boolean"},
+        "reset": {"type": "boolean"},
+        "relative_times": {"type": "boolean"}
+      },
+      "required": ["type"],
+      "anyOf": [
+        {"required": ["link_rate_bps"]},
+        {"required": ["service_time"]},
+        {"required": ["update"]}
+      ]
+    },
+    {
+      "title": "QueueContingencyPattern",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"enum": ["ddos", "flood"]},
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0},
+            "intensity": {"type": "number", "exclusiveMinimum": 0},
+            "ramp": {"type": "number", "minimum": 0}
+          },
+          "required": ["type", "pattern"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "degraded_capacity"},
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0},
+            "factor": {"type": "number", "exclusiveMinimum": 0},
+            "extra_delay": {"type": "number", "minimum": 0}
+          },
+          "required": ["type", "pattern", "factor"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "latency"},
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0},
+            "extra_delay": {"type": "number", "minimum": 0}
+          },
+          "required": ["type", "pattern", "extra_delay"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "clear"}
+          },
+          "required": ["type", "pattern"],
+          "additionalProperties": false
+        }
       ]
     }
   ]

@@ -58,7 +58,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
     endif()
     target_include_directories(ifm_models_plugin_test PRIVATE ${ALL_INCLUDES} $<TARGET_PROPERTY:ser20,INTERFACE_INCLUDE_DIRECTORIES>)
     target_link_libraries(ifm_models_plugin_test PRIVATE nlohmann_json::nlohmann_json fmt::fmt-header-only)
-    target_compile_definitions(ifm_test_registry_plugin PRIVATE IFM_MODELS_PLUGIN_PATH="$<TARGET_FILE:ifm_models_plugin_test>")
+    target_compile_definitions(ifm_test_registry_plugin PRIVATE IFM_MODELS_PLUGIN_PATH="$<TARGET_FILE:ifm_models_plugin_test>" IFM_INSTALL_LIBDIR="lib")
     gtest_discover_tests(ifm_test_registry_plugin TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
     list(APPEND IFM_TEST_TARGETS ifm_test_registry_plugin ifm_models_plugin_test)
 endif()
@@ -72,6 +72,14 @@ target_link_libraries(ifm_bench_functions PRIVATE nlohmann_json::nlohmann_json s
 add_executable(ifm_bench_national EXCLUDE_FROM_ALL bench_national.cpp)
 target_include_directories(ifm_bench_national PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_bench_national PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
+
+# 6. Combined drop functions, contingency patterns and the network generator, with the registry and the models linked in
+add_executable(ifm_test_network_generator test_network_generator.cpp ${IFM_DIR}/FunctionRegistry.cpp ${MODELS_DIR}/Register.cpp)
+target_include_directories(ifm_test_network_generator PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_network_generator PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
+target_compile_definitions(ifm_test_network_generator PRIVATE IFM_INSTALL_LIBDIR="lib")
+gtest_discover_tests(ifm_test_network_generator TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+list(APPEND IFM_TEST_TARGETS ifm_test_network_generator)
 
 # Same entry point as `make dsl-tests`
 add_custom_target(ifm-tests

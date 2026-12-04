@@ -11,10 +11,12 @@ co-simulation of power systems.
 
 #include <spdlog/spdlog.h>
 
+#ifndef _WIN32
 #include <dlfcn.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -116,6 +118,7 @@ std::vector<std::string>& loadedPlugins() {
     return loaded;
 }
 
+#ifndef _WIN32
 std::filesystem::path executableDir() {
     char buffer[4096];
 #ifdef __APPLE__
@@ -129,16 +132,25 @@ std::filesystem::path executableDir() {
     return std::filesystem::path(buffer).parent_path();
 #endif
 }
+#endif
 }  // namespace
 
 void PluginLoader::load(const std::string& path, const std::string& base_dir) {
+#ifdef _WIN32
+    (void) path;
+    (void) base_dir;
+    throw std::invalid_argument("IFM plugins are not supported on Windows; use bundled models");
+#else
     std::filesystem::path candidate(path);
     if (!candidate.is_absolute()) {
         std::filesystem::path in_base = std::filesystem::path(base_dir) / candidate;
         std::filesystem::path near_exe = executableDir() / candidate;
+        std::filesystem::path in_install_lib = executableDir() / ".." / IFM_INSTALL_LIBDIR / candidate;
         if (std::filesystem::exists(in_base)) candidate = in_base;
         else if (std::filesystem::exists(near_exe)) candidate = near_exe;
-        else throw std::invalid_argument("IFM plugin '" + path + "' not found in " + base_dir + " nor next to the executable");
+        else if (std::filesystem::exists(in_install_lib)) candidate = in_install_lib;
+        else throw std::invalid_argument("IFM plugin '" + path + "' not found in " + base_dir + ", next to the executable, nor in its ../" +
+                                         std::string(IFM_INSTALL_LIBDIR) + " install directory");
     }
     std::string resolved = std::filesystem::weakly_canonical(candidate).string();
     for (const auto& already : loadedPlugins()) {
@@ -156,6 +168,7 @@ void PluginLoader::load(const std::string& path, const std::string& base_dir) {
     spdlog::info("IFM plugin {} loaded: {} delay and {} drop function types registered (now {} and {})", resolved,
                  DelayFunctionRegistry::get().types().size() - delay_before, DropFunctionRegistry::get().types().size() - drop_before,
                  DelayFunctionRegistry::get().types().size(), DropFunctionRegistry::get().types().size());
+#endif
 }
 
 const std::vector<std::string>& PluginLoader::loaded() {

@@ -16,13 +16,17 @@ co-simulation of power systems.
  * Every factory first resolves "relative_times" (RelativeTimes.h) against the activation time context.now.
  */
 
+#include "ContingencyPatterns.h"
 #include "FunctionRegistry.h"
 #include "RelativeTimes.h"
+#include "Seeding.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
 #include "QueueDelayFunction.h"
 
 #include <nlohmann/json.hpp>
+
+#include <cstring>
 
 namespace {
 
@@ -85,6 +89,13 @@ IFM_REGISTER_DELAY_FUNCTION("queue", kProvider, [](const nlohmann::json& raw_con
     return ifm::QueueDelay::fromJson(config, context.seed, context.now);
 });
 
+// A delay pattern acts on a queue, which takes it in place (QueueDelay::reconfigure): reaching this factory means the
+// element has no queue.
+IFM_REGISTER_DELAY_FUNCTION("pattern", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DelayFunction> {
+    ifm::expandQueuePattern(config, nlohmann::json::object({{"link_rate_bps", 1.0}}), context.now);  // reports an invalid pattern first
+    throw std::invalid_argument("Pattern '" + ifm::patterns::nameOf(config) + "' needs an element with a \"queue\" delay function");
+});
+
 // --- Drop functions ----------------------------------------------------------------------------------------------------
 
 IFM_REGISTER_DROP_FUNCTION("random", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
@@ -102,8 +113,47 @@ IFM_REGISTER_DROP_FUNCTION("outage_repair", kProvider, [](const nlohmann::json& 
     return std::make_shared<ifm::OutageRepairDrop>(ifm::OutageRepairProcess::fromJson(config, context.seed, context.now));
 });
 
+// Several drop functions on one element; each gets its own random stream
+IFM_REGISTER_DROP_FUNCTION("combined", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+    if (!config.contains("functions") || !config.at("functions").is_array())
+        throw std::invalid_argument("Drop function 'combined': give a list of 'functions'");
+    std::vector<std::shared_ptr<DropFunction>> functions;
+    uint64_t index = 0;
+    for (const auto& member : config.at("functions")) {
+        ifm::FunctionContext inner(context);
+        inner.seed = ifm::splitmix64(context.seed + (++index));
+        inner.replaced_drop_function = nullptr;
+        functions.push_back(ifm::DropFunctionRegistry::get().create(member, inner));
+    }
+    return std::make_shared<ifm::CombinedDrop>(std::move(functions));
+});
+
+// A named contingency laid over the drop function that the element has, for a while (ContingencyPatterns.h)
+IFM_REGISTER_DROP_FUNCTION("pattern", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+    const ifm::DropPattern pattern = ifm::expandDropPattern(config, context.now);
+    // What the pattern is laid over: the function of the element, without the patterns that are over (all of them for "clear")
+    std::shared_ptr<DropFunction> base = context.replaced_drop_function;
+    while (auto windowed = std::dynamic_pointer_cast<ifm::WindowedDrop>(base)) {
+        if (!pattern.clear && context.now < windowed->to()) break;
+        base = windowed->base();
+    }
+    if (pattern.clear) {
+        if (base) return base;
+        return std::make_shared<ifm::TimeVaryingRandomDrop>(ifm::TimeFunction(0.0), context.seed);  // nothing was there: loses nothing
+    }
+    // The contingency has its own random stream, different at each application
+    uint64_t time_bits = 0;
+    std::memcpy(&time_bits, &context.now, sizeof(time_bits));
+    ifm::FunctionContext inner(context);
+    inner.seed = ifm::splitmix64((context.seed ^ ifm::fnv1a64(pattern.name)) + time_bits);
+    inner.now = pattern.from;
+    inner.replaced_drop_function = nullptr;
+    auto overlay = ifm::DropFunctionRegistry::get().create(pattern.function, inner);
+    return std::make_shared<ifm::WindowedDrop>(std::move(base), std::move(overlay), pattern.from, pattern.to, pattern.name, context.now);
+});
+
 // --- Plugin identification -------------------------------------------------------------------------------------------
 
 extern "C" const char* ifm_models_version() {
-    return "ifm-models 0.2";
+    return "ifm-models 0.3";
 }

@@ -154,11 +154,10 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     const int steps = static_cast<int>(seconds / period);
     for (int k = 0; k < steps; k++) {
         const double t = k * period;
-        if (s.live && k == 5) {  // the trainer floods the links for 10 s from now, without restating them
+        if (s.live && k == 5) {  // the trainer applies the named DDoS pattern for 10 s, without restating the links
             auto begin = std::chrono::steady_clock::now();
             for (size_t r = 0; r < live_configs.size(); r++) {
-                json command = {{"type", "queue"}, {"update", true}, {"relative_times", true},
-                                {"background_load", {{"type", "hold"}, {"times", {0.0, 10.0}}, {"values", {0.0, 1.5, 0.0}}}}};
+                json command = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 0.0}, {"duration", 10.0}};
                 if (!rtu_links[r]->reconfigure(command, live_configs[r], t, true)) std::abort();
             }
             live_us_per_command = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() * 1e6 / static_cast<double>(live_configs.size());

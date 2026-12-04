@@ -67,7 +67,7 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
     }
 
     try {
-        ifm::FunctionContext context{streamSeed(2), Orchestrator::get().getCurrentTime()};
+        ifm::FunctionContext context{streamSeed(2), Orchestrator::get().getCurrentTime(), drop_function_ ? *drop_function_ : nullptr};
         auto drop_function = ifm::DropFunctionRegistry::get().create(config, context);
         if (mode == Mode::Execute) {
             drop_function_ = drop_function;
