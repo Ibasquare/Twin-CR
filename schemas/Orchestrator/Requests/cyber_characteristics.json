@@ -15,11 +15,10 @@
       "items": {
         "$ref": "corruption_function.json"
       }
+    },
+    "_profile": {
+      "type": "string",
+      "description": "Profile recorded by the offline network generator"
     }
-  },
-  "required": [
-    "delay_function",
-    "drop_function",
-    "corruption_functions"
-  ]
+  }
 }

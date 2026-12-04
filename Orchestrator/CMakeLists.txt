@@ -6,7 +6,7 @@
 # co-simulation of power systems.
 #
 
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.13)
 
 # Fetch 3rd parties (before setting warning flags to avoid spurious warnings from external libraries)
 include(${CMAKE_CURRENT_SOURCE_DIR}/deps/CMakeLists.txt)
@@ -66,7 +66,12 @@ add_subdirectory(HmiInterface)
 add_subdirectory(InformationFlowModel)
 # Delay/drop models of the information flow model (issue #88): bundled into the executable and/or built as a plugin
 option(IFM_BUNDLE_MODELS "Link the ifm-models delay/drop functions into orchestrator_exec" ON)
-option(IFM_BUILD_PLUGIN "Build libifm_models.so, loadable through [information_flow_model] plugins" ON)
+set(IFM_PLUGIN_DEFAULT OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(IFM_PLUGIN_DEFAULT ON)
+endif()
+option(IFM_BUILD_PLUGIN "Build libifm_models.so, loadable through [information_flow_model] plugins (Linux)" ${IFM_PLUGIN_DEFAULT})
+option(IFM_BUILD_TOOLS "Build and install the offline IFM network generator" ON)
 add_subdirectory(ifm-models)
 add_subdirectory(Launcher)
 add_subdirectory(Logger)
@@ -102,8 +107,13 @@ if(IFM_BUNDLE_MODELS)
     target_link_libraries(orchestrator_project PRIVATE ifm_models_bundled)
 endif()
 # Export the registry and ser20 symbols so that IFM plugins (dlopen) share them with the executable (see the list file)
-target_link_options(orchestrator_project PRIVATE "LINKER:--dynamic-list=${CMAKE_CURRENT_SOURCE_DIR}/ifm-plugin-exports.list")
-set_property(TARGET orchestrator_project APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ifm-plugin-exports.list)
+if(IFM_BUILD_PLUGIN)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "IFM_BUILD_PLUGIN currently needs Linux (dlopen, /proc/self/exe and GNU --dynamic-list); use bundled models on this platform")
+    endif()
+    target_link_options(orchestrator_project PRIVATE "LINKER:--dynamic-list=${CMAKE_CURRENT_SOURCE_DIR}/ifm-plugin-exports.list")
+    set_property(TARGET orchestrator_project APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ifm-plugin-exports.list)
+endif()
 target_compile_definitions(orchestrator_project PRIVATE MI_MALLOC_OVERRIDE=1)
 
 install (TARGETS orchestrator_project RUNTIME DESTINATION bin)

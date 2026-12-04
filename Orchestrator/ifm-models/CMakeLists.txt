@@ -14,6 +14,8 @@
 #              [information_flow_model] plugins = ["libifm_models.so"] in config.toml, e.g. with IFM_BUNDLE_MODELS=OFF.
 # The models only need the core headers; their symbols (registries, ser20 bindings) resolve against the executable.
 
+include(GNUInstallDirs)
+
 set(IFM_MODELS_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/Register.cpp
 )
@@ -39,5 +41,15 @@ if(IFM_BUILD_PLUGIN)
     target_include_directories(ifm_models PRIVATE $<TARGET_PROPERTY:ser20,INTERFACE_INCLUDE_DIRECTORIES>)
     target_link_libraries(ifm_models PRIVATE nlohmann_json::nlohmann_json fmt::fmt-header-only)
     set_target_properties(ifm_models PROPERTIES OUTPUT_NAME "ifm_models" PREFIX "lib")
-    install(TARGETS ifm_models LIBRARY DESTINATION lib)
+    install(TARGETS ifm_models LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+endif()
+
+if(IFM_BUILD_TOOLS)
+    add_executable(ifm_generate_network tools/ifm_generate_network.cpp)
+    target_include_directories(ifm_generate_network PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../InformationFlowModel
+    )
+    target_link_libraries(ifm_generate_network PRIVATE nlohmann_json::nlohmann_json)
+    install(TARGETS ifm_generate_network RUNTIME DESTINATION bin)
 endif()

@@ -6,6 +6,9 @@ Delay and drop models of the information flow model (issue #88), kept outside th
 - `StochasticDelayFunctions.h`, `StochasticDropFunctions.h`: the functions, implementing the core interface of
   `../InformationFlowModel/DelayFunctions.h` and `DropFunctions.h`.
 - `QueueingProcesses.h`, `QueueDelayFunction.h`: the `queue` delay function (track B, `docs/orchestrator/ifm_queueing.md`).
+- `NetworkGenerator.h`, `NetworkProfiles.h`: seeded graph-to-queue-network generator and built-in link/node profiles
+  (`docs/orchestrator/ifm_network_generator.md`).
+- `ContingencyPatterns.h`: short Game Master patterns such as major router failure and DDoS.
 - `RelativeTimes.h`: `"relative_times": true`, instants counted from the activation of a function.
 - `Register.cpp`: registration under the JSON `type` names (`IFM_REGISTER_DELAY_FUNCTION`, `IFM_REGISTER_DROP_FUNCTION`).
 - `tests/`: standalone CMake project (GoogleTest), see its `CMakeLists.txt` for the commands; `bench_functions` (cost per
@@ -13,7 +16,9 @@ Delay and drop models of the information flow model (issue #88), kept outside th
   and after any change to a model: real time at national scale is a requirement.
 
 Built as an object library linked into `orchestrator_exec` (CMake option `IFM_BUNDLE_MODELS`) and as the plugin
-`libifm_models.so` (`IFM_BUILD_PLUGIN`) loadable with `[information_flow_model] plugins = ["libifm_models.so"]`.
+`libifm_models.so` (`IFM_BUILD_PLUGIN`, Linux) loadable with
+`[information_flow_model] plugins = ["libifm_models.so"]`. An installed executable also searches its sibling install
+library directory. The offline `ifm_generate_network` tool is built and installed with `IFM_BUILD_TOOLS`.
 
 ## Adding a model
 

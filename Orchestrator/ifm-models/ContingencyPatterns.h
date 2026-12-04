@@ -1,0 +1,378 @@
+/*
+Copyright (c) 2025-2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+#ifndef IFM_CONTINGENCY_PATTERNS_H
+#define IFM_CONTINGENCY_PATTERNS_H
+
+#include "DropFunctions.h"
+
+#include <nlohmann/json.hpp>
+#include <ser20/types/memory.hpp>
+#include <ser20/types/string.hpp>
+#include <ser20/types/vector.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <initializer_list>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+/**
+ * Cyber-contingency patterns of the ifm-models library (issue #88).
+ *
+ * A pattern is a named contingency with a few parameters that a trainer sends in an ordinary
+ * change_network_characteristics command (Game Master or scenario file), instead of a full function description:
+ *
+ *   "drop_function":  {"type": "pattern", "pattern": "failure", "duration": 120}
+ *   "delay_function": {"type": "pattern", "pattern": "ddos", "intensity": 1.5, "ramp": 5, "duration": 60}
+ *
+ * A pattern is laid over what the element already has and ends by itself: after its duration the element is back to
+ * its normal behaviour, with the state it had (queue contents, loss and outage processes). Times are always relative
+ * to the moment the command takes effect: 'delay' seconds later, for 'duration' seconds (no duration: until
+ * {"type": "pattern", "pattern": "clear"}).
+ *
+ * Drop patterns (any element):
+ *   failure        the element is out of service: everything is lost and it is reported unavailable, so the paths
+ *                  through it see the loss and the recovery (general interrogation). Aliases: router_failure,
+ *                  major_router_failure, node_failure, link_failure, outage.
+ *   flapping       unstable equipment: alternates out of service and in service, exponential durations of means
+ *                  'mean_down' (default 5 s) and 'mean_up' (default 20 s), starting out of service.
+ *   packet_loss    a share 'rate' of the messages is lost; with 'mean_burst' (seconds) the losses come in bursts of
+ *                  that mean length (Gilbert-Elliott) with the same average rate.
+ *   clear          ends every drop pattern on the element.
+ *
+ * Delay patterns (elements with a "queue" delay function):
+ *   ddos           flood: a background load rising to 'intensity' times the capacity (default 1.5) over 'ramp'
+ *                  seconds (default 5). The queue fills, delays grow and messages are lost when the buffer is full.
+ *                  Alias: flood.
+ *   degraded_capacity  the link rate is multiplied by 'factor' (a backup path, a failing modem), with an optional
+ *                  'extra_delay' added to the propagation delay.
+ *   latency        'extra_delay' seconds added to the propagation delay (rerouting).
+ *   clear          ends every delay pattern on the element; the queue keeps its messages.
+ */
+namespace ifm {
+
+namespace patterns {
+
+inline constexpr double kForever = std::numeric_limits<double>::infinity();
+
+inline void checkKeys(const nlohmann::json& pattern, const std::string& name, std::initializer_list<const char*> allowed) {
+    for (const auto& [key, value] : pattern.items()) {
+        (void) value;
+        if (key == "type" || key == "pattern" || key == "delay" || key == "duration" || key == "relative_times") continue;
+        if (std::find_if(allowed.begin(), allowed.end(), [&key](const char* a) { return key == a; }) != allowed.end()) continue;
+        std::string list = "delay, duration";
+        for (const char* a : allowed) list += std::string(", ") + a;
+        throw std::invalid_argument("Pattern '" + name + "': unknown parameter '" + key + "' (" + list + ")");
+    }
+}
+
+inline std::string nameOf(const nlohmann::json& pattern) {
+    if (!pattern.is_object() || !pattern.contains("pattern") || !pattern.at("pattern").is_string())
+        throw std::invalid_argument("A pattern needs a \"pattern\" name, e.g. {\"type\": \"pattern\", \"pattern\": \"failure\", \"duration\": 60}");
+    return pattern.at("pattern").get<std::string>();
+}
+
+/** [from, to) of a pattern applied at 'now': 'delay' seconds later, for 'duration' seconds (forever if absent). */
+inline std::pair<double, double> windowOf(const nlohmann::json& pattern, const std::string& name, double now) {
+    const double delay = pattern.value("delay", 0.0);
+    const double duration = pattern.value("duration", kForever);
+    if (!(delay >= 0)) throw std::invalid_argument("Pattern '" + name + "': 'delay' must be non-negative");
+    if (!(duration > 0)) throw std::invalid_argument("Pattern '" + name + "': 'duration' must be positive");
+    return {now + delay, now + delay + duration};
+}
+
+inline bool isDropPattern(const std::string& name) {
+    return name == "failure" || name == "router_failure" || name == "major_router_failure" || name == "node_failure" || name == "link_failure" || name == "outage" ||
+           name == "flapping" || name == "packet_loss";
+}
+
+inline bool isQueuePattern(const std::string& name) {
+    return name == "ddos" || name == "flood" || name == "degraded_capacity" || name == "latency";
+}
+
+}  // namespace patterns
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Drop patterns
+// ---------------------------------------------------------------------------------------------------------------------
+
+struct DropPattern {
+    std::string name;
+    bool clear = false;
+    nlohmann::json function;  // ordinary drop function description of the contingency (absolute times)
+    double from = 0.0;
+    double to = patterns::kForever;
+};
+
+/** Translate a drop pattern applied at 'now' into an ordinary drop function active on [from, to). */
+inline DropPattern expandDropPattern(const nlohmann::json& pattern, double now) {
+    DropPattern p;
+    p.name = patterns::nameOf(pattern);
+    if (p.name == "clear") {
+        patterns::checkKeys(pattern, p.name, {});
+        p.clear = true;
+        return p;
+    }
+    std::tie(p.from, p.to) = patterns::windowOf(pattern, p.name, now);
+    if (p.name == "failure" || p.name == "router_failure" || p.name == "major_router_failure" || p.name == "node_failure" ||
+        p.name == "link_failure" || p.name == "outage") {
+        patterns::checkKeys(pattern, p.name, {});
+        p.function = {{"type", "fixed"}, {"value", true}};
+    } else if (p.name == "flapping") {
+        patterns::checkKeys(pattern, p.name, {"mean_up", "mean_down"});
+        const double up = pattern.value("mean_up", 20.0), down = pattern.value("mean_down", 5.0);
+        if (!(up > 0) || !(down > 0)) throw std::invalid_argument("Pattern 'flapping': 'mean_up' and 'mean_down' must be positive");
+        p.function = {{"type", "outage_repair"}, {"first_transition_at", p.from},
+                      {"up_duration", {{"type", "exponential"}, {"mean", up}}}, {"down_duration", {{"type", "exponential"}, {"mean", down}}}};
+    } else if (p.name == "packet_loss") {
+        patterns::checkKeys(pattern, p.name, {"rate", "mean_burst"});
+        if (!pattern.contains("rate")) throw std::invalid_argument("Pattern 'packet_loss': give the 'rate' of lost messages, between 0 and 1");
+        const double rate = pattern.at("rate").get<double>();
+        if (!(rate > 0) || rate > 1) throw std::invalid_argument("Pattern 'packet_loss': 'rate' must be in ]0, 1]");
+        if (pattern.contains("mean_burst") && rate < 1) {
+            const double burst = pattern.at("mean_burst").get<double>();
+            if (!(burst > 0)) throw std::invalid_argument("Pattern 'packet_loss': 'mean_burst' must be positive");
+            // Bursts of mean length 'burst' in which everything is lost; the gaps give the requested average rate
+            p.function = {{"type", "gilbert_elliott"}, {"mean_bad_duration", burst}, {"mean_good_duration", burst * (1.0 - rate) / rate},
+                          {"p_loss_good", 0.0}, {"p_loss_bad", 1.0}};
+        } else {
+            p.function = {{"type", "random"}, {"value", rate}};
+        }
+    } else if (patterns::isQueuePattern(p.name)) {
+        throw std::invalid_argument("Pattern '" + p.name + "' acts on the queue of an element: send it as \"delay_function\", not \"drop_function\"");
+    } else {
+        throw std::invalid_argument("Unknown drop pattern '" + p.name + "' (failure, flapping, packet_loss, clear)");
+    }
+    return p;
+}
+
+/**
+ * A contingency laid over the drop function of an element for a time window: on [from, to) a message is lost if the
+ * contingency or the base function loses it, and the element is available if both say so; outside the window the base
+ * function alone decides. The base function is the live one the element had, so its processes carry on.
+ */
+class WindowedDrop: public DropFunction {
+    public:
+        WindowedDrop(std::shared_ptr<DropFunction> base, std::shared_ptr<DropFunction> overlay, double from, double to, std::string name, double now):
+            base_(std::move(base)), overlay_(std::move(overlay)), from_(from), to_(to), name_(std::move(name)) {
+            available_ = !(base_ && base_->makesUnavailable()) && !(inWindow(now) && overlay_->makesUnavailable());
+        }
+        WindowedDrop() = default;  // Default constructor needed for deserialization
+
+        bool apply(double time_received) override {
+            bool drop = base_ ? base_->apply(time_received) : false;
+            if (inWindow(time_received)) drop = overlay_->apply(time_received) || drop;
+            return drop;
+        }
+
+        bool makesUnavailable() override {
+            return !available_;
+        }
+
+        double nextAvailabilityTransition(double now) const override {
+            double next = base_ ? base_->nextAvailabilityTransition(now) : patterns::kForever;
+            if (now < from_) {
+                next = std::min(next, from_);
+            } else if (now < to_) {
+                next = std::min(next, to_);
+                next = std::min(next, overlay_->nextAvailabilityTransition(now));
+            }
+            return next;
+        }
+
+        bool availableAt(double t) override {
+            bool available = base_ ? base_->availableAt(t) : true;
+            if (inWindow(t)) available = overlay_->availableAt(t) && available;
+            available_ = available;
+            return available;
+        }
+
+        nlohmann::json state() const override {
+            nlohmann::json s = {{"pattern", name_}, {"from", from_}};
+            if (std::isfinite(to_)) s["to"] = to_;
+            if (base_) s["base"] = base_->state();
+            return s;
+        }
+
+        const std::shared_ptr<DropFunction>& base() const { return base_; }
+        double to() const { return to_; }
+
+        template<class Archive>
+        void serialize(Archive& ar) {
+            ar(ser20::base_class<DropFunction>(this), base_, overlay_, from_, to_, name_, available_);
+        }
+
+    private:
+        bool inWindow(double t) const { return t >= from_ && t < to_; }
+
+        std::shared_ptr<DropFunction> base_;     // may be null: the element had no drop function
+        std::shared_ptr<DropFunction> overlay_;
+        double from_ = 0.0;
+        double to_ = patterns::kForever;
+        std::string name_;
+        bool available_ = true;
+};
+
+/**
+ * Several drop functions on one element, e.g. a bursty loss and an outage process:
+ *   {"type": "combined", "functions": [{"type": "gilbert_elliott", ...}, {"type": "outage_repair", ...}]}
+ * A message is lost if any function loses it (every function is evaluated, so the random stream of one does not
+ * depend on the others); the element is available if every function says so.
+ */
+class CombinedDrop: public DropFunction {
+    public:
+        explicit CombinedDrop(std::vector<std::shared_ptr<DropFunction>> functions): functions_(std::move(functions)) {
+            if (functions_.empty()) throw std::invalid_argument("Drop function 'combined': 'functions' must not be empty");
+        }
+        CombinedDrop() = default;  // Default constructor needed for deserialization
+
+        bool apply(double time_received) override {
+            bool drop = false;
+            for (auto& f : functions_) drop = f->apply(time_received) || drop;
+            return drop;
+        }
+
+        bool makesUnavailable() override {
+            bool unavailable = false;
+            for (auto& f : functions_) unavailable = f->makesUnavailable() || unavailable;
+            return unavailable;
+        }
+
+        double nextAvailabilityTransition(double now) const override {
+            double next = patterns::kForever;
+            for (const auto& f : functions_) next = std::min(next, f->nextAvailabilityTransition(now));
+            return next;
+        }
+
+        bool availableAt(double t) override {
+            bool available = true;
+            for (auto& f : functions_) available = f->availableAt(t) && available;
+            return available;
+        }
+
+        nlohmann::json state() const override {
+            nlohmann::json states = nlohmann::json::array();
+            for (const auto& f : functions_) states.push_back(f->state());
+            return {{"functions", states}};
+        }
+
+        template<class Archive>
+        void serialize(Archive& ar) {
+            ar(ser20::base_class<DropFunction>(this), functions_);
+        }
+
+    private:
+        std::vector<std::shared_ptr<DropFunction>> functions_;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Delay patterns on a queue
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace patterns {
+
+/** A constant in seconds or bit/s taken by 'key' when no pattern acts on it: recorded in "_nominal" by the first pattern. */
+inline double nominalOf(const nlohmann::json& description, const char* key, const std::string& name, double missing) {
+    if (description.contains("_nominal") && description.at("_nominal").contains(key)) return description.at("_nominal").at(key).get<double>();
+    if (!description.contains(key)) {
+        if (std::isnan(missing)) throw std::invalid_argument("Pattern '" + name + "' needs a queue described with '" + key + "'");
+        return missing;
+    }
+    if (!description.at(key).is_number())
+        throw std::invalid_argument("Pattern '" + name + "': '" + key + "' of this queue already varies in time; send the full description instead");
+    return description.at(key).get<double>();
+}
+
+/** value on [from, to), nominal before and after (after: only when the window ends). */
+inline nlohmann::json during(double from, double to, double nominal, double value) {
+    if (std::isfinite(to))
+        return {{"type", "hold"}, {"times", nlohmann::json::array({from, to})}, {"values", nlohmann::json::array({nominal, value, nominal})}};
+    return {{"type", "step"}, {"time", from}, {"before", nominal}, {"after", value}};
+}
+
+}  // namespace patterns
+
+/**
+ * Translate a delay pattern applied at 'now' into the parameters of the "queue" description to change (a null value
+ * removes a parameter). 'description' is the current description of the queue, with absolute times.
+ */
+inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nlohmann::json& description, double now) {
+    const std::string name = patterns::nameOf(pattern);
+    nlohmann::json nominal = description.value("_nominal", nlohmann::json::object());
+    nlohmann::json update = nlohmann::json::object();
+    if (name == "clear") {
+        patterns::checkKeys(pattern, name, {});
+        update["background_load"] = nullptr;
+        for (const auto& [key, value] : nominal.items()) update[key] = value;
+        update["_nominal"] = nullptr;
+        return update;
+    }
+    const auto [from, to] = patterns::windowOf(pattern, name, now);
+    if (name == "ddos" || name == "flood") {
+        patterns::checkKeys(pattern, name, {"intensity", "ramp"});
+        const double intensity = pattern.value("intensity", 1.5);
+        double ramp = pattern.value("ramp", 5.0);
+        if (!(intensity > 0)) throw std::invalid_argument("Pattern '" + name + "': 'intensity' (load as a multiple of the capacity) must be positive");
+        if (!(ramp >= 0)) throw std::invalid_argument("Pattern '" + name + "': 'ramp' must be non-negative");
+        ramp = std::min(ramp, 0.5 * (to - from));
+        if (ramp <= 0) {
+            update["background_load"] = patterns::during(from, to, 0.0, intensity);
+        } else if (std::isfinite(to)) {
+            const double just_before_to = std::nextafter(to, -std::numeric_limits<double>::infinity());
+            update["background_load"] = {{"type", "linear"}, {"times", nlohmann::json::array({from, from + ramp, just_before_to, to})},
+                                             {"values", nlohmann::json::array({0.0, intensity, intensity, 0.0})}};
+        } else {
+            update["background_load"] = {{"type", "ramp"}, {"start", from}, {"end", from + ramp}, {"from", 0.0}, {"to", intensity}};
+        }
+    } else if (name == "degraded_capacity") {
+        patterns::checkKeys(pattern, name, {"factor", "extra_delay"});
+        if (!pattern.contains("factor")) throw std::invalid_argument("Pattern 'degraded_capacity': give the 'factor' applied to the link rate, e.g. 0.1");
+        const double factor = pattern.at("factor").get<double>();
+        if (!(factor > 0)) throw std::invalid_argument("Pattern 'degraded_capacity': 'factor' must be positive");
+        const double rate = patterns::nominalOf(description, "link_rate_bps", name, std::numeric_limits<double>::quiet_NaN());
+        nominal["link_rate_bps"] = rate;
+        update["link_rate_bps"] = patterns::during(from, to, rate, rate * factor);
+        if (pattern.contains("extra_delay")) {
+            const double extra = pattern.at("extra_delay").get<double>();
+            if (!(extra >= 0)) throw std::invalid_argument("Pattern 'degraded_capacity': 'extra_delay' must be non-negative");
+            const double propagation = patterns::nominalOf(description, "propagation_delay", name, 0.0);
+            nominal["propagation_delay"] = propagation;
+            update["propagation_delay"] = patterns::during(from, to, propagation, propagation + extra);
+        }
+        update["_nominal"] = nominal;
+    } else if (name == "latency") {
+        patterns::checkKeys(pattern, name, {"extra_delay"});
+        if (!pattern.contains("extra_delay")) throw std::invalid_argument("Pattern 'latency': give the 'extra_delay' in seconds");
+        const double extra = pattern.at("extra_delay").get<double>();
+        if (!(extra >= 0)) throw std::invalid_argument("Pattern 'latency': 'extra_delay' must be non-negative");
+        const double propagation = patterns::nominalOf(description, "propagation_delay", name, 0.0);
+        nominal["propagation_delay"] = propagation;
+        update["propagation_delay"] = patterns::during(from, to, propagation, propagation + extra);
+        update["_nominal"] = nominal;
+    } else if (patterns::isDropPattern(name)) {
+        throw std::invalid_argument("Pattern '" + name + "' makes an element lose messages: send it as \"drop_function\", not \"delay_function\"");
+    } else {
+        throw std::invalid_argument("Unknown delay pattern '" + name + "' (ddos, degraded_capacity, latency, clear)");
+    }
+    return update;
+}
+
+}  // namespace ifm
+
+SER20_REGISTER_TYPE(ifm::WindowedDrop);  // Necessary for polymorphic types
+CHECK_SERIALIZABLE(ifm::WindowedDrop);
+SER20_REGISTER_TYPE(ifm::CombinedDrop);
+CHECK_SERIALIZABLE(ifm::CombinedDrop);
+
+#endif // IFM_CONTINGENCY_PATTERNS_H

@@ -3,17 +3,22 @@
   "title": "DropFunction",
   "type": "object",
   "description": "Drop function applied to links or nodes",
+  "definitions": {
+    "timeValue": {
+      "description": "A constant or a time-function object",
+      "oneOf": [
+        {"type": "number"},
+        {"type": "object", "required": ["type"]}
+      ]
+    }
+  },
   "oneOf": [
     {
       "title": "FixedDropFunction",
       "type": "object",
       "description": "Always drops or never drops",
       "properties": {
-        "type": {
-          "type": "string",
-          "const": "fixed",
-          "description": "Whether to always drop (true) or never drop (false)"
-        },
+        "type": {"const": "fixed"},
         "value": {
           "type": "boolean",
           "description": "true = always drop, false = never drop"
@@ -26,17 +31,103 @@
       "type": "object",
       "description": "Drops randomly with a given probability",
       "properties": {
-        "type": {
-          "type": "string",
-          "const": "random",
-          "description": "Drop probability"
-        },
-        "value": {
-          "type": "number",
-          "description": "Probability of dropping the message (0.0-1.0)"
-        }
+        "type": {"const": "random"},
+        "value": {"$ref": "#/definitions/timeValue"},
+        "relative_times": {"type": "boolean"}
       },
       "required": ["type", "value"]
+    },
+    {
+      "title": "GilbertElliottDropFunction",
+      "type": "object",
+      "properties": {
+        "type": {"const": "gilbert_elliott"},
+        "mean_good_duration": {"$ref": "#/definitions/timeValue"},
+        "mean_bad_duration": {"$ref": "#/definitions/timeValue"},
+        "p_loss_good": {"$ref": "#/definitions/timeValue"},
+        "p_loss_bad": {"$ref": "#/definitions/timeValue"},
+        "first_transition_at": {"type": "number"},
+        "relative_times": {"type": "boolean"}
+      },
+      "required": ["type", "mean_good_duration", "mean_bad_duration"]
+    },
+    {
+      "title": "OutageRepairDropFunction",
+      "type": "object",
+      "properties": {
+        "type": {"const": "outage_repair"},
+        "up_duration": {"type": "object"},
+        "down_duration": {"type": "object"},
+        "first_transition_at": {"type": "number"},
+        "relative_times": {"type": "boolean"}
+      },
+      "required": ["type", "up_duration", "down_duration"]
+    },
+    {
+      "title": "CombinedDropFunction",
+      "type": "object",
+      "properties": {
+        "type": {"const": "combined"},
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#"}
+        }
+      },
+      "required": ["type", "functions"]
+    },
+    {
+      "title": "DropContingencyPattern",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {
+              "enum": ["failure", "router_failure", "major_router_failure", "node_failure", "link_failure", "outage"]
+            },
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "required": ["type", "pattern"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "flapping"},
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0},
+            "mean_up": {"type": "number", "exclusiveMinimum": 0},
+            "mean_down": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "required": ["type", "pattern"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "packet_loss"},
+            "delay": {"type": "number", "minimum": 0},
+            "duration": {"type": "number", "exclusiveMinimum": 0},
+            "rate": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+            "mean_burst": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "required": ["type", "pattern", "rate"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "pattern"},
+            "pattern": {"const": "clear"}
+          },
+          "required": ["type", "pattern"],
+          "additionalProperties": false
+        }
+      ]
     }
   ]
 }

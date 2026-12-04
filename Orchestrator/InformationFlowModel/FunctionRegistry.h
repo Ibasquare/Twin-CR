@@ -46,6 +46,9 @@ namespace ifm {
 struct FunctionContext {
     uint64_t seed;  // Seed of the random stream reserved for this function (one stream per function and element)
     double now;     // Simulation time at creation (start of a stateful process)
+    // Drop function that the new one replaces on the element, if any: a function may keep it and lay itself over it
+    // for a while (see the patterns of Orchestrator/ifm-models). Null in the cyber configuration file.
+    std::shared_ptr<DropFunction> replaced_drop_function = nullptr;
 };
 
 constexpr int kCorePriority = 0;     // Legacy functions of the core

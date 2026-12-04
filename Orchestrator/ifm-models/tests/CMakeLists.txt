@@ -19,6 +19,7 @@ project(ifm_tests CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2 -Wall -Wextra -pedantic")
+add_compile_definitions(IFM_INSTALL_LIBDIR="lib")
 
 include(FetchContent)
 if(POLICY CMP0169)
@@ -108,3 +109,14 @@ target_link_libraries(bench_functions PRIVATE nlohmann_json::nlohmann_json ser20
 add_executable(bench_national bench_national.cpp)
 target_include_directories(bench_national PRIVATE ${ALL_INCLUDES})
 target_link_libraries(bench_national PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
+
+# 6. Combined drop functions, contingency patterns and the network generator, with the registry and the models linked in
+add_executable(test_network_generator test_network_generator.cpp ${IFM_DIR}/FunctionRegistry.cpp ${MODELS_DIR}/Register.cpp)
+target_include_directories(test_network_generator PRIVATE ${ALL_INCLUDES})
+target_link_libraries(test_network_generator PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog::spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
+gtest_discover_tests(test_network_generator)
+
+# 7. Command-line generator: ./ifm_generate_network graph.json -o cyber_config.json
+add_executable(ifm_generate_network ${MODELS_DIR}/tools/ifm_generate_network.cpp)
+target_include_directories(ifm_generate_network PRIVATE ${MODELS_DIR} ${IFM_DIR})
+target_link_libraries(ifm_generate_network PRIVATE nlohmann_json::nlohmann_json)

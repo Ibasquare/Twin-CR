@@ -51,6 +51,10 @@ T loadFromString(const std::string& data) {
 
 const FunctionContext kContext{42, 0.0};
 
+void loadModelsPlugin() {
+    PluginLoader::load(IFM_MODELS_PLUGIN_PATH, "/");
+}
+
 }  // namespace
 
 TEST(Registry, A_CoreLegacyFunctionsAreRegistered) {
@@ -96,7 +100,7 @@ TEST(Plugin, C_MissingPluginIsReported) {
 }
 
 TEST(Plugin, D_LoadingTheModelsPluginRegistersAndOverridesFunctions) {
-    PluginLoader::load(IFM_MODELS_PLUGIN_PATH, "/");
+    loadModelsPlugin();
     ASSERT_EQ(PluginLoader::loaded().size(), 1u);
     PluginLoader::load(IFM_MODELS_PLUGIN_PATH, "/");  // idempotent
     EXPECT_EQ(PluginLoader::loaded().size(), 1u);
@@ -127,6 +131,7 @@ TEST(Plugin, D_LoadingTheModelsPluginRegistersAndOverridesFunctions) {
 }
 
 TEST(Plugin, E_PluginFunctionsSerialiseThroughTheHostArchives) {
+    loadModelsPlugin();
     // A function defined in the plugin, created through the registry, dumped and restored by the host: the ser20
     // polymorphic bindings registered by the plugin must be the host's (shared registries across the shared object)
     auto& delays = DelayFunctionRegistry::get();
@@ -159,6 +164,7 @@ TEST(Plugin, E_PluginFunctionsSerialiseThroughTheHostArchives) {
 }
 
 TEST(Plugin, F_RelativeTimesAreCountedFromActivation) {
+    loadModelsPlugin();
     // A live command activated at t = 300 with an outage "in 5 s for 10 s"
     auto outage = DropFunctionRegistry::get().create(json{
         {"type", "outage_repair"}, {"relative_times", true}, {"first_transition_at", 5.0},
@@ -187,6 +193,7 @@ TEST(Plugin, F_RelativeTimesAreCountedFromActivation) {
 
 
 TEST(Plugin, G_QueueIsRegisteredAndReportsLosses) {
+    loadModelsPlugin();
     ASSERT_TRUE(DelayFunctionRegistry::get().has("queue"));
     EXPECT_EQ(DelayFunctionRegistry::get().provider("queue"), "ifm-models");
     auto queue = DelayFunctionRegistry::get().create(json{

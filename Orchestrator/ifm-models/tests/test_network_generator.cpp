@@ -1,0 +1,659 @@
+/*
+Copyright (c) 2025-2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+// Tests of the network generator, of the combined drop function and of the contingency patterns (issue #88, track B).
+// The registry and the models are linked in, so every generated description is built exactly as the orchestrator does.
+
+#include "ContingencyPatterns.h"
+#include "FunctionRegistry.h"
+#include "NetworkGenerator.h"
+#include "QueueDelayFunction.h"
+#include "RelativeTimes.h"
+
+#include <gtest/gtest.h>
+#include <ser20/archives/binary.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <memory>
+#include <random>
+#include <sstream>
+#include <vector>
+
+using json = nlohmann::json;
+using namespace ifm;
+
+namespace {
+
+struct TestInfo : public InformationReceived {
+    TestInfo(double t) : InformationReceived("TM_1", Value(1.0), t, "SCADA", {}, "topic", std::nullopt, t) {}
+    TestInfo(double arrival, double sent) : InformationReceived("TM_1", Value(1.0), sent, "SCADA", {}, "topic", std::nullopt, arrival) {}
+    operator std::string() const override { return "TestInfo"; }
+    int constexpr getType() const override { return -1; }
+    double getTime() const override { return time_received; }
+    void serialize(ClickHouseBinaryBuffer&) const override {}
+};
+
+template <class T>
+std::string saveToString(const T& object) {
+    std::ostringstream os(std::ios::binary);
+    {
+        ser20::BinaryOutputArchive ar(os);
+        ar(object);
+    }
+    return os.str();
+}
+
+template <class T>
+T loadFromString(const std::string& data) {
+    std::istringstream is(data, std::ios::binary);
+    ser20::BinaryInputArchive ar(is);
+    T object;
+    ar(object);
+    return object;
+}
+
+std::shared_ptr<DropFunction> makeDrop(const json& config, double now = 0.0, std::shared_ptr<DropFunction> replaced = nullptr, uint64_t seed = 42) {
+    return DropFunctionRegistry::get().create(config, FunctionContext{seed, now, std::move(replaced)});
+}
+
+std::shared_ptr<QueueDelay> makeQueue(const json& config, uint64_t seed = 1, double now = 0.0) {
+    return std::dynamic_pointer_cast<QueueDelay>(DelayFunctionRegistry::get().create(config, FunctionContext{seed, now}));
+}
+
+double delayAt(DelayFunction& q, double t, bool* lost = nullptr) {
+    TestInfo info(t);
+    bool l = q.applyWithLoss(info);
+    if (lost) *lost = l;
+    return info.time_received - t;
+}
+
+/** Two ARPs with three RTUs each under one SCADA: the shape of the 4-bus example, larger. */
+json treeGraph(int arps = 2, int rtus_per_arp = 3) {
+    json links = json::array();
+    for (int a = 1; a <= arps; a++) {
+        const std::string arp = "ARP_" + std::to_string(a);
+        for (int r = 1; r <= rtus_per_arp; r++)
+            links.push_back({{"from", "S" + std::to_string(a) + "_" + std::to_string(r)}, {"fromtype", "RTU"}, {"to", arp}, {"totype", "ARP"}});
+        links.push_back({{"from", arp}, {"fromtype", "ARP"}, {"to", "SCADA"}, {"totype", "SCADA"}});
+    }
+    return {{"links", links}};
+}
+
+json withGenerator(json graph, json generator) {
+    if (!generator.contains("seed")) generator["seed"] = 20261204;
+    graph["generator"] = generator;
+    return graph;
+}
+
+const json kTypicalHints = {
+    {"link_profiles", {{{"fromtype", "RTU"}, {"totype", "ARP"}, {"profile", "wan_iec104"}}, {{"fromtype", "ARP"}, {"totype", "SCADA"}, {"profile", "wan_iccp"}}}},
+    {"node_profiles", {{{"type", "RTU"}, {"profile", "rtu_gateway"}}, {{"type", "ARP"}, {"profile", "router"}}, {{"type", "SCADA"}, {"profile", "scada_front_end"}}}}};
+
+const json* entryOf(const json& config, const std::string& from, const std::string& to) {
+    for (const auto& c : config.at("links_characteristics"))
+        if (c.at("from") == from && c.at("to") == to) return &c;
+    return nullptr;
+}
+
+const json* entryOf(const json& config, const std::string& node) {
+    for (const auto& c : config.at("nodes_characteristics"))
+        if (c.at("node") == node) return &c;
+    return nullptr;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Generator
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(Generator, SameSeedSameNetworkAnotherSeedAnotherNetwork) {
+    const json input = withGenerator(treeGraph(), kTypicalHints);
+    const auto a = generateNetwork(input), b = generateNetwork(input), c = generateNetwork(input, 7);
+    EXPECT_EQ(a.config, b.config);
+    EXPECT_EQ(a.report, b.report);
+    EXPECT_NE(a.config.at("links_characteristics"), c.config.at("links_characteristics"));
+    EXPECT_EQ(c.config.at("_generated").at("seed"), 7);
+    EXPECT_FALSE(a.config.contains("generator"));
+    // Every link in both directions, every node
+    EXPECT_EQ(a.config.at("links_characteristics").size(), 16u);
+    EXPECT_EQ(a.config.at("nodes_characteristics").size(), 9u);
+}
+
+TEST(Generator, DrawsStayInsideTheProfileAndVaryBetweenElements) {
+    const auto network = generateNetwork(withGenerator(treeGraph(20, 30), {{"default_link_profile", "wan_iec104"}}));
+    const std::vector<double> rates = {64000, 128000, 256000, 512000, 2048000};
+    std::map<double, int> rate_count;
+    double shortest = 1e9, longest = 0;
+    for (const auto& c : network.config.at("links_characteristics")) {
+        const auto& q = c.at("delay_function");
+        const double rate = q.at("link_rate_bps").get<double>();
+        ASSERT_NE(std::find(rates.begin(), rates.end(), rate), rates.end()) << rate;
+        rate_count[rate]++;
+        const double propagation = q.at("propagation_delay").get<double>();
+        ASSERT_GE(propagation, 0.005);
+        ASSERT_LE(propagation, 0.05);
+        shortest = std::min(shortest, propagation);
+        longest = std::max(longest, propagation);
+        const auto& loss = c.at("drop_function").at("functions").at(0);
+        ASSERT_GE(loss.at("p_loss_good").get<double>(), 1e-7);
+        ASSERT_LE(loss.at("p_loss_good").get<double>(), 1e-5);
+        ASSERT_EQ(c.at("_profile"), "wan_iec104");
+    }
+    EXPECT_EQ(rate_count.size(), rates.size());            // 620 links: every standard rate is drawn
+    for (const auto& [rate, count] : rate_count) EXPECT_GT(count, 2 * 620 / 5 / 2) << rate;  // and none is rare
+    EXPECT_LT(shortest, 0.007);
+    EXPECT_GT(longest, 0.035);
+}
+
+TEST(Generator, BothDirectionsOfALinkGetTheSameParameters) {
+    const auto network = generateNetwork(withGenerator(treeGraph(), kTypicalHints));
+    const json* up = entryOf(network.config, "S1_1", "ARP_1");
+    const json* down = entryOf(network.config, "ARP_1", "S1_1");
+    ASSERT_TRUE(up && down);
+    EXPECT_EQ(up->at("delay_function"), down->at("delay_function"));
+    EXPECT_EQ(up->at("drop_function"), down->at("drop_function"));
+    EXPECT_NE(up->at("delay_function"), entryOf(network.config, "S1_2", "ARP_1")->at("delay_function"));
+}
+
+TEST(Generator, AddingAnElementDoesNotChangeTheOthers) {
+    const auto small = generateNetwork(withGenerator(treeGraph(2, 3), kTypicalHints));
+    const auto large = generateNetwork(withGenerator(treeGraph(3, 5), kTypicalHints));
+    for (const auto& c : small.config.at("links_characteristics")) {
+        const json* same = entryOf(large.config, c.at("from"), c.at("to"));
+        ASSERT_TRUE(same);
+        EXPECT_EQ(c, *same);
+    }
+    for (const auto& c : small.config.at("nodes_characteristics")) EXPECT_EQ(c, *entryOf(large.config, c.at("node")));
+}
+
+TEST(Generator, HintsAreFollowedMostSpecificFirstAndGivenCharacteristicsAreKept) {
+    json graph = treeGraph();
+    graph["links"][0]["link_type"] = "satellite_vsat";   // S1_1 - ARP_1: preferred hint spelling on the link itself
+    graph["links_characteristics"] = {{{"from", "S2_1"}, {"to", "ARP_2"}, {"delay_function", {{"type", "fixed"}, {"delay", 0.25}}}}};
+    graph["nodes_characteristics"] = {{{"node", "ARP_2"}, {"drop_function", {{"type", "random"}, {"value", 0.5}}}}};
+    const json generator = {
+        {"link_profiles", {{{"fromtype", "SCADA"}, {"totype", "ARP"}, {"profile", "wan_iccp"}},           // broad rule deliberately first
+                           {{"from", "SCADA"}, {"to", "ARP_1"}, {"profile", "cellular_lte"}}}},           // name rule is more specific regardless of order
+        {"node_profiles", {{{"type", "ARP"}, {"profile", "router"}}, {{"node", "ARP_1"}, {"profile", "ethernet_switch"}}}},
+        {"default_link_profile", "serial_iec101"}};
+    const auto network = generateNetwork(withGenerator(graph, generator));
+    EXPECT_EQ(entryOf(network.config, "S1_1", "ARP_1")->at("_profile"), "satellite_vsat");
+    EXPECT_EQ(entryOf(network.config, "ARP_1", "S1_1")->at("_profile"), "satellite_vsat");
+    EXPECT_EQ(entryOf(network.config, "ARP_1", "SCADA")->at("_profile"), "cellular_lte");
+    EXPECT_EQ(entryOf(network.config, "ARP_2", "SCADA")->at("_profile"), "wan_iccp");
+    EXPECT_EQ(entryOf(network.config, "S1_2", "ARP_1")->at("_profile"), "serial_iec101");
+    EXPECT_EQ(entryOf(network.config, "ARP_1")->at("_profile"), "ethernet_switch");   // the node rule wins over the type rule
+    // Given characteristics are neither replaced nor duplicated; the other direction of that link is generated
+    EXPECT_EQ(entryOf(network.config, "S2_1", "ARP_2")->at("delay_function").at("type"), "fixed");
+    EXPECT_FALSE(entryOf(network.config, "S2_1", "ARP_2")->contains("_profile"));
+    EXPECT_EQ(entryOf(network.config, "ARP_2", "S2_1")->at("_profile"), "serial_iec101");
+    EXPECT_EQ(entryOf(network.config, "ARP_2")->at("drop_function").at("type"), "random");
+    EXPECT_EQ(entryOf(network.config, "S1_1"), nullptr);   // no profile for RTU nodes: left alone
+    for (const auto& link : network.config.at("links")) {
+        EXPECT_FALSE(link.contains("profile"));
+        EXPECT_FALSE(link.contains("link_type"));
+    }
+
+    graph = treeGraph();
+    graph["links"][0]["profile"] = "wan_iec104";  // backward-compatible alias
+    graph["links"][0]["link_type"] = "station_bus";
+    EXPECT_THROW(generateNetwork(withGenerator(graph, generator)), std::invalid_argument);
+}
+
+TEST(Generator, ProfilesCanBeAddedOrExtended) {
+    const json generator = {
+        {"default_link_profile", "microwave"},
+        {"profiles", {
+            {"a_microwave_child", {{"extends", "microwave"}}},  // sorts before its custom parent: order must not matter
+            {"microwave", {
+                {"extends", "radio_narrowband"},
+                {"delay_function", {{"link_rate_bps", 3.4e7}, {"propagation_delay", 0.001}}}
+            }}
+        }}
+    };
+    const auto network = generateNetwork(withGenerator(treeGraph(), generator));
+    const auto& q = entryOf(network.config, "S1_1", "ARP_1")->at("delay_function");
+    EXPECT_EQ(q.at("link_rate_bps"), 3.4e7);
+    EXPECT_EQ(q.at("propagation_delay"), 0.001);
+    EXPECT_EQ(q.at("message_size_bytes"), 30);   // kept from the extended profile
+    json child_generator = generator;
+    child_generator["default_link_profile"] = "a_microwave_child";
+    EXPECT_EQ(generateNetwork(withGenerator(treeGraph(), child_generator)).config.at("links_characteristics").at(0).at("delay_function"), q);
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), {{"default_link_profile", "fibre"}})), std::invalid_argument);
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), {{"defaut_link_profile", "wan_iccp"}})), std::invalid_argument);   // typo
+    EXPECT_THROW(generateNetwork(treeGraph()), std::invalid_argument);   // no generator
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), {{"default_link_profile", "a"}, {"profiles", {{"a", {{"extends", "b"}}}, {"b", {{"extends", "a"}}}}}})),
+                 std::invalid_argument);
+}
+
+TEST(Generator, EveryBuiltInProfileGivesFunctionsThatTheRegistryAccepts) {
+    const json profiles = builtinProfiles();
+    for (const auto& [name, profile] : profiles.items()) {
+        EXPECT_TRUE(profile.contains("description") && profile.contains("basis")) << name;
+        for (uint64_t seed = 1; seed <= 20; seed++) {
+            const auto network = generateNetwork(withGenerator(treeGraph(1, 1), {{"default_link_profile", name}, {"default_node_profile", name}}), seed);
+            for (const char* list : {"links_characteristics", "nodes_characteristics"}) {
+                for (const auto& c : network.config.at(list)) {
+                    ASSERT_TRUE(c.contains("delay_function")) << name;
+                    ASSERT_NO_THROW(DelayFunctionRegistry::get().create(c.at("delay_function"), FunctionContext{seed, 0.0})) << name << " " << c.dump();
+                    if (c.contains("drop_function")) {
+                        ASSERT_NO_THROW(makeDrop(c.at("drop_function"))) << name << " " << c.dump();
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(Generator, CapacityFollowsTheOfferedLoad) {
+    json generator = kTypicalHints;
+    generator["traffic"] = {{"messages_per_second", {{"RTU", 200}}}, {"max_utilisation", 0.6}, {"coupling_step", 1.0}};
+    const auto network = generateNetwork(withGenerator(treeGraph(4, 25), generator));
+    std::map<std::string, json> rows;
+    for (const auto& row : network.report.at("elements")) rows[row.at("element").get<std::string>()] = row;
+    // Loads add up along the tree: 200 per RTU, 25 RTUs per ARP, 4 ARPs
+    EXPECT_DOUBLE_EQ(rows.at("S1_1").at("offered_messages_per_second"), 200.0);
+    EXPECT_DOUBLE_EQ(rows.at("S1_1 -> ARP_1").at("offered_messages_per_second"), 200.0);
+    EXPECT_DOUBLE_EQ(rows.at("ARP_1").at("offered_messages_per_second"), 5000.0);
+    EXPECT_DOUBLE_EQ(rows.at("ARP_1 -> SCADA").at("offered_messages_per_second"), 5000.0);
+    EXPECT_DOUBLE_EQ(rows.at("SCADA").at("offered_messages_per_second"), 20000.0);
+    EXPECT_FALSE(rows.contains("ARP_1 -> S1_1"));   // nothing flows away from the sink
+    for (const auto& [name, row] : rows) {
+        ASSERT_LE(row.at("utilisation").get<double>(), 0.6 + 1e-9) << name;
+        ASSERT_TRUE(row.contains("mean_seconds")) << name;
+    }
+    EXPECT_TRUE(network.report.at("summary").at("unstable_elements").empty());
+    EXPECT_GT(network.report.at("adjusted_for_load").size(), 20u);   // 64 kbit/s cannot carry 200 messages of 80 bytes per second
+    // An adjusted element is exactly at the target, with the capacity written in the configuration
+    for (const auto& change : network.report.at("adjusted_for_load")) {
+        if (!change.contains("link_rate_bps")) continue;
+        EXPECT_GT(change.at("link_rate_bps").at("used").get<double>(), change.at("link_rate_bps").at("drawn").get<double>());
+        const std::string element = change.at("element");
+        EXPECT_GT(rows.at(element).at("utilisation").get<double>(), 0.55) << element;
+    }
+    // The other direction keeps the drawn rate (it carries the commands, not the telemetry)
+    const auto& sized = *entryOf(network.config, "ARP_1", "SCADA");
+    EXPECT_GE(sized.at("delay_function").at("link_rate_bps").get<double>(), 5000 * 300 * 8 / 0.6);
+    EXPECT_GT(network.report.at("summary").at("slowest_path_one_step_of_batches_seconds").get<double>(), network.report.at("summary").at("slowest_path_mean_seconds").get<double>());
+}
+
+TEST(Generator, ReportMatchesTheSimulatedJacksonNetwork) {
+    // Exponential services everywhere and Poisson sources: an open Jackson network on a tree, for which the mean time
+    // in each element is exact (product form). The generated functions are driven in arrival order at each element.
+    const json exponential_link = {{"delay_function", {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", {{"draw", "log_uniform"}, {"min", 0.002}, {"max", 0.006}}}}},
+                                                       {"propagation_delay", {{"draw", "uniform"}, {"min", 0.001}, {"max", 0.01}}}}}};
+    const json exponential_node = {{"delay_function", {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", {{"draw", "log_uniform"}, {"min", 0.0005}, {"max", 0.002}}}}}}}};
+    const json generator = {{"default_link_profile", "jackson_link"}, {"default_node_profile", "jackson_node"},
+                            {"profiles", {{"jackson_link", exponential_link}, {"jackson_node", exponential_node}}},
+                            {"traffic", {{"messages_per_second", {{"RTU", 40}}}, {"max_utilisation", 0.75}}}};
+    const auto network = generateNetwork(withGenerator(treeGraph(2, 3), generator), 5);
+
+    std::map<std::string, std::shared_ptr<DelayFunction>> functions;   // "A>B" or "@N"
+    uint64_t seed = 100;
+    for (const auto& c : network.config.at("links_characteristics"))
+        functions[c.at("from").get<std::string>() + ">" + c.at("to").get<std::string>()] = makeQueue(c.at("delay_function"), ++seed);
+    for (const auto& c : network.config.at("nodes_characteristics")) functions["@" + c.at("node").get<std::string>()] = makeQueue(c.at("delay_function"), ++seed);
+
+    struct Message { int source; double sent, at; };
+    const std::vector<std::pair<std::string, std::string>> sources = {{"S1_1", "ARP_1"}, {"S1_2", "ARP_1"}, {"S1_3", "ARP_1"}, {"S2_1", "ARP_2"}, {"S2_2", "ARP_2"}, {"S2_3", "ARP_2"}};
+    std::vector<Message> messages;
+    Rng rng(9);
+    std::exponential_distribution<double> gap(40.0);
+    for (int s = 0; s < 6; s++) {
+        double t = 0;
+        for (int i = 0; i < 60000; i++) {
+            t += gap(rng);
+            messages.push_back({s, t, t});
+        }
+    }
+    auto cross = [&](const std::string& element, auto&& belongs) {
+        std::vector<Message*> batch;
+        for (auto& m : messages) if (belongs(m)) batch.push_back(&m);
+        std::sort(batch.begin(), batch.end(), [](const Message* a, const Message* b) { return a->at < b->at; });
+        for (Message* m : batch) {
+            TestInfo info(m->at, m->at);
+            ASSERT_FALSE(functions.at(element)->applyWithLoss(info));
+            m->at = info.time_received;
+        }
+    };
+    for (int s = 0; s < 6; s++) {
+        cross("@" + sources[s].first, [s](const Message& m) { return m.source == s; });
+        cross(sources[s].first + ">" + sources[s].second, [s](const Message& m) { return m.source == s; });
+    }
+    for (int a = 0; a < 2; a++) {
+        const std::string arp = "ARP_" + std::to_string(a + 1);
+        cross("@" + arp, [a](const Message& m) { return m.source / 3 == a; });
+        cross(arp + ">SCADA", [a](const Message& m) { return m.source / 3 == a; });
+    }
+    cross("@SCADA", [](const Message&) { return true; });
+
+    std::vector<double> sum(6, 0.0);
+    std::vector<int> count(6, 0);
+    for (const auto& m : messages) {
+        if (m.sent < 100.0) continue;   // warm-up
+        sum[static_cast<size_t>(m.source)] += m.at - m.sent;
+        count[static_cast<size_t>(m.source)]++;
+    }
+    for (const auto& path : network.report.at("paths")) {
+        const std::string source = path.at("source");
+        const auto s = static_cast<size_t>(std::find_if(sources.begin(), sources.end(), [&source](const auto& p) { return p.first == source; }) - sources.begin());
+        const double simulated = sum[s] / count[s], predicted = path.at("mean_seconds").get<double>();
+        EXPECT_NEAR(simulated, predicted, 0.04 * predicted) << source << " simulated " << simulated << " predicted " << predicted;
+    }
+    EXPECT_GT(network.report.at("summary").at("highest_utilisation").get<double>(), 0.4);   // the queues do wait
+}
+
+TEST(Generator, RefusesAGraphThatIsNotATreeOrHasNoSource) {
+    json graph = treeGraph();
+    graph["links"].push_back({{"from", "ARP_1"}, {"fromtype", "ARP"}, {"to", "ARP_2"}, {"totype", "ARP"}});
+    json generator = kTypicalHints;
+    generator["traffic"] = {{"messages_per_second", {{"RTU", 10}}}};
+    EXPECT_THROW(generateNetwork(withGenerator(graph, generator)), std::invalid_argument);
+    generator["traffic"] = {{"messages_per_second", {{"IED", 10}}}};
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), generator)), std::invalid_argument);
+    generator["traffic"] = {{"messages_per_second", {{"RTU", 10}}}, {"sink_type", "CC"}};
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), generator)), std::invalid_argument);
+    generator["traffic"] = {{"messages_per_second", {{"RTU", -1}}}};
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), generator)), std::invalid_argument);
+    generator["traffic"] = {{"messages_per_second", {{"RTU", 10}}}, {"coupling_step", -1}};
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), generator)), std::invalid_argument);
+    generator["traffic"] = {{"messages_per_second", {{"RTU", 10}}}, {"message_size_bytes", 0}};
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), generator)), std::invalid_argument);
+    generator["traffic"] = {{"messages_per_second", {{"RTUU", 10}}}};
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), generator)), std::invalid_argument);
+    generator["traffic"] = {{"messages_per_second_by_node", {{"substatoin_1", 10}}}};
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(), generator)), std::invalid_argument);
+}
+
+TEST(Generator, UnknownDelayFunctionsMakeThePathExplicitlyUnanalysable) {
+    json graph = treeGraph(1, 1);
+    graph["nodes_characteristics"] = {{{"node", "ARP_1"}, {"delay_function", {{"type", "fixed"}, {"delay", 0.1}}}}};
+    json generator = kTypicalHints;
+    generator["traffic"] = {{"messages_per_second", {{"RTU", 10}}}};
+    const auto network = generateNetwork(withGenerator(graph, generator));
+    const auto& summary = network.report.at("summary");
+    EXPECT_FALSE(summary.at("unanalysable_elements").empty());
+    EXPECT_EQ(summary.at("unanalysable_paths"), json::array({"S1_1"}));
+    EXPECT_FALSE(summary.contains("mean_path_seconds"));
+    EXPECT_FALSE(network.report.at("paths").at(0).contains("mean_seconds"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Combined drop function
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(CombinedDrop, LosesWhenAnyFunctionLosesAndIsAvailableWhenAllAre) {
+    // A scheduled outage on [10, 20) and a loss of 30 % at all times
+    const json outage = {{"type", "outage_repair"}, {"first_transition_at", 10.0}, {"up_duration", {{"type", "fixed"}, {"value", 1e9}}}, {"down_duration", {{"type", "fixed"}, {"value", 10.0}}}};
+    auto combined = makeDrop({{"type", "combined"}, {"functions", {{{"type", "random"}, {"value", 0.3}}, outage}}});
+    EXPECT_FALSE(combined->makesUnavailable());
+    EXPECT_DOUBLE_EQ(combined->nextAvailabilityTransition(0.0), 10.0);
+    int lost_before = 0, lost_during = 0;
+    for (int i = 0; i < 10000; i++) lost_before += combined->apply(i * 0.001);
+    EXPECT_NEAR(lost_before / 10000.0, 0.3, 0.02);
+    EXPECT_FALSE(combined->availableAt(10.0));
+    EXPECT_TRUE(combined->makesUnavailable());
+    EXPECT_DOUBLE_EQ(combined->nextAvailabilityTransition(10.0), 20.0);
+    for (int i = 0; i < 1000; i++) lost_during += combined->apply(10.0 + i * 0.001);
+    EXPECT_EQ(lost_during, 1000);
+    EXPECT_TRUE(combined->availableAt(20.0));
+    EXPECT_EQ(combined->state().at("functions").size(), 2u);
+    EXPECT_THROW(makeDrop({{"type", "combined"}, {"functions", json::array()}}), std::invalid_argument);
+    EXPECT_THROW(makeDrop({{"type", "combined"}}), std::invalid_argument);
+}
+
+TEST(CombinedDrop, DumpAndRestoreContinuesIdentically) {
+    const json wan = builtinProfiles().at("wan_iec104").at("drop_function");
+    auto a = makeDrop(generator::resolveDraws(wan, 3, "link:A|B", "drop_function"));
+    for (int i = 0; i < 5000; i++) a->apply(i * 0.01);
+    auto b = loadFromString<std::shared_ptr<DropFunction>>(saveToString(a));
+    for (int i = 5000; i < 20000; i++) ASSERT_EQ(a->apply(i * 0.01), b->apply(i * 0.01)) << i;
+    EXPECT_EQ(a->state(), b->state());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Drop patterns
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(DropPattern, FailureTakesTheElementOutOfServiceForItsDurationThenTheBaseIsBack) {
+    // Base: a link that loses every message arriving in [200, 300) (a scheduled outage of its own)
+    const json base_config = {{"type", "outage_repair"}, {"first_transition_at", 200.0}, {"up_duration", {{"type", "fixed"}, {"value", 1e9}}}, {"down_duration", {{"type", "fixed"}, {"value", 100.0}}}};
+    auto base = makeDrop(base_config);
+    // Command applied at t = 50: failure 5 s later, for 60 s
+    auto failed = makeDrop({{"type", "pattern"}, {"pattern", "major_router_failure"}, {"delay", 5}, {"duration", 60}}, 50.0, base);
+    EXPECT_FALSE(failed->makesUnavailable());
+    EXPECT_FALSE(failed->apply(54.9));
+    EXPECT_DOUBLE_EQ(failed->nextAvailabilityTransition(50.0), 55.0);
+    EXPECT_FALSE(failed->availableAt(55.0));
+    EXPECT_TRUE(failed->makesUnavailable());
+    EXPECT_TRUE(failed->apply(55.0));
+    EXPECT_TRUE(failed->apply(114.9));
+    EXPECT_DOUBLE_EQ(failed->nextAvailabilityTransition(55.0), 115.0);
+    EXPECT_TRUE(failed->availableAt(115.0));
+    EXPECT_FALSE(failed->apply(115.0));
+    // The base carries on underneath: its own outage is still there
+    EXPECT_DOUBLE_EQ(failed->nextAvailabilityTransition(115.0), 200.0);
+    EXPECT_FALSE(failed->availableAt(200.0));
+    EXPECT_TRUE(failed->apply(250.0));
+    EXPECT_TRUE(failed->availableAt(300.0));
+    EXPECT_FALSE(failed->apply(300.0));
+    EXPECT_EQ(failed->state().at("pattern"), "major_router_failure");
+}
+
+TEST(DropPattern, ImmediateFailureWithoutDurationLastsUntilCleared) {
+    auto base = makeDrop({{"type", "random"}, {"value", 0.0}});
+    auto failed = makeDrop({{"type", "pattern"}, {"pattern", "failure"}}, 10.0, base);
+    EXPECT_TRUE(failed->makesUnavailable());   // at once: the element is reported unavailable when the command is applied
+    EXPECT_TRUE(failed->apply(1e6));
+    EXPECT_FALSE(std::isfinite(failed->nextAvailabilityTransition(10.0)));
+    // "clear" gives the element its own function back, the very same object
+    auto cleared = makeDrop({{"type", "pattern"}, {"pattern", "clear"}}, 20.0, failed);
+    EXPECT_EQ(cleared, base);
+    // On an element that had nothing, a pattern works too and "clear" leaves a function that loses nothing
+    auto alone = makeDrop({{"type", "pattern"}, {"pattern", "failure"}, {"duration", 5}}, 0.0, nullptr);
+    EXPECT_TRUE(alone->apply(1.0));
+    EXPECT_FALSE(alone->apply(6.0));
+    auto nothing = makeDrop({{"type", "pattern"}, {"pattern", "clear"}}, 1.0, alone);
+    EXPECT_FALSE(nothing->apply(2.0));
+    EXPECT_FALSE(nothing->makesUnavailable());
+}
+
+TEST(DropPattern, ANewPatternKeepsTheRunningOnesAndForgetsTheFinishedOnes) {
+    auto base = makeDrop({{"type", "random"}, {"value", 0.0}});
+    auto first = makeDrop({{"type", "pattern"}, {"pattern", "failure"}, {"duration", 100}}, 0.0, base);
+    // While the failure runs, a loss pattern is added: the failure still ends at 100
+    auto second = makeDrop({{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.9}, {"duration", 20}}, 90.0, first);
+    EXPECT_TRUE(second->makesUnavailable());
+    EXPECT_TRUE(second->apply(95.0));
+    EXPECT_DOUBLE_EQ(second->nextAvailabilityTransition(90.0), 100.0);
+    EXPECT_TRUE(second->availableAt(100.0));
+    int lost = 0;
+    for (int i = 0; i < 1000; i++) lost += second->apply(100.0 + i * 0.01);   // the loss pattern, until 110
+    EXPECT_NEAR(lost, 900, 40);
+    EXPECT_FALSE(second->apply(111.0));
+    // A loss of (almost) everything is an unavailability, as for the "random" function, and it ends with the pattern
+    auto total = makeDrop({{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 1.0}, {"duration", 20}}, 300.0, base);
+    EXPECT_TRUE(total->makesUnavailable());
+    EXPECT_DOUBLE_EQ(total->nextAvailabilityTransition(300.0), 320.0);
+    EXPECT_TRUE(total->availableAt(320.0));
+    // After both are over, a third one is laid directly over the base
+    auto third = makeDrop({{"type", "pattern"}, {"pattern", "failure"}, {"duration", 1}}, 200.0, second);
+    EXPECT_EQ(std::dynamic_pointer_cast<WindowedDrop>(third)->base(), base);
+}
+
+TEST(DropPattern, FlappingAlternatesAndPacketLossHasTheRequestedRate) {
+    auto flapping = makeDrop({{"type", "pattern"}, {"pattern", "flapping"}, {"mean_up", 4.0}, {"mean_down", 1.0}, {"duration", 5000}}, 100.0, nullptr);
+    EXPECT_TRUE(flapping->makesUnavailable() || !flapping->availableAt(100.0));   // starts out of service
+    int transitions = 0, lost = 0;
+    double t = 100.0;
+    while (true) {
+        const double next = flapping->nextAvailabilityTransition(t);
+        if (!(next < 5100.0)) break;
+        t = next;
+        flapping->availableAt(t);
+        transitions++;
+    }
+    EXPECT_NEAR(transitions, 2 * 5000 / 5.0, 300);   // one cycle every 5 s on average
+    auto flapping2 = makeDrop({{"type", "pattern"}, {"pattern", "flapping"}, {"mean_up", 4.0}, {"mean_down", 1.0}, {"duration", 5000}}, 100.0, nullptr);
+    for (int i = 0; i < 50000; i++) lost += flapping2->apply(100.0 + i * 0.1);
+    EXPECT_NEAR(lost / 50000.0, 0.2, 0.03);          // out of service one fifth of the time
+    EXPECT_FALSE(flapping2->apply(5100.5));
+
+    auto independent = makeDrop({{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.1}}, 0.0, nullptr);
+    auto bursty = makeDrop({{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.1}, {"mean_burst", 2.0}}, 0.0, nullptr);
+    int lost_independent = 0, lost_bursty = 0, runs = 0;
+    bool previous = false;
+    for (int i = 0; i < 400000; i++) {
+        lost_independent += independent->apply(i * 0.05);
+        const bool l = bursty->apply(i * 0.05);
+        lost_bursty += l;
+        if (l && !previous) runs++;
+        previous = l;
+    }
+    EXPECT_NEAR(lost_independent / 400000.0, 0.1, 0.005);
+    EXPECT_NEAR(lost_bursty / 400000.0, 0.1, 0.015);
+    EXPECT_NEAR(lost_bursty * 0.05 / runs, 2.0, 0.3);   // bursts of 2 s on average
+    EXPECT_FALSE(bursty->makesUnavailable());
+}
+
+TEST(DropPattern, InvalidPatternsAreRefusedWithAnExplicitMessage) {
+    auto message = [](const json& pattern) -> std::string {
+        try {
+            makeDrop(pattern);
+        } catch (const std::invalid_argument& e) {
+            return e.what();
+        }
+        return "";
+    };
+    EXPECT_NE(message({{"type", "pattern"}, {"pattern", "meteor"}}).find("Unknown drop pattern 'meteor'"), std::string::npos);
+    EXPECT_NE(message({{"type", "pattern"}, {"pattern", "ddos"}}).find("delay_function"), std::string::npos);
+    EXPECT_NE(message({{"type", "pattern"}, {"pattern", "failure"}, {"durration", 5}}).find("unknown parameter 'durration'"), std::string::npos);
+    EXPECT_NE(message({{"type", "pattern"}, {"pattern", "failure"}, {"duration", 0}}).find("'duration' must be positive"), std::string::npos);
+    EXPECT_NE(message({{"type", "pattern"}, {"pattern", "packet_loss"}}).find("'rate'"), std::string::npos);
+    EXPECT_NE(message({{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 1.5}}).find("]0, 1]"), std::string::npos);
+    EXPECT_NE(message({{"type", "pattern"}}).find("\"pattern\" name"), std::string::npos);
+}
+
+TEST(DropPattern, DumpAndRestoreInTheMiddleOfAPatternContinuesIdentically) {
+    const json wan = builtinProfiles().at("cellular_lte").at("drop_function");
+    auto base = makeDrop(generator::resolveDraws(wan, 3, "link:A|B", "drop_function"));
+    for (int i = 0; i < 1000; i++) base->apply(i * 0.01);
+    auto a = makeDrop({{"type", "pattern"}, {"pattern", "flapping"}, {"mean_up", 2.0}, {"mean_down", 0.5}, {"duration", 60}}, 10.0, base);
+    for (int i = 1000; i < 3000; i++) a->apply(i * 0.01);
+    auto b = loadFromString<std::shared_ptr<DropFunction>>(saveToString(a));
+    for (int i = 3000; i < 12000; i++) {
+        ASSERT_EQ(a->apply(i * 0.01), b->apply(i * 0.01)) << i;
+        ASSERT_EQ(a->nextAvailabilityTransition(i * 0.01), b->nextAvailabilityTransition(i * 0.01)) << i;
+        ASSERT_EQ(a->availableAt(i * 0.01), b->availableAt(i * 0.01)) << i;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Delay patterns on a queue
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(QueuePattern, DdosIsExactlyTheFloodItStandsFor) {
+    const json description = {{"type", "queue"}, {"link_rate_bps", 256000}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}, {"max_backlog_seconds", 2.0}};
+    auto by_pattern = makeQueue(description), by_hand = makeQueue(description);
+    json pattern = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 10}, {"delay", 5}, {"duration", 30}};
+    json update = {{"type", "queue"}, {"update", true},
+                   {"background_load", {{"type", "linear"}, {"times", {40.0, 50.0, std::nextafter(70.0, -std::numeric_limits<double>::infinity()), 70.0}},
+                                        {"values", {0.0, 1.5, 1.5, 0.0}}}}};
+    for (int i = 0; i < 350; i++) ASSERT_EQ(delayAt(*by_pattern, i * 0.1), delayAt(*by_hand, i * 0.1));
+    ASSERT_TRUE(by_pattern->reconfigure(pattern, description, 35.0, true));
+    ASSERT_TRUE(by_hand->reconfigure(update, description, 35.0, true));
+    EXPECT_EQ(pattern.at("background_load"), update.at("background_load"));   // what the element now records as its description
+    EXPECT_EQ(pattern.at("link_rate_bps"), 256000);
+    int lost_count = 0;
+    double longest = 0;
+    for (int i = 350; i < 900; i++) {
+        bool lost_a = false, lost_b = false;
+        const double a = delayAt(*by_pattern, i * 0.1, &lost_a), b = delayAt(*by_hand, i * 0.1, &lost_b);
+        ASSERT_EQ(a, b) << i;
+        ASSERT_EQ(lost_a, lost_b) << i;
+        lost_count += lost_a;
+        if (!lost_a) longest = std::max(longest, a);
+    }
+    EXPECT_GT(lost_count, 50);       // the 2 s buffer fills
+    EXPECT_GT(longest, 1.9);
+    EXPECT_NEAR(delayAt(*by_pattern, 95.0), 0.001875 + 0.005, 1e-9);   // and it is over by itself
+    EXPECT_EQ(by_pattern->state().at("live_changes"), 1);
+}
+
+TEST(QueuePattern, DegradedCapacityAndLatencyComeBackToNominal) {
+    json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}, {"propagation_delay", 0.01}};
+    auto q = makeQueue(description);
+    EXPECT_NEAR(delayAt(*q, 1.0), 0.01 + 0.01, 1e-12);
+    // Backup path at a tenth of the rate and 50 ms more, from t = 10 to t = 40
+    json degraded = {{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.1}, {"extra_delay", 0.05}, {"duration", 30}};
+    ASSERT_TRUE(q->reconfigure(degraded, description, 10.0, true));
+    description = degraded;
+    EXPECT_NEAR(delayAt(*q, 9.0), 0.02, 1e-12);            // an earlier arrival is not concerned
+    EXPECT_NEAR(delayAt(*q, 20.0), 0.1 + 0.06, 1e-12);
+    EXPECT_NEAR(delayAt(*q, 45.0), 0.02, 1e-12);
+    // A second pattern while the first one is recorded: the nominal values are still the original ones
+    json slow = {{"type", "pattern"}, {"pattern", "latency"}, {"extra_delay", 0.2}};
+    ASSERT_TRUE(q->reconfigure(slow, description, 50.0, true));
+    description = slow;
+    EXPECT_NEAR(delayAt(*q, 60.0), 0.01 + 0.21, 1e-12);
+    EXPECT_NEAR(delayAt(*q, 1e5), 0.01 + 0.21, 1e-9);     // no duration: until cleared
+    json clear = {{"type", "pattern"}, {"pattern", "clear"}};
+    ASSERT_TRUE(q->reconfigure(clear, description, 2e5, true));
+    EXPECT_NEAR(delayAt(*q, 2e5 + 1), 0.02, 1e-9);
+    EXPECT_EQ(clear.at("link_rate_bps"), 64000);
+    EXPECT_EQ(clear.at("propagation_delay"), 0.01);
+    EXPECT_FALSE(clear.contains("_nominal"));
+    EXPECT_FALSE(clear.contains("background_load"));
+}
+
+TEST(QueuePattern, ValidationLeavesTheQueueAsItWasAndInvalidPatternsAreRefused) {
+    const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}};
+    auto q = makeQueue(description), twin = makeQueue(description);
+    json pattern = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 3.0}, {"ramp", 0}};
+    ASSERT_TRUE(q->reconfigure(pattern, description, 5.0, false));   // validation only
+    for (int i = 0; i < 200; i++) ASSERT_EQ(delayAt(*q, 5.0 + i * 0.05), delayAt(*twin, 5.0 + i * 0.05));
+    json unknown = {{"type", "pattern"}, {"pattern", "meteor"}};
+    EXPECT_THROW(q->reconfigure(unknown, description, 5.0, true), std::invalid_argument);
+    json misplaced = {{"type", "pattern"}, {"pattern", "failure"}};
+    EXPECT_THROW(q->reconfigure(misplaced, description, 5.0, true), std::invalid_argument);
+    // A queue described by a service time has no link rate to degrade; it can be flooded
+    const json node = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.001}}}};
+    auto n = makeQueue(node);
+    json degraded = {{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}};
+    EXPECT_THROW(n->reconfigure(degraded, node, 0.0, true), std::invalid_argument);
+    json flood = {{"type", "pattern"}, {"pattern", "flood"}, {"duration", 10}};
+    EXPECT_TRUE(n->reconfigure(flood, node, 0.0, true));
+    // An element without a queue: the registry is asked, and says what is missing
+    try {
+        DelayFunctionRegistry::get().create(json{{"type", "pattern"}, {"pattern", "ddos"}}, FunctionContext{1, 0.0});
+        FAIL() << "accepted";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find("needs an element with a \"queue\" delay function"), std::string::npos) << e.what();
+    }
+}
+
+TEST(QueuePattern, DumpAndRestoreDuringAFloodContinuesIdentically) {
+    const json description = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"max_backlog_seconds", 1.0}};
+    auto q = makeQueue(description, 5);
+    json pattern = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.3}, {"ramp", 2}, {"duration", 20}};
+    for (int i = 0; i < 500; i++) delayAt(*q, i * 0.02);
+    ASSERT_TRUE(q->reconfigure(pattern, description, 10.0, true));
+    for (int i = 500; i < 800; i++) delayAt(*q, i * 0.02);
+    std::shared_ptr<DelayFunction> base = q;
+    auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    for (int i = 800; i < 3000; i++) {
+        TestInfo x(i * 0.02), y(i * 0.02);
+        ASSERT_EQ(q->applyWithLoss(x), restored->applyWithLoss(y)) << i;
+        ASSERT_EQ(x.time_received, y.time_received) << i;
+    }
+    EXPECT_GT(q->dropped(), 0u);
+}

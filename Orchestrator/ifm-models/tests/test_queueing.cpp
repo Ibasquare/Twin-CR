@@ -814,6 +814,20 @@ TEST(QueueLive, ScheduledMessagesAndCountersSurviveAChangeOfParameters) {
     EXPECT_FALSE(q->reconfigure(fixed, faster, 8.0, true));
 }
 
+TEST(QueueLive, ReducingServersNeverDiscardsScheduledMessages) {
+    json two_servers = {{"type", "queue"}, {"link_rate_bps", 800}, {"message_size_bytes", 100}, {"servers", 2}};
+    auto q = makeQueue(two_servers);
+    EXPECT_NEAR(delayAt(*q, 5.0), 1.0, 1e-12);
+    EXPECT_NEAR(delayAt(*q, 5.0), 1.0, 1e-12);  // both servers are busy until t = 6
+
+    json one_server = {{"type", "queue"}, {"link_rate_bps", 800}, {"message_size_bytes", 100}, {"servers", 1}};
+    EXPECT_THROW(q->reconfigure(one_server, two_servers, 5.5, true), std::invalid_argument);
+    EXPECT_NEAR(delayAt(*q, 5.5), 1.5, 1e-12);  // rejected change kept both reservations
+
+    ASSERT_TRUE(q->reconfigure(one_server, two_servers, 7.0, true));
+    EXPECT_NEAR(delayAt(*q, 7.0), 1.0, 1e-12);
+}
+
 TEST(QueueLive, ValidationOnlyChangesNothing) {
     auto a = makeQueue(kLink, 5), b = makeQueue(kLink, 5);
     json command = {{"type", "queue"}, {"update", true}, {"background_load", 1.5}};
@@ -822,6 +836,7 @@ TEST(QueueLive, ValidationOnlyChangesNothing) {
     EXPECT_EQ(checked, command);
     for (int i = 0; i < 2000; i++) ASSERT_EQ(delayAt(*a, 2.0 + i * 0.007), delayAt(*b, 2.0 + i * 0.007));
     EXPECT_EQ(a->state(), b->state());
+    EXPECT_THROW(makeQueue(json{{"type", "queue"}, {"link_rate_bps", 64000}, {"history_window", 0}}), std::invalid_argument);
 }
 
 TEST(QueueLive, UpdateNeedsAnExistingQueueAndRelativeTimesOfTheOldDescriptionStayPut) {
