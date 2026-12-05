@@ -16,6 +16,8 @@ co-simulation of power systems.
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -75,8 +77,10 @@ inline double uniform01(uint64_t seed, const std::string& element, const std::st
 
 inline double roundSignificant(double x, int digits) {
     if (x == 0 || !std::isfinite(x)) return x;
-    const double scale = std::pow(10.0, digits - 1 - static_cast<int>(std::floor(std::log10(std::fabs(x)))));
-    return std::round(x * scale) / scale;
+    // Through the decimal writing, so that the value is the closest double to the rounded number (54000000, not 53999999.99999999)
+    char text[40];
+    std::snprintf(text, sizeof(text), "%.*e", digits - 1, x);
+    return std::strtod(text, nullptr);
 }
 
 inline double roundUpSignificant(double x, int digits) {

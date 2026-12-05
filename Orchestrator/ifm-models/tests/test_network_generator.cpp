@@ -148,6 +148,14 @@ TEST(Generator, DrawsStayInsideTheProfileAndVaryBetweenElements) {
         ASSERT_LE(loss.at("p_loss_good").get<double>(), 1e-5);
         ASSERT_EQ(c.at("_profile"), "wan_iec104");
     }
+    // The parameters of one element are drawn independently of each other: a long link is not also a lossy one
+    double covariance = 0;
+    for (const auto& c : network.config.at("links_characteristics")) {
+        const double u_delay = (c.at("delay_function").at("propagation_delay").get<double>() - 0.005) / 0.045;
+        const double u_loss = std::log(c.at("drop_function").at("functions").at(0).at("p_loss_good").get<double>() / 1e-7) / std::log(100.0);
+        covariance += (u_delay - 0.5) * (u_loss - 0.5) / 1240.0;
+    }
+    EXPECT_LT(std::fabs(covariance) * 12.0, 0.15);         // correlation of two uniform draws, 1 if they were the same draw
     EXPECT_EQ(rate_count.size(), rates.size());            // 620 links: every standard rate is drawn
     for (const auto& [rate, count] : rate_count) EXPECT_GT(count, 2 * 620 / 5 / 2) << rate;  // and none is rare
     EXPECT_LT(shortest, 0.007);

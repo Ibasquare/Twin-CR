@@ -1,0 +1,30 @@
+[
+    {
+        "t_start": 30,
+        "command": "change_network_characteristics",
+        "nodes": ["ARP_1"],
+        "links": [],
+        "drop_function": {"type": "pattern", "pattern": "major_router_failure", "duration": 20}
+    },
+    {
+        "t_start": 60,
+        "command": "change_network_characteristics",
+        "nodes": [],
+        "links": [{"from": "ARP_2", "to": "SCADA"}],
+        "delay_function": {"type": "pattern", "pattern": "ddos", "intensity": 1.5, "ramp": 5, "duration": 20}
+    },
+    {
+        "t_start": 75,
+        "command": "change_network_characteristics",
+        "nodes": ["substation_1"],
+        "links": [],
+        "drop_function": {"type": "pattern", "pattern": "flapping", "mean_up": 3, "mean_down": 2}
+    },
+    {
+        "t_start": 92,
+        "command": "change_network_characteristics",
+        "nodes": ["substation_1"],
+        "links": [],
+        "drop_function": {"type": "pattern", "pattern": "clear"}
+    }
+]

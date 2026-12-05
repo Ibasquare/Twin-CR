@@ -24,11 +24,8 @@ The generated file removes `generator` and link hints. It contains explicit `lin
 `nodes_characteristics`, plus `_generated` provenance. Commit or archive that generated file with experiment results.
 
 The standalone tests instantiate every generated delay and drop description through the same registries used by
-`NetworkGraph`, and CI builds the complete orchestrator plus bundled and plugin model routes. Loading a generated file
-through a running `NetworkGraph` is an integration check rather than a standalone one: it also needs the orchestrator
-singleton configuration and the simulation services (NATS, ClickHouse and a simulator). Run the generated 4Bus file
-in that stack before using changed local profiles for an experiment; the checked-in stochastic and queueing 4Bus
-examples provide the existing end-to-end reference.
+`NetworkGraph`, and CI builds the complete orchestrator plus bundled and plugin model routes. The generated 4Bus
+example was also run in the orchestrator, see [Checked in the orchestrator](#checked-in-the-orchestrator).
 
 ## Link and node hints
 
@@ -111,6 +108,68 @@ function used by generated WAN profiles measured 77.1 million element applicatio
 orchestrator routing, logging and publication, so `< 1` is a necessary model gate rather than a complete end-to-end
 capacity guarantee.
 
-The profile ranges are based on the protocol limits and measurement classes summarized by IEC 61850-5/8-1/9-2,
-IEC 60870-5-101/104, IEC 60870-6 (TASE.2/ICCP), and the utility-network measurements referenced in the corresponding
-profile's `basis` field. Calibration against the target network remains necessary.
+## Checked in the orchestrator
+
+Run of 2026-12-05 on the 4Bus example (100 simulated seconds, `[information_flow_model] seed = 20261115`), with the
+network generated from [cyber_config_generator.json](examples/4Bus/cyber_config_generator.json) (generator seed
+20261204) and the scheduled patterns of [scenarios_patterns.json](examples/4Bus/scenarios_patterns.json):
+
+```bash
+ifm_generate_network docs/orchestrator/examples/4Bus/cyber_config_generator.json -o cyber_config_generated.json
+# config.toml: cyber_config_file = "cyber_config_generated.json", scenario_file = "scenarios_patterns.json"
+```
+
+- **The generated file loads as it is**: 7889 measurements reach the SCADA, and two runs give identical delivery
+  times for every message.
+- **Router failure** (`major_router_failure` on `ARP_1` at t = 30 s for 20 s): no message sent by substations 1 and 2
+  between t = 30 and 50 s arrives, substations 3 and 4 are not affected, and a general interrogation is sent for the
+  paths through `ARP_1` when it comes back at t = 50 s.
+- **DDoS** (`ddos` on `ARP_2` to `SCADA` at t = 60 s, 150 % of the capacity within 5 s, for 20 s): the largest delay
+  of substations 3 and 4 goes from 0.19 s to 0.25 s during the ramp and to 0.63 s when the buffer of the link (0.6 s
+  of work) is full; from then on their messages are lost until the flood ends at t = 80 s, and the delays are back to
+  0.18 s for the messages sent from t = 85 s. A buffer kept full by a flood above the capacity loses every message
+  that arrives: this is the behaviour of the `queue` function described in [ifm_queueing.md](ifm_queueing.md).
+- **Unstable equipment** (`flapping` on `substation_1` at t = 75 s, then `clear` at t = 92 s): four outages, a general
+  interrogation at each of the four recoveries, and the complete flow from the `clear` on.
+
+The same patterns sent live on the Game Master interface during a session at real-time pace
+(`Orchestrator/ifm-models/tests/live_gm_driver.py`, plan `patterns`, empty scenario file) are accepted and give the
+same behaviour. Until the first command the two runs are identical message for message. A live command takes effect
+at the simulated instant at which it arrives (t = 30.0008 s in that session, not 30 s), so its window is shifted by
+that much, and the outages of `flapping` are drawn again at each application. A pattern sent in the wrong place is
+refused with the reason: `Pattern 'ddos' acts on the queue of an element: send it as "delay_function", not
+"drop_function"`, and `Pattern 'ddos' needs an element with a "queue" delay function`.
+
+## Where the profile ranges come from
+
+Each profile states its basis (`ifm_generate_network --profiles`, field `basis`), separating what was read in a
+source from rules of thumb. The sources read are vendor application notes, field reports and requirement surveys;
+no IEC or IEEE standard text was consulted, so figures attributed to a standard are as reported by these sources.
+
+| Profile | Read in a source | Rule of thumb |
+|---|---|---|
+| `station_bus`, `ethernet_switch` | 100 Mbit/s or 1 Gbit/s; switching of 4 to 10 µs plus store and forward (11 µs for 64 bytes to 127 µs for 1518 bytes at 100 Mbit/s); network share of the 3 ms trip transfer time well under 1 ms [1][2][3] | frame sizes, loss rate |
+| `process_bus` | 4000 or 4800 frames/s per merging unit, 984-bit frames, queuing of 15 to 123 µs with 12 merging units [2][3] | loss rate |
+| `wan_iec104` | 9.6 to 100 kbit/s per site, SCADA latency within 100 to 250 ms, availability of 99 to 99.999 % [4][5]; loss of 1e-6 harmless and 1e-4 unusable on MPLS [6]; APDU of at most 253 bytes [7] | channel rates, bytes on the wire, burst and repair times |
+| `serial_iec101` | 100 to 9600 bit/s on V.24, up to 64 kbit/s on X.24/X.27 [8]; power-line carrier often below 20 kbit/s, scan cycles of 2 to 4 s [4] | frame sizes, error bursts, repair times |
+| `wan_iccp` | MMS messages of at most 8000 bytes [9] | rates, report sizes, latency, availability |
+| `cellular_lte` | 0.2 to 0.3 % of datagrams lost on a private network [10]; 99.4 % of messages within 10 s on public LTE [11] | rates, latency, burst and outage lengths |
+| `satellite_vsat` | about 500 ms round trip, availability of about 99 %, weather outages of seconds to minutes [12] | rates, loss in fades |
+| `radio_narrowband` | none opened: 9.6 to 60 kbit/s in 12.5 kHz and up to 120 kbit/s in 25 kHz are vendor figures seen in search results | loss, burst and outage lengths |
+| `rtu_gateway` | processing cycle of 2 to 2.5 ms on protection devices [3] | 0.5 to 5 ms per message, repair times |
+| `router`, `scada_front_end`, `control_centre_lan` | none | all values |
+
+[1] [SEL technical paper 104201](https://selinc.com/api/download/104201) ·
+[2] [Siemens RUGGEDCOM note on latency in switched networks](https://support.industry.siemens.com/cs/attachments/94772587/94772587_RUGGEDCOM_Latency_switched_Network_en.pdf) ·
+[3] [SEL technical paper 136423](https://selinc.com/api/download/136423) ·
+[4] [US DOE, Communications requirements of smart grid technologies](https://www.energy.gov/gc/downloads/communications-requirements-smart-grid-technologies) (requirements stated by utilities) ·
+[5] [ITU-R Report M.2533](https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-M.2533-2023-PDF-E.pdf) ·
+[6] [University of Strathclyde repository, item 85798](https://strathprints.strath.ac.uk/85798/) ·
+[7] [IEC 60870-5-104 interoperability guide of a driver vendor](https://support.ptc.com/help/kepware/drivers/en/kepware/drivers/IEC608705104/IEC_60870-5-104_Interoperability_Guide.html) ·
+[8] [IEC 60870-5-101 compatibility list of a SCADA vendor](https://www.winccoa.com/documentation/WinCCOA/latest/en_US/Treiber_IEC/iec_101_compatibility.html) ·
+[9] [EPRI report TR-113652](https://restservice.epri.com/publicdownload/TR-113652/0/Product) ·
+[10] [arXiv:2205.08502](https://ar5iv.labs.arxiv.org/html/2205.08502) ·
+[11] [University of Stuttgart, field-test-based comparison of LTE and PLC](https://www.ieh.uni-stuttgart.de/dokumente/publikationen/2020_09_Frueh_Field-Test-based-comparison-of-LTE-and-PLC.pdf) ·
+[12] [SEL technical paper 3407](https://selinc.com/api/download/3407)
+
+The ranges are starting points: calibration against the target network remains necessary.
