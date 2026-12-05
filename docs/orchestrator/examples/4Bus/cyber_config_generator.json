@@ -5,7 +5,8 @@
         {"from": "substation_3", "fromtype": "RTU", "to": "ARP_2", "totype": "ARP", "link_type": "station_bus"},
         {"from": "substation_4", "fromtype": "RTU", "to": "ARP_2", "totype": "ARP", "link_type": "station_bus"},
         {"from": "ARP_1", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA", "link_type": "wan_iccp"},
-        {"from": "ARP_2", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA", "link_type": "wan_iccp"}
+        {"from": "ARP_2", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA", "link_type": "wan_iccp"},
+        {"from": "SCADA", "fromtype": "SCADA", "to": "Load_2", "totype": "LOAD"}
     ],
     "generator": {
         "seed": 20261204,
