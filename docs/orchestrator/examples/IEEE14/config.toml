@@ -19,6 +19,7 @@ automata_commands = []
 [master]
 period = 10
 speedup = 5
+dynawo_version="dynawov1.8.0"
 myEnvDynawo_path = "/home/orchestrator/simulators/dynawo/dynawo.sh"
 
 [input_files]

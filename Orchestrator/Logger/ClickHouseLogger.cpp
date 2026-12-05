@@ -10,22 +10,13 @@ co-simulation of power systems.
 #include "Credentials.h"
 #include "Information.h"
 #include "Orchestrator.h"
-#include "../utils/TomlExtension.h"
 
 #include <spdlog/spdlog.h>
 
 #include <future>
 #include <sstream>
 #include <string>
-#include <system_error>
 #include <unordered_map>
-#include <vector>
-
-#include <cerrno>
-#include <spawn.h>
-#include <sys/wait.h>
-
-extern char** environ;
 
 
 ClickHouseLogger::ClickHouseLogger(std::filesystem::path config_path, const std::string& base_db_name, double start_time, bool save_input_files) :
@@ -531,7 +522,7 @@ void ClickHouseLogger::logFile(const std::filesystem::path& path, const std::str
     pushBuffer(buffer, table_name);
 }
 
-void ClickHouseLogger::fetch_input_files_from_simulation_id(const std::string& simulation_id, const std::filesystem::path& config_path) {
+void ClickHouseLogger::fetch_input_files_from_simulation_id(const std::string& simulation_id) {
     // Fetch list of files
     std::string list_query = fmt::format("SELECT input_file FROM `{}`.InputFiles FORMAT RowBinary", simulation_id);
 
@@ -548,7 +539,6 @@ void ClickHouseLogger::fetch_input_files_from_simulation_id(const std::string& s
     }
 
     // Fetch all files individually
-    const std::filesystem::path out_dir = "/tmp/" + simulation_id;
     for (const auto& relative_path : files) {
         std::string file_query = fmt::format("SELECT content FROM `{}`.InputFiles WHERE input_file = '{}' FORMAT RowBinary", simulation_id, relative_path);
 
@@ -557,6 +547,7 @@ void ClickHouseLogger::fetch_input_files_from_simulation_id(const std::string& s
         std::string content;
         file_reader.deserialize(content);
 
+        std::filesystem::path out_dir = "/tmp/" + simulation_id;
         std::filesystem::path destination = out_dir / relative_path;
         std::filesystem::create_directories(destination.parent_path());
 
@@ -567,51 +558,6 @@ void ClickHouseLogger::fetch_input_files_from_simulation_id(const std::string& s
     }
 
     curl_easy_cleanup(curl);
-
-    const auto config_file = out_dir / config_path;
-    const auto config = toml::parse_file(config_file.string());
-    const std::string dynawo_version = get_or_throw<std::string>(config, {"master", "dynawo_version"});
-    const std::filesystem::path version_path(dynawo_version);
-    if (version_path.empty() || version_path.is_absolute() || version_path.has_parent_path()) {
-        throw std::invalid_argument("Invalid Dynawo version directory: " + dynawo_version);
-    }
-
-    const auto archive_path = out_dir / "dynawo.zip";
-    if (!std::filesystem::is_regular_file(archive_path)) {
-        throw std::runtime_error("Dynawo archive not found: " + archive_path.string());
-    }
-
-    const auto dynawo_dir = out_dir / version_path;
-    std::filesystem::create_directories(dynawo_dir);
-
-    std::vector<std::string> command = {"unzip", "-o", "-q", archive_path.string(), "-d", dynawo_dir.string()};
-    std::vector<char*> arguments;
-    arguments.reserve(command.size() + 1);
-    for (auto& argument : command) {
-        arguments.push_back(argument.data());
-    }
-    arguments.push_back(nullptr);
-
-    pid_t unzip_process;
-    const int spawn_status = posix_spawnp(&unzip_process, arguments[0], nullptr, nullptr, arguments.data(), environ);
-    if (spawn_status != 0) {
-        throw std::system_error(spawn_status, std::generic_category(), "Failed to start unzip");
-    }
-
-    int unzip_status;
-    while (waitpid(unzip_process, &unzip_status, 0) == -1) {
-        if (errno != EINTR) {
-            throw std::system_error(errno, std::generic_category(), "Failed waiting for unzip");
-        }
-    }
-    if (!WIFEXITED(unzip_status) || WEXITSTATUS(unzip_status) != 0) {
-        throw std::runtime_error("Failed to extract Dynawo archive: " + archive_path.string());
-    }
-
-    const auto dynawo_script = dynawo_dir / "dynawo.sh";
-    if (!std::filesystem::is_regular_file(dynawo_script)) {
-        throw std::runtime_error("Dynawo executable not found after extraction: " + dynawo_script.string());
-    }
 }
 
 void ClickHouseLogger::saveDump(const std::string& dump_name, double time, const std::string& bin) {
