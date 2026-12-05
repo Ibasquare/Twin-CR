@@ -11,9 +11,9 @@ Sends change_network_characteristics and getter commands on GameMasterControl.Tr
 as a trainer would during a session, and prints each reply as one JSON line. The simulation time comes from the
 orchestrator's "time" NATS subject.
 
-Usage: python3 live_gm_driver.py nats://localhost:4222 [legacy|queue] > driver.jsonl
+Usage: python3 live_gm_driver.py nats://localhost:4222 [legacy|queue|patterns] > driver.jsonl
 Run it next to orchestrator_exec --from-toml on docs/orchestrator/examples/4Bus with an empty scenario file,
-speedup = 1 and a seed: plan "legacy" with cyber_config.json, plan "queue" with cyber_config_queueing.json; expected outcome in docs/orchestrator/ifm_stochastic_processes.md, section 6.
+speedup = 1 and a seed: plan "legacy" with cyber_config.json, plan "queue" with cyber_config_queueing.json, plan "patterns" with a generated network; expected outcome in docs/orchestrator/ifm_stochastic_processes.md, section 6.
 """
 
 import asyncio
@@ -104,7 +104,42 @@ QUEUE_PLAN = [
         "delay_function": {"type": "queue", "reset": True, "link_rate_bps": 32000, "message_size_bytes": 60, "propagation_delay": 0.01},
     }),
 ]
-PLANS = {"legacy": PLAN, "queue": QUEUE_PLAN}
+
+
+# Third plan, for a generated network (ifm_generate_network on cyber_config_generator.json, with the SCADA to Load_2
+# link added): the trainer applies named contingency patterns (docs/orchestrator/ifm_network_generator.md)
+ARP2_TO_SCADA = [{"from": "ARP_2", "to": "SCADA"}]
+PATTERN_PLAN = [
+    (20, "R0 a delay pattern sent as a drop function", {
+        "command": "change_network_characteristics", "nodes": [], "links": ARP2_TO_SCADA,
+        "drop_function": {"type": "pattern", "pattern": "ddos"},
+    }),
+    (22, "R1 a flood on a node that has no queue", {
+        "command": "change_network_characteristics", "nodes": ["Load_2"], "links": [],
+        "delay_function": {"type": "pattern", "pattern": "ddos"},
+    }),
+    (30, "R2 major failure of the router ARP_1 for 20 s (CG expected at t = 50)", {
+        "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+        "drop_function": {"type": "pattern", "pattern": "major_router_failure", "duration": 20},
+    }),
+    (35, "R3 read back ARP_1", {"command": "get_node_characteristics", "node": "ARP_1"}),
+    (60, "R4 DDoS on ARP_2 to SCADA: 150 % of the capacity within 5 s, for 20 s", {
+        "command": "change_network_characteristics", "nodes": [], "links": ARP2_TO_SCADA,
+        "delay_function": {"type": "pattern", "pattern": "ddos", "intensity": 1.5, "ramp": 5, "duration": 20},
+    }),
+    (65, "R5 read back the link: the description in effect", {
+        "command": "get_link_characteristics", "link": {"from": "ARP_2", "to": "SCADA"},
+    }),
+    (75, "R6 substation_1 becomes unstable (flapping, until cleared)", {
+        "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "drop_function": {"type": "pattern", "pattern": "flapping", "mean_up": 3, "mean_down": 2},
+    }),
+    (92, "R7 clear the patterns on substation_1", {
+        "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "drop_function": {"type": "pattern", "pattern": "clear"},
+    }),
+]
+PLANS = {"legacy": PLAN, "queue": QUEUE_PLAN, "patterns": PATTERN_PLAN}
 
 
 async def main(url: str, plan_name: str = "legacy") -> None:
