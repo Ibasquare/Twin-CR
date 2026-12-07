@@ -46,6 +46,8 @@ RUN mkdir -p /opt/orchestrator/build-deps && \
     make -j$(nproc)
 
 ARG WITH_TESTS=OFF
+# ON: Orchestrator built with the Debug flags, the dependencies above stay in Release
+ARG ORCHESTRATOR_DEBUG=OFF
 
 # Compile the project with cached dependencies using DFETCHCONTENT_BASE_DIR
 COPY Orchestrator /opt/orchestrator/
@@ -53,6 +55,7 @@ COPY --from=antlr-codegen /opt/antlr/generated /opt/orchestrator/dsl-generated-p
 RUN mkdir -p /opt/orchestrator/build-orchestrator-container && \
     cd /opt/orchestrator/build-orchestrator-container && \
     cmake -DORCHESTRATOR_BUILD_TESTS=${WITH_TESTS} \
+          -DORCHESTRATOR_DEBUG=${ORCHESTRATOR_DEBUG} \
           -DFETCHCONTENT_BASE_DIR=/opt/orchestrator/build-deps/_deps .. && \
     make -j $(nproc) && \
     if [ "${WITH_TESTS}" = "ON" ]; then make tests; fi && \

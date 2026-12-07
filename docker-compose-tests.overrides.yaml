@@ -6,14 +6,21 @@
 # co-simulation of power systems.
 #
 
+# MODE and CONFIG_PATH are set per scenario by tests/nrt.py (environment wins over env_file)
+x-test-mode: &test-mode
+  - MODE=${MODE:-CLICKHOUSE}
+  - CONFIG_PATH=${CONFIG_PATH:-}
+
 services:
   twincr-core:
     env_file:
       - .env-tests
+    environment: *test-mode
 
   configurator-client:
     env_file:
       - .env-tests
+    environment: *test-mode
 
   gamemaster:
     env_file:
@@ -22,6 +29,7 @@ services:
   automata:
     env_file:
       - .env-tests
+    environment: *test-mode
 
   # profile "full" would include services that can be build (CI could catch a broken Dockerfile), but that are not tested by the NRT
   # Disabled to save space on the (very small) github runner disk

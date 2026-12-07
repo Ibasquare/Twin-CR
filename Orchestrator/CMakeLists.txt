@@ -8,13 +8,28 @@
 
 cmake_minimum_required(VERSION 3.10)
 
+# Release mode by default
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, Debug...)" FORCE)
+endif()
+
 # Fetch 3rd parties (before setting warning flags to avoid spurious warnings from external libraries)
 include(${CMAKE_CURRENT_SOURCE_DIR}/deps/CMakeLists.txt)
 
 project(orchestrator_project)
 
 # Set compile flags AFTER fetching dependencies to avoid warnings from them
-set (CMAKE_CXX_FLAGS "-O3 -Wall -Wextra -pedantic -pthread")
+set (CMAKE_CXX_FLAGS "-Wall -Wextra -pedantic -pthread")
+set (CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
+set (CMAKE_CXX_FLAGS_DEBUG "-O0 -g")
+
+# ORCHESTRATOR_DEBUG: compile the Orchestrator with Debug flags. The dependencies keep those of the build type (Release by default).
+# This allows sharing the Dockerfile build-deps stage, and keeping the performance of the dependencies, by having only the orchestrator in Debug mode
+option(ORCHESTRATOR_DEBUG "Build the Orchestrator (not its dependencies) with the Debug flags" OFF)
+if(ORCHESTRATOR_DEBUG)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" BUILD_TYPE_UPPER)
+    set(CMAKE_CXX_FLAGS_${BUILD_TYPE_UPPER} "${CMAKE_CXX_FLAGS_DEBUG}")
+endif()
 
 # -O3
 # -fsanitize=thread -g -O1

@@ -84,6 +84,16 @@ jobs:
           docker compose --env-file .env-tests -f docker-compose.yaml -f docker-compose-tests.overrides.yaml -f /tmp/docker-compose-ci-cache.yaml \
             build --progress=plain
 
+          # Orchestrator with the asserts enabled, for the scenarios that use docker-compose-tests-debug.overrides.yaml
+          # (shares the dependencies layers with the release build, only the orchestrator itself is rebuilt)
+          cat > /tmp/docker-compose-ci-cache-debug.yaml <<'EOF'
+          services:
+            twincr-core:
+              build: {cache_from: ["type=gha,scope=twincr-core", "type=gha,scope=twincr-core-debug"], cache_to: ["type=gha,scope=twincr-core-debug,mode=max"]}
+          EOF
+          docker compose --env-file .env-tests -f docker-compose.yaml -f docker-compose-tests.overrides.yaml -f docker-compose-tests-debug.overrides.yaml \
+            -f /tmp/docker-compose-ci-cache-debug.yaml build --progress=plain twincr-core
+
       - name: Download and extract simulators
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -320,7 +320,6 @@ void Launcher::init_from_clickhouse() {
 }
 
 void Launcher::init_from_nats_config_path() {
-    spdlog::critical("Deprecated option");
     spdlog::warn("Waiting for path to be specified via NATS server...");
 
     // Create a file to be used for docker-compose healthcheck

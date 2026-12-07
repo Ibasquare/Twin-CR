@@ -21,8 +21,9 @@ import requests
 from nats.aio.client import Client as NATS
 
 load_dotenv(Path(__file__).parent.parent / ".env-tests", override=True)
-COMPOSE_FILE = Path(__file__).parent.parent / "docker-compose.yaml"
-OVERRIDE_FILE = Path(__file__).parent.parent / "docker-compose-tests.overrides.yaml"
+REPO_ROOT = Path(__file__).parent.parent
+COMPOSE_FILE = REPO_ROOT / "docker-compose.yaml"
+OVERRIDE_FILE = REPO_ROOT / "docker-compose-tests.overrides.yaml"
 NATS_PORT = os.getenv("NATS_EXPOSED_PORT", "4222")
 NATS_URL = f"nats://localhost:{NATS_PORT}"
 CLICKHOUSE_HOST = "localhost"
@@ -32,13 +33,23 @@ CONFIGURATOR_PORT = int(os.getenv("CONFIGURATOR_EXPOSED_PORT", "8080"))
 CONFIGURATOR_URL = f"http://{CONFIGURATOR_HOST}:{CONFIGURATOR_PORT}"
 FILE_UPLOADER_UV_ROOT = (Path(__file__).parent.parent / "configurator_client").resolve()
 
-def docker_compose(*args):
+def compose_cmd(extra_files) -> list:
+    """
+    docker compose command with the test overrides, then the extra compose files (relative to the repo root)
+    """
+    cmd = ["docker", "compose", "-f", COMPOSE_FILE, "-f", OVERRIDE_FILE]
+    for extra_file in extra_files:
+        cmd += ["-f", REPO_ROOT / extra_file]
+    return cmd
+
+
+def docker_compose(*args, extra_files=(), env=None, check=False):
     """
     Run docker compose command with list of args
     """
-    cmd = ["docker", "compose", "-f", COMPOSE_FILE, "-f", OVERRIDE_FILE] + list(args)
+    cmd = compose_cmd(extra_files) + list(args)
     try:
-        subprocess.run(cmd)
+        subprocess.run(cmd, env=env, check=check)
     except subprocess.CalledProcessError as e:
         print(e.output)
         raise e
@@ -55,11 +66,11 @@ def docker_compose_file(compose_file, *args):
         raise e
 
 
-def docker_compose_redirect_output(*args) -> str:
+def docker_compose_redirect_output(*args, extra_files=()) -> str:
     """
     Run docker compose command with list of args and returns the standard output of the process
     """
-    cmd = ["docker", "compose", "-f", COMPOSE_FILE, "-f", OVERRIDE_FILE] + list(args)
+    cmd = compose_cmd(extra_files) + list(args)
     try:
         return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT)
     except subprocess.CalledProcessError as e:
@@ -83,15 +94,18 @@ def compose_environment(request):
     (This also kills any remaining processes, so simulations do not have to be explicitly killed if they hang.)
     """
     scenario = request.param
-    docker_compose("up", "-d")
-    wait_for_health()
+    # Interpolated by docker-compose-tests.overrides.yaml
+    env = os.environ | {"MODE": scenario["mode"], "CONFIG_PATH": scenario["config_path"]}
+    extra_files = scenario.get("compose_files", [])
+    docker_compose("up", "-d", extra_files=extra_files, env=env, check=True)
+    wait_for_health(extra_files)
 
     yield scenario  # run the test
 
-    docker_compose("logs")
+    docker_compose("logs", extra_files=extra_files)
 
     # Not "down -v": that would take the session-manager's database, which these tests never touch.
-    docker_compose("down")
+    docker_compose("down", extra_files=extra_files)
 
     # Prune anonymous volumes (from Clickhouse) to avoid accumulating disk space
     prune_anonymous_volumes()
@@ -111,13 +125,13 @@ def compose_environment(request):
 #     docker_compose_file(garage_file, "down")
 
 
-def wait_for_health(timeout=60):
+def wait_for_health(extra_files=(), timeout=60):
     """
     Wait until docker services report healthy.
     """
     start = time.time()
     while True:
-        ps_json = docker_compose_redirect_output("ps", "--format", "json")
+        ps_json = docker_compose_redirect_output("ps", "--format", "json", extra_files=extra_files)
         # ps actually returns a list as Newline-Delimited JSON, so load accordingly
         services = [json.loads(line) for line in ps_json.splitlines() if line.strip().startswith("{")]
 
@@ -139,7 +153,7 @@ def wait_for_health(timeout=60):
         time.sleep(1)
 
 
-async def start_simulation(scenario_name: str, config_path: str, scenario_id: str) -> str:
+def prepare_config(config_path: str) -> None:
     # Generate the game_master_outputs.json and other mapping files if needed
     config_preparator_path = Path(config_path).parent / "cfg.sh"
     if config_preparator_path.exists():
@@ -147,6 +161,34 @@ async def start_simulation(scenario_name: str, config_path: str, scenario_id: st
                        cwd=str(Path(config_path).parent),  # Run script from its own directory
                        check=True)  # Raise if script fails
 
+
+async def start_simulation_filesystem(config_path: str) -> str:
+    """
+    MODE=FILESYSTEM: the orchestrator reads the config from the mounted repo, sent over NATS (as the HMI does)
+    """
+    prepare_config(config_path)
+
+    nc = NATS()
+    await nc.connect(NATS_URL)
+    try:
+        reply = await nc.request("Start", json.dumps({"config_path": f"/home/orchestrator/{config_path}"}).encode(),
+                                 timeout=60)
+        payload = json.loads(reply.data)
+        if payload["status"] != "READY":
+            raise RuntimeError(f"Orchestrator init failed: {payload['status']}")
+        simulation_id = payload["simulation_id"]
+
+        reply = await nc.request("Start", json.dumps({"command": "start"}).encode(), timeout=10)
+        payload = json.loads(reply.data)
+        if payload["status"] != "STARTED":
+            raise RuntimeError(f"Orchestrator start failed: {payload['status']}")
+    finally:
+        await nc.close()
+    return simulation_id
+
+
+async def start_simulation(scenario_name: str, config_path: str, scenario_id: str) -> str:
+    prepare_config(config_path)
 
     env = os.environ.copy()
     env.update(dotenv_values(FILE_UPLOADER_UV_ROOT / ".env"))
@@ -243,7 +285,19 @@ def fetch_results(sim_id: str, start_time: float, stop_time: float, variable_lis
 
 SCENARIOS = [
     {
+        "scenario_name": "4Bus_filesystem_nrt",
+        "mode": "FILESYSTEM",
+        "compose_files": ["docker-compose-tests-debug.overrides.yaml"],  # Orchestrator in Debug mode for asserts
+        "config_path": "docs/orchestrator/examples/4Bus/config.toml",
+        "start_time": 0,
+        "stop_time": 100,
+        "timeout": 60,  # 100 s at speedup 5
+        "variables": ["NETWORK_B1_U_value", "NETWORK_B2_U_value", "NETWORK_B3_U_value", "NETWORK_B4_U_value",
+            "NETWORK_PL1_breaker1_state_value", "NETWORK_PL1_breaker2_state_value", "NETWORK_G2_breaker_state_value"]
+    },
+    {
         "scenario_name": "Nordic_nrt",
+        "mode": "CLICKHOUSE",
         "config_path": "docs/orchestrator/examples/Nordic/config.toml",
         "scenario_id": "Nordic.dsl",
         "start_time": 0,
@@ -271,7 +325,8 @@ SCENARIOS = [
 ]
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("compose_environment", SCENARIOS, indirect=["compose_environment"])
+@pytest.mark.parametrize("compose_environment", SCENARIOS, indirect=["compose_environment"],
+                         ids=[scenario["scenario_name"] for scenario in SCENARIOS])  # e.g. pytest -k 4Bus
 async def test_simulation_scenario(compose_environment):
     """
     Run all tests
@@ -281,10 +336,12 @@ async def test_simulation_scenario(compose_environment):
     print(f"Running scenario {scenario}")
     scenario_name = scenario["scenario_name"]
     config_path = scenario["config_path"]
-    scenario_id = scenario["scenario_id"]
 
-    print("Starting simulation: ", scenario_name, config_path, scenario_id)
-    simulation_id = await start_simulation(scenario_name, config_path, scenario_id)
+    print("Starting simulation: ", scenario_name, config_path)
+    if scenario["mode"] == "FILESYSTEM":
+        simulation_id = await start_simulation_filesystem(config_path)
+    else:
+        simulation_id = await start_simulation(scenario_name, config_path, scenario["scenario_id"])
     await wait_for_simulation(timeout = scenario["timeout"])
     print("Simulation ended")
     time.sleep(10)  # Ensure Clickhouse logs are published
