@@ -148,6 +148,9 @@ export const SelectionChart: Component<SelectionChartProps> = (props) => {
           ticks: { stroke: borderLight, width: 1 },
         };
 
+        const isPanGesture = (e: MouseEvent) =>
+          e.button === 1 || (e.button === 0 && e.shiftKey);
+
         let onMouseMove: (e: MouseEvent) => void;
         let onMouseUp: () => void;
 
@@ -163,6 +166,11 @@ export const SelectionChart: Component<SelectionChartProps> = (props) => {
           series,
           cursor: {
             drag: { x: true, y: false },
+            bind: {
+              // Pan gestures (handled in the ready hook) must not also start uPlot's own drag-to-zoom
+              mousedown: (_u, _targ, handler) => (e) =>
+                isPanGesture(e) ? null : handler(e),
+            },
             sync: { key: "sync-charts", setSeries: true },
             dataIdx: (u, seriesIdx, closestIdx, xValue) => {
               const xData = u.data[0];
@@ -200,7 +208,7 @@ export const SelectionChart: Component<SelectionChartProps> = (props) => {
                 let maxX = 0;
 
                 const onMouseDown = (e: MouseEvent) => {
-                  if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+                  if (isPanGesture(e)) {
                     e.preventDefault();
                     panning = true;
                     dragStartX = e.clientX;
