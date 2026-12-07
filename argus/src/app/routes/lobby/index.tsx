@@ -13,7 +13,7 @@ import { Effect } from "effect";
 
 import { systemRuntime } from "@/config/runtime";
 import { GameSession } from "@/services/session-manager/types";
-import {getSessions, initUserTree} from "@/services/session-manager/service";
+import { getSessions, initUserTree } from "@/services/session-manager/service";
 
 import { SessionsView } from "@/features/lobby/components/SessionsView";
 import { Match } from "solid-js";
@@ -30,6 +30,7 @@ import { useAppMode } from "@/hooks/useAppMode";
 import { Mode } from "@/services/app-mode";
 import { LobbyStatus } from "@/features/lobby-settings";
 import { UserBadge } from "@/features/auth";
+import { getArgusConfig } from "@/services/config";
 
 type View = "SESSIONS" | "TEMPLATES" | "MY_SESSIONS";
 
@@ -178,16 +179,29 @@ export const Lobby = () => {
         </div>
         {/* FOOTER */}
         <div class="mt-auto flex justify-between items-center px-6 py-3 border-t border-slate-200 bg-white">
-          <button
-            class="px-1 py-0.5 text-xs bg-gray-500 hover:bg-gray-400 text-white"
-            onClick={() => {
-              setMode(Mode.GameMaster);
-              navigate("/home");
-            }}
-          >
-            Local dev session
-          </button>
-          <span class="text-sm text-slate-400 font-medium">v{import.meta.env.APP_VERSION}</span>
+          <div class="flex items-center gap-2">
+            <button
+              class="px-1 py-0.5 text-xs bg-gray-500 hover:bg-gray-400 text-white"
+              onClick={() => {
+                setMode(Mode.GameMaster);
+                navigate("/home");
+              }}
+            >
+              Local dev session
+            </button>
+            <Show when={getArgusConfig().environment === "development"}>
+              <button
+                class="px-1 py-0.5 text-xs bg-gray-500 hover:bg-gray-400 text-white"
+                title="Initialize and start a simulation of a compose stack in MODE=FILESYSTEM"
+                onClick={() => navigate("/local-lobby")}
+              >
+                Local lobby (FILESYSTEM)
+              </button>
+            </Show>
+          </div>
+          <span class="text-sm text-slate-400 font-medium">
+            v{import.meta.env.APP_VERSION}
+          </span>
           <LobbyStatus />
         </div>
       </div>

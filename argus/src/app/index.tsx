@@ -21,6 +21,7 @@ import { Home } from "./routes/home";
 import { Floating } from "./routes/floating";
 import { FloatingLayout } from "./layout/floating";
 import { Lobby } from "./routes/lobby";
+import { LocalLobby } from "./routes/local-lobby";
 import { resolveInitialPath, getParentLabelFromUrl } from "./routes/routingUtils";
 
 const RootRoute = () => {
@@ -75,6 +76,7 @@ const Routing = () => {
       <Route path="/" component={RootRoute} />
       <Route path="/sign-in" component={SignIn} />
       <Route path="/lobby" component={Lobby} />
+      <Route path="/local-lobby" component={LocalLobby} />
 
       <Route
         path="/home"

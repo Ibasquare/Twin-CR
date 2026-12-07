@@ -50,6 +50,10 @@ import java.util.stream.Collectors;
 public class ApiServer extends ApiServerCommon {
     private final ObjectMapper mapper = new ObjectMapper();
 
+    /** READY reply of the orchestrator to /init */
+    private ObjectNode initReply = null;
+    private final Object initLock = new Object();
+
     public ApiServer(Config config, SseNatsBridge bridge, Connection conn, String appName, TelemetryConsumerCommon telemetryConsumer, ControlSenderCommon controlSender) throws Exception {
         super(config, bridge, conn, appName, telemetryConsumer, controlSender,
             new ControllableSwitchStyleProvider(parseControllableSwitches(config))
@@ -217,7 +221,7 @@ public class ApiServer extends ApiServerCommon {
         @POST
         @Tag(name = "Simulation")
         @Operation(summary = "Initialize the simulation from filesystem config")
-        @ApiResponse(responseCode = "200", description = "Command accepted")
+        @ApiResponse(responseCode = "200", description = "Command accepted, or already initialized (\"already_initialized\": true)")
         @ApiResponse(responseCode = "400", description = "Only available in FILESYSTEM mode")
         @ApiResponse(responseCode = "500", description = "Command rejected or no response")
         @Override
@@ -231,22 +235,32 @@ public class ApiServer extends ApiServerCommon {
                 respondError(resp, 400, "This endpoint is only available in FILESYSTEM mode");
                 return;
             }
-            String requestJson = "{\"config_path\": \"" + config.configPath() + "\"}";
-            Message reply = conn.request(
-                "Start",
-                requestJson.getBytes(StandardCharsets.UTF_8),
-                Duration.ofSeconds(10)
-            );
-            if (reply == null) {
-                respondError(resp, 500, "No response from the Orchestrator");
-                return;
-            }
-            JsonNode replyJson = mapper.readTree(reply.getData());
-            JsonNode status = replyJson.get("status");
-            if (status != null && "READY".equals(status.asText())) {
-                respondjson(resp, 200, mapper.writeValueAsString(replyJson));
-            } else {
-                respondjson(resp, 500, mapper.writeValueAsString(replyJson));
+            // Held during the request: a concurrent init waits for this one instead of being sent to the orchestrator
+            synchronized (initLock) {
+                if (initReply != null) {
+                    ObjectNode already = initReply.deepCopy();
+                    already.put("already_initialized", true);
+                    respondjson(resp, 200, mapper.writeValueAsString(already));
+                    return;
+                }
+                String requestJson = "{\"config_path\": \"" + config.configPath() + "\"}";
+                Message reply = conn.request(
+                    "Start",
+                    requestJson.getBytes(StandardCharsets.UTF_8),
+                    Duration.ofSeconds(60)
+                );
+                if (reply == null) {
+                    respondError(resp, 500, "No response from the Orchestrator");
+                    return;
+                }
+                JsonNode replyJson = mapper.readTree(reply.getData());
+                JsonNode status = replyJson.get("status");
+                if (status != null && "READY".equals(status.asText()) && replyJson instanceof ObjectNode ready) {
+                    initReply = ready;
+                    respondjson(resp, 200, mapper.writeValueAsString(replyJson));
+                } else {
+                    respondjson(resp, 500, mapper.writeValueAsString(replyJson));
+                }
             }
         }
     }

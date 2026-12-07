@@ -227,6 +227,16 @@ export const SignIn = () => {
                 >
                   Continue in local mode
                 </button>
+                <Show when={argusConfig.environment === "development"}>
+                  <button
+                    type="button"
+                    onClick={() => navigate("/local-lobby")}
+                    title="Initialize and start a simulation of a compose stack in MODE=FILESYSTEM"
+                    class="text-[10px] font-mono uppercase tracking-widest opacity-60 hover:opacity-100 hover:text-[var(--links)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--links)] rounded px-2 py-1"
+                  >
+                    dev · Local lobby (FILESYSTEM)
+                  </button>
+                </Show>
               </div>
             </form>
           </div>
