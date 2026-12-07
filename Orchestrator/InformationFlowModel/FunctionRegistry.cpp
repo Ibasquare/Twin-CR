@@ -13,6 +13,9 @@ co-simulation of power systems.
 
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include <filesystem>
 #include <sstream>
@@ -111,10 +114,16 @@ std::vector<std::string>& loadedPlugins() {
 
 std::filesystem::path executableDir() {
     char buffer[4096];
+#ifdef __APPLE__
+    uint32_t size = sizeof(buffer);
+    if (_NSGetExecutablePath(buffer, &size) != 0) return std::filesystem::current_path();
+    return std::filesystem::weakly_canonical(buffer).parent_path();
+#else
     ssize_t n = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
     if (n <= 0) return std::filesystem::current_path();
     buffer[n] = '\0';
     return std::filesystem::path(buffer).parent_path();
+#endif
 }
 }  // namespace
 

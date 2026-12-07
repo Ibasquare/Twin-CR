@@ -32,7 +32,15 @@ if(IFM_BUNDLE_MODELS)
 endif()
 
 if(IFM_BUILD_PLUGIN)
-    add_library(ifm_models SHARED ${IFM_MODELS_SOURCES})
+    if(APPLE)
+        # macOS: a bundle whose undefined symbols are bound at link time against orchestrator_exec (-bundle_loader);
+        # a MODULE is named .so on Darwin too. Mach-O executables export their global symbols by default.
+        add_library(ifm_models MODULE ${IFM_MODELS_SOURCES})
+        target_link_options(ifm_models PRIVATE "LINKER:-bundle_loader,$<TARGET_FILE:orchestrator_project>")
+        add_dependencies(ifm_models orchestrator_project)
+    else()
+        add_library(ifm_models SHARED ${IFM_MODELS_SOURCES})
+    endif()
     target_include_directories(ifm_models PRIVATE ${IFM_MODELS_INCLUDE_DIRS})
     # Not linked against ser20 or the core: those symbols resolve against the executable at dlopen, so that the
     # plugin shares the executable's registries and ser20 polymorphic bindings.

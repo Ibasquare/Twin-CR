@@ -80,18 +80,28 @@ gtest_discover_tests(test_delay_drop_functions)
 
 # 3. The plugin route: the models built as a shared library (same sources as Orchestrator/ifm-models) loaded with dlopen
 #    by a host that only contains the core registry; the host exports its symbols like orchestrator_exec does.
-add_library(ifm_models_plugin_test SHARED ${MODELS_DIR}/Register.cpp)
-target_include_directories(ifm_models_plugin_test PRIVATE ${ALL_INCLUDES} $<TARGET_PROPERTY:ser20,INTERFACE_INCLUDE_DIRECTORIES>)
-target_link_libraries(ifm_models_plugin_test PRIVATE nlohmann_json::nlohmann_json fmt::fmt-header-only)
-
+#    Linux: shared library + GNU ld --dynamic-list on the host. macOS: bundle bound to the host with -bundle_loader
+#    (Mach-O executables export their global symbols by default). Other platforms: not built.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
 add_executable(test_registry_plugin test_registry_plugin.cpp ${IFM_DIR}/FunctionRegistry.cpp)
 target_include_directories(test_registry_plugin PRIVATE ${ALL_INCLUDES})
 target_link_libraries(test_registry_plugin PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog::spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
+
+if(APPLE)
+    add_library(ifm_models_plugin_test MODULE ${MODELS_DIR}/Register.cpp)
+    target_link_options(ifm_models_plugin_test PRIVATE "LINKER:-bundle_loader,$<TARGET_FILE:test_registry_plugin>")
+    add_dependencies(ifm_models_plugin_test test_registry_plugin)
+else()
+    add_library(ifm_models_plugin_test SHARED ${MODELS_DIR}/Register.cpp)
+    # Same export list as orchestrator_exec (Orchestrator/ifm-plugin-exports.list): registries and ser20 only
+    target_link_options(test_registry_plugin PRIVATE "LINKER:--dynamic-list=${MODELS_DIR}/../ifm-plugin-exports.list")
+    add_dependencies(test_registry_plugin ifm_models_plugin_test)
+endif()
+target_include_directories(ifm_models_plugin_test PRIVATE ${ALL_INCLUDES} $<TARGET_PROPERTY:ser20,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(ifm_models_plugin_test PRIVATE nlohmann_json::nlohmann_json fmt::fmt-header-only)
 target_compile_definitions(test_registry_plugin PRIVATE IFM_MODELS_PLUGIN_PATH="$<TARGET_FILE:ifm_models_plugin_test>")
-# Same export list as orchestrator_exec (Orchestrator/ifm-plugin-exports.list): registries and ser20 only
-target_link_options(test_registry_plugin PRIVATE "LINKER:--dynamic-list=${MODELS_DIR}/../ifm-plugin-exports.list")
-add_dependencies(test_registry_plugin ifm_models_plugin_test)
 gtest_discover_tests(test_registry_plugin)
+endif()
 
 # 4. Throughput benchmark (not a test): ./bench_functions
 add_executable(bench_functions bench_functions.cpp)
