@@ -51,6 +51,7 @@ IFM_REGISTER_DELAY_FUNCTION("gauss", kProvider, [](const nlohmann::json& raw_con
     double mean = config.value("mean", 1.0);
     double stddev = config.value("stddev", 1.0);
     double min_delay = config.value("min", 0.0);
+    if (min_delay < 0) throw std::invalid_argument("Delay function 'gauss': min must be non-negative");
     return std::make_shared<ifm::ClampedGaussianDelay>(mean, stddev, context.seed, min_delay, fifoOf(config));
 });
 
@@ -94,5 +95,5 @@ IFM_REGISTER_DROP_FUNCTION("outage_repair", kProvider, [](const nlohmann::json& 
 // --- Plugin identification -------------------------------------------------------------------------------------------
 
 extern "C" const char* ifm_models_version() {
-    return "ifm-models 0.1 (issue #88, track A)";
+    return "ifm-models 0.1";
 }

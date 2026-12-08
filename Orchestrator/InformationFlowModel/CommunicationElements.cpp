@@ -15,6 +15,11 @@ co-simulation of power systems.
 #include <cstdlib>
 #include <memory>
 
+std::recursive_mutex& CommunicationElement::stateMutex() {
+    static std::recursive_mutex mutex;
+    return mutex;
+}
+
 bool CommunicationElement::apply(MeasurementReceived& info) {
     return genericApply(info);
 }
@@ -72,18 +77,17 @@ void CommunicationElement::rescheduleAvailabilityProcess() {
     double now = Orchestrator::get().getCurrentTime();
     double next = (*drop_function_)->nextAvailabilityTransition(now);
     if (!std::isfinite(next)) return;
+    if (next < now) next = now;  // Never schedule in the past: the event loop would move the clock back
     Orchestrator::get().scheduleEvent(next, makeCallback<&CommunicationElement::onAvailabilityCheck>(this, availability_generation_));
 }
 
 void CommunicationElement::onAvailabilityCheck(uint64_t generation) {
-    // Runs on the main simulation thread (orchestrator callback). A scenario command may replace the drop function
-    // from another thread (ScenarioHandler applies immediate changes even when the simulation is paused); the
-    // generation counter discards callbacks armed for a previous function, and the local copy keeps the function
-    // alive while it is used (same discipline as propagateInformation, which does not take the IFM mutex either).
+    // Orchestrator callback (main simulation thread). The generation counter discards the callbacks armed for a
+    // drop function that has been replaced since.
+    std::lock_guard<std::recursive_mutex> lock(stateMutex());
     if (generation != availability_generation_ || !drop_function_) return;
-    std::shared_ptr<DropFunction> drop_function = *drop_function_;
     double now = Orchestrator::get().getCurrentTime();
-    setAvailable(drop_function->availableAt(now));
+    setAvailable((*drop_function_)->availableAt(now));
     rescheduleAvailabilityProcess();
 }
 
@@ -245,7 +249,7 @@ void MonitoredPath::updateAvailability() {
         if (Orchestrator::get().isMainThread()) {
             Orchestrator::get().emit(cg);
         } else {
-            // Availability changed by a Game Master command applied while paused: emit() is reserved to the main thread
+            // emit() is reserved to the main thread. Else, go through the thread-safe event queue.
             Orchestrator::get().emitLater(std::move(cg), now);
         }
     }

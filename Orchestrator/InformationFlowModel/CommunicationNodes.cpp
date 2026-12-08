@@ -17,9 +17,7 @@ CommunicationNode::CommunicationNode(std::string name, std::string type) :
 name_(name),
 type_(type),
 publish_intermediary_info_(false) {
-    // Seed the element based on the name of the node
-    std::hash<std::string> hasher;
-    seed_ = hasher(name);
+    //
 }
 
 bool CommunicationNode::apply(MeasurementReceived& info) {

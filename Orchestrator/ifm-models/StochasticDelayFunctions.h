@@ -15,7 +15,7 @@ co-simulation of power systems.
 #include <algorithm>
 
 /**
- * Delay functions of the ifm-models library (issue #88, track A). They implement the core interface of
+ * Delay functions of the ifm-models library. They implement the core interface of
  * DelayFunctions.h and are registered in Register.cpp under the JSON names given below.
  *
  * Causality: none of them returns a negative delay. Ordering: with "fifo": true a message is never delivered before

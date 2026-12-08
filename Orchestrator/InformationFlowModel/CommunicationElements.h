@@ -20,8 +20,10 @@ co-simulation of power systems.
 #include "../utils/Mode.h"
 #include <ser20/types/polymorphic.hpp>
 
+#include <cassert>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -107,17 +109,22 @@ class CommunicationElement {
         /**
          * Derive the seed of this element from the simulation seed and the element name with a stable hash, so that
          * two runs with the same configuration and seed give the same results on any platform.
-         * Without a simulation seed, the legacy std::hash(name) seed set by the constructors is kept.
          */
-        void setGlobalSeed(uint64_t global_seed, const std::string& name) {
-            seed_ = ifm::deriveSeed(global_seed, name);
-            stable_seed_ = true;
+        void setSeed(uint64_t simulation_seed, const std::string& name) {
+            seed_ = ifm::deriveSeed(simulation_seed, name);
         }
 
         /** Seed of the k-th independent random stream of this element. */
         uint64_t streamSeed(uint64_t k) const {
-            return stable_seed_ ? ifm::splitmix64(seed_ + k) : seed_ + k;
+            return ifm::splitmix64(seed_ + k);
         }
+
+        /**
+         * Guards the state of all elements (functions and availability). Held by the simulation thread while it
+         * propagates a message or updates an availability, and by any thread that reads or changes characteristics.
+         * Recursive: a change of availability emits a CG, which is propagated at once on the simulation thread.
+         */
+        static std::recursive_mutex& stateMutex();
 
         /**
          * Re-arm the orchestrator callback that tracks the availability process of the drop function (if any).
@@ -127,7 +134,7 @@ class CommunicationElement {
 
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_, stable_seed_, availability_generation_);
+            ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_, availability_generation_);
         }
 
     protected:
@@ -141,7 +148,9 @@ class CommunicationElement {
             }
 
             if (delay_function_) {
+                [[maybe_unused]] double time_before = info.time_received;
                 (*delay_function_)->apply(info);
+                assert(info.time_received >= time_before && "A delay function must never move time_received backwards");
             }
 
             for (auto& corruption_function : corruption_functions_) {
@@ -154,7 +163,7 @@ class CommunicationElement {
         std::optional<std::shared_ptr<DelayFunction>> delay_function_;
         std::optional<std::shared_ptr<DropFunction>> drop_function_;
         std::vector<std::shared_ptr<CorruptionFunction>> corruption_functions_;
-        size_t seed_;
+        uint64_t seed_ = 0;
 
     private:
         void notifyObservers();
@@ -164,7 +173,6 @@ class CommunicationElement {
 
         std::vector<std::shared_ptr<MonitoredPath>> observers_;
         bool available_ = true;
-        bool stable_seed_ = false;
         uint64_t availability_generation_ = 0;  // Invalidates callbacks scheduled for a previous drop function
         nlohmann::json delay_function_config_ = {};
         nlohmann::json drop_function_config_ = {};

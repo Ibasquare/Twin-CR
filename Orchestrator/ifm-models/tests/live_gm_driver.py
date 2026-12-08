@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 
-Live Game Master driver for the IFM check of issue #88 (manual tool, needs a running 4-bus session).
+Live Game Master driver for the information flow model (manual tool, needs a running 4-bus session).
 
 Sends change_network_characteristics and getter commands on GameMasterControl.Trainer at chosen simulation times,
 as a trainer would during a session, and prints each reply as one JSON line. The simulation time comes from the
@@ -13,7 +13,7 @@ orchestrator's "time" NATS subject.
 
 Usage: python3 live_gm_driver.py nats://localhost:4222 > driver.jsonl
 Run it next to orchestrator_exec --from-toml on docs/orchestrator/examples/4Bus with cyber_config.json, an empty
-scenario file, speedup = 1 and a seed; expected outcome in docs/orchestrator/ifm_stochastic_processes.md, section 6.
+scenario file and speedup = 1; see docs/orchestrator/ifm_stochastic_processes.md, section 5.
 """
 
 import asyncio

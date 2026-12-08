@@ -21,7 +21,7 @@ co-simulation of power systems.
 #include <vector>
 
 /**
- * Model interface of the information flow model (issue #88).
+ * Model interface of the information flow model.
  *
  * The core knows nothing about particular delay or drop models: it asks the registries below to build a function from
  * the JSON object found in the cyber configuration file or in a Game Master command. Models register themselves under

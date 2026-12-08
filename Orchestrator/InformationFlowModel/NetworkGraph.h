@@ -51,10 +51,9 @@ CHECK_SERIALIZABLE(PairHash);
 class NetworkGraph {
     public:
         /**
-         * 'global_seed': simulation seed from which every element derives its random streams (stable hash of the
-         * element name). Without it, elements keep the legacy std::hash(name) seeds.
+         * 'seed': simulation seed from which every element derives its random streams (stable hash of the element name).
          */
-        NetworkGraph(std::filesystem::path cyber_config_path, const std::string& scada_location, std::optional<nlohmann::json> cycosim_config, std::optional<uint64_t> global_seed = std::nullopt);
+        NetworkGraph(std::filesystem::path cyber_config_path, const std::string& scada_location, std::optional<nlohmann::json> cycosim_config, uint64_t seed = 0);
 
         NetworkGraph() = default;  // Default constructor needed for deserialization
 
@@ -162,14 +161,14 @@ class NetworkGraph {
         // Serialization
         template<class Archive>
         void save(Archive& ar) const {
-            ar(graph_.get_vertices(), graph_.get_edges(), graph_fast_node_accesser_, graph_fast_link_accesser_, node_name_to_id_, link_names_, monitored_paths_, computed_routes_, global_seed_);
+            ar(graph_.get_vertices(), graph_.get_edges(), graph_fast_node_accesser_, graph_fast_link_accesser_, node_name_to_id_, link_names_, monitored_paths_, computed_routes_, seed_);
         }
 
         template <class Archive>
         void load(Archive& ar) {
             std::unordered_map<graaf::vertex_id_t, std::shared_ptr<CommunicationNode>> vertices;
             std::unordered_map<graaf::edge_id_t, std::shared_ptr<CommunicationLink>, graaf::edge_id_hash> edges;
-            ar(vertices, edges, graph_fast_node_accesser_, graph_fast_link_accesser_, node_name_to_id_, link_names_, monitored_paths_, computed_routes_, global_seed_);
+            ar(vertices, edges, graph_fast_node_accesser_, graph_fast_link_accesser_, node_name_to_id_, link_names_, monitored_paths_, computed_routes_, seed_);
 
             // Rebuild graph manually as it cannot be automatically serialized
             for (graaf::vertex_id_t i = 0; i < graph_fast_node_accesser_.size(); i++) {
@@ -207,7 +206,7 @@ class NetworkGraph {
         std::vector<std::shared_ptr<MonitoredPath>> monitored_paths_;
         std::unordered_map<std::pair<graaf::vertex_id_t, graaf::vertex_id_t>, std::vector<graaf::vertex_id_t>, PairHash> computed_routes_;
         std::unordered_set<std::string> cycosim_nodes_;
-        std::optional<uint64_t> global_seed_;
+        uint64_t seed_ = 0;
 };
 
 #endif // NETWORK_GRAPH_H

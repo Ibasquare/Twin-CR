@@ -14,7 +14,7 @@ co-simulation of power systems.
 #include <string>
 
 /**
- * Times relative to the activation of a function (issue #88).
+ * Times relative to the activation of a function.
  *
  * By default every time in a function description is a simulation time: the step of a TimeFunction, the start and end
  * of a ramp, the breakpoints of a linear or hold function, the phase of a periodic function and the

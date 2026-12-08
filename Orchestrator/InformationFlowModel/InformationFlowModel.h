@@ -63,13 +63,13 @@ class InformationFlowModel {
          */
         void addCharacteristicsToNode(const std::string& node_name, const nlohmann::json::basic_json::value_type& characteristics, Mode mode=Mode::Execute) {
             if (mode == Mode::Execute && mustHandOverToMainThread()) {
-                // A live Game Master command arrives on the NATS thread while the main thread propagates messages through
-                // these elements: apply it on the main thread, at the current simulation time (validation already ran here)
+                // Live command received on another thread: applied by the simulation thread, as an event at the current
+                // simulation time (validation already ran here)
                 Orchestrator::get().scheduleEvent(Orchestrator::get().getCurrentTime(),
                     makeCallback<&InformationFlowModel::addCharacteristicsToNode>(this, node_name, nlohmann::json(characteristics), mode));
                 return;
             }
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             network_graph_->addCharacteristicsToNode(node_name, characteristics, mode);
         }
 
@@ -84,42 +84,42 @@ class InformationFlowModel {
                     makeCallback<&InformationFlowModel::addCharacteristicsToLink>(this, source, destination, nlohmann::json(characteristics), mode));
                 return;
             }
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             network_graph_->addCharacteristicsToLink(source, destination, characteristics, mode);
         }
 
         nlohmann::json getLinkConfig(const std::string& source, std::string destination) {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getLinkConfig(source, destination);
         }
 
         std::vector<std::string> listNodes() {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->listNodes();
         }
 
         std::vector<std::string> listDestinations(const std::string& source) {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->listDestinations(source);
         }
 
         nlohmann::json getNodeConfig(const std::string& node_name) {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getNodeConfig(node_name);
         }
 
         nlohmann::json getNodeState(const std::string& node_name) {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getNodeState(node_name);
         }
 
         nlohmann::json getLinkState(const std::string& source, const std::string& destination) {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getLinkState(source, destination);
         }
 
         nlohmann::json getPathConfig(const std::string& source, const std::string& destination) {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getPathConfig(source, destination);
         }
 
@@ -130,8 +130,9 @@ class InformationFlowModel {
 
     private:
         /**
-         * True when called from another thread than the simulation thread while the simulation runs. While it is
-         * paused the main thread propagates nothing, so changes are applied at once (and are visible to getters).
+         * True when a change made from the calling thread must be applied by the simulation thread, so that it acts
+         * at a defined simulation time. A paused simulation processes no new event: the change is then applied at
+         * once by the caller, under the mutex.
          */
         static bool mustHandOverToMainThread() {
             return !Orchestrator::get().isMainThread() && !Orchestrator::get().isPaused();
@@ -141,7 +142,7 @@ class InformationFlowModel {
         void loadPlugins();
 
         std::unique_ptr<NetworkGraph> network_graph_;
-        std::mutex mutex_;
+        std::recursive_mutex& mutex_ = CommunicationElement::stateMutex();  // Also taken by the simulation thread
         std::unordered_set<std::string> cycosim_nodes_;
         ClickHouseLogger& logger_;
 };

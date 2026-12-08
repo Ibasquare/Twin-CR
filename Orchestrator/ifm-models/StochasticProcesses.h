@@ -10,7 +10,7 @@ co-simulation of power systems.
 #define STOCHASTIC_PROCESSES_H
 
 /**
- * Stochastic building blocks of the ifm-models library (issue #88, track A).
+ * Stochastic building blocks of the ifm-models library.
  *
  * Everything in this header depends only on the standard library, nlohmann::json, ser20 and the core's Seeding.h,
  * so it can be unit-tested without the orchestrator. StochasticDelayFunctions.h and StochasticDropFunctions.h wrap
@@ -672,6 +672,11 @@ class OutageRepairProcess {
             : up_duration_(std::move(up_duration)), down_duration_(std::move(down_duration)), rng_(seed) {
             if (up_duration_.mean(start_time) <= 0 || down_duration_.mean(start_time) <= 0)
                 throw std::invalid_argument("OutageRepair: up and down durations must have a positive mean");
+            // A transition before the start of the process would be scheduled in the past by the owning element
+            if (first_transition_at.has_value() && *first_transition_at < start_time)
+                throw std::invalid_argument("OutageRepair: first_transition_at (" + std::to_string(*first_transition_at) +
+                    ") is before the time the function takes effect (" + std::to_string(start_time) +
+                    "); with \"relative_times\": true it is counted from that time");
             double first = first_transition_at.has_value() ? *first_transition_at : start_time + drawDuration(start_up, start_time);
             // The trajectory stores "down" as the true state so that the default-constructed state (false) is "up"
             trajectory_ = TwoStateTrajectory(!start_up, start_time, first);

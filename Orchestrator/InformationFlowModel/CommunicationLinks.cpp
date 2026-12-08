@@ -13,9 +13,5 @@ CommunicationLink::CommunicationLink(std::string source, std::string destination
 source_(source),
 destination_(destination),
 channel_type_(channel_type) {
-    // Seed the element based on the name of the link
-    std::hash<std::string> hasher;
-    std::stringstream name;
-    name << source_ << "_" << destination;
-    seed_ = hasher(name.str());
+    //
 }

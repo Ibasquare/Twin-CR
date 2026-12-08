@@ -83,6 +83,7 @@ template class FunctionRegistry<DropFunction>;
 
 IFM_REGISTER_DELAY_FUNCTION_PRIORITY("fixed", "core", kCorePriority, [](const nlohmann::json& config, const FunctionContext&) {
     double delay = config.at("delay");
+    if (delay < 0) throw std::invalid_argument("Delay function 'fixed': delay must be non-negative");
     return std::make_shared<FixedDelay>(delay);
 });
 

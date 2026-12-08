@@ -51,6 +51,10 @@ T loadFromString(const std::string& data) {
 
 const FunctionContext kContext{42, 0.0};
 
+void loadModelsPlugin() {
+    PluginLoader::load(IFM_MODELS_PLUGIN_PATH, "/");
+}
+
 }  // namespace
 
 TEST(Registry, A_CoreLegacyFunctionsAreRegistered) {
@@ -69,6 +73,15 @@ TEST(Registry, A_CoreLegacyFunctionsAreRegistered) {
     TestInfo info(1.0);
     fixed->apply(info);
     EXPECT_DOUBLE_EQ(info.time_received, 1.25);
+
+    // A delay is never negative: refused for "fixed", clamped at zero for "gauss"
+    EXPECT_THROW(delays.create(json{{"type", "fixed"}, {"delay", -0.1}}, kContext), std::invalid_argument);
+    auto gauss = delays.create(json{{"type", "gauss"}, {"mean", 0.0}, {"stddev", 1.0}}, kContext);
+    for (int i = 0; i < 10000; i++) {
+        TestInfo draw(1.0);
+        gauss->apply(draw);
+        ASSERT_GE(draw.time_received, 1.0) << i;
+    }
 
     auto random = drops.create(json{{"type", "random"}, {"value", 1.0}}, kContext);
     EXPECT_TRUE(random->apply(0.0));
@@ -96,7 +109,7 @@ TEST(Plugin, C_MissingPluginIsReported) {
 }
 
 TEST(Plugin, D_LoadingTheModelsPluginRegistersAndOverridesFunctions) {
-    PluginLoader::load(IFM_MODELS_PLUGIN_PATH, "/");
+    loadModelsPlugin();
     ASSERT_EQ(PluginLoader::loaded().size(), 1u);
     PluginLoader::load(IFM_MODELS_PLUGIN_PATH, "/");  // idempotent
     EXPECT_EQ(PluginLoader::loaded().size(), 1u);
@@ -107,13 +120,13 @@ TEST(Plugin, D_LoadingTheModelsPluginRegistersAndOverridesFunctions) {
         EXPECT_TRUE(delays.has(type)) << type;
     EXPECT_TRUE(drops.has("gilbert_elliott"));
     EXPECT_TRUE(drops.has("outage_repair"));
-    // The legacy names are now served by the models, with a superset of the syntax
+    // The core names are now served by the models, with a superset of the syntax
     EXPECT_EQ(delays.provider("fixed"), "ifm-models");
     EXPECT_EQ(delays.provider("gauss"), "ifm-models");
     EXPECT_EQ(drops.provider("random"), "ifm-models");
     EXPECT_EQ(drops.provider("fixed"), "core");
 
-    // Legacy syntax still accepted ...
+    // Core syntax still accepted ...
     auto fixed = delays.create(json{{"type", "fixed"}, {"delay", 0.25}}, kContext);
     TestInfo info(1.0);
     fixed->apply(info);
@@ -127,6 +140,7 @@ TEST(Plugin, D_LoadingTheModelsPluginRegistersAndOverridesFunctions) {
 }
 
 TEST(Plugin, E_PluginFunctionsSerialiseThroughTheHostArchives) {
+    loadModelsPlugin();
     // A function defined in the plugin, created through the registry, dumped and restored by the host: the ser20
     // polymorphic bindings registered by the plugin must be the host's (shared registries across the shared object)
     auto& delays = DelayFunctionRegistry::get();
@@ -159,6 +173,7 @@ TEST(Plugin, E_PluginFunctionsSerialiseThroughTheHostArchives) {
 }
 
 TEST(Plugin, F_RelativeTimesAreCountedFromActivation) {
+    loadModelsPlugin();
     // A live command activated at t = 300 with an outage "in 5 s for 10 s"
     auto outage = DropFunctionRegistry::get().create(json{
         {"type", "outage_repair"}, {"relative_times", true}, {"first_transition_at", 5.0},
@@ -170,6 +185,16 @@ TEST(Plugin, F_RelativeTimesAreCountedFromActivation) {
     EXPECT_FALSE(outage->availableAt(305.0));
     EXPECT_DOUBLE_EQ(outage->nextAvailabilityTransition(305.0), 315.0);
     EXPECT_TRUE(outage->availableAt(315.0));
+
+    EXPECT_THROW(DelayFunctionRegistry::get().create(json{{"type", "gauss"}, {"mean", 0.1}, {"stddev", 0.01}, {"min", -1.0}}, kContext),
+                 std::invalid_argument);
+
+    // Without "relative_times" the instant is absolute: a first transition before the activation is refused
+    EXPECT_THROW(DropFunctionRegistry::get().create(json{
+        {"type", "outage_repair"}, {"first_transition_at", 5.0},
+        {"up_duration", {{"type", "exponential"}, {"mean", 1e6}}},
+        {"down_duration", {{"type", "fixed"}, {"value", 10.0}}}
+    }, FunctionContext{11, 300.0}), std::invalid_argument);
 
     // A delay ramp over the 20 s following activation at t = 40
     auto ramp = DelayFunctionRegistry::get().create(json{

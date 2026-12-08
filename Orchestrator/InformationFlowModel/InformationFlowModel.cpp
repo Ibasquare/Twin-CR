@@ -28,12 +28,10 @@ logger_(logger) {
 
     loadPlugins();
 
-    // Optional simulation seed: [information_flow_model] seed = 12345 (same config + same seed => same results)
-    std::optional<uint64_t> global_seed;
-    if (auto seed = get_or_continue<int64_t>(config, {"information_flow_model", "seed"}))
-        global_seed = static_cast<uint64_t>(*seed);
+    // Simulation seed of the random streams: [information_flow_model] seed = 12345 (same config + same seed => same results)
+    auto seed = static_cast<uint64_t>(get_or_continue<int64_t>(config, {"information_flow_model", "seed"}).value_or(0));
 
-    network_graph_ = std::make_unique<NetworkGraph>(cyber_config_file, scada_location, cycosim_config, global_seed);
+    network_graph_ = std::make_unique<NetworkGraph>(cyber_config_file, scada_location, cycosim_config, seed);
 
     if (with_subscriptions) {
         initSubscriptions();
@@ -57,6 +55,7 @@ void InformationFlowModel::initSubscriptions() {
 }
 
 void InformationFlowModel::dumpState(const std::filesystem::path dump_path){
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::ofstream os(dump_path, std::ios::binary);
     ser20::BinaryOutputArchive archive(os);
     archive(*this);
@@ -87,7 +86,10 @@ void InformationFlowModel::handleControlSent(const ControlSent& info) {
 void InformationFlowModel::handleDumpStateEvent(const DumpStateEvent& event) {
     std::ostringstream bin(std::ios::binary);
     ser20::BinaryOutputArchive archive(bin);
-    archive(*this);
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        archive(*this);
+    }
     logger_.saveDump("InformationFlowModel", event.time, bin.str());
 }
 
@@ -97,6 +99,8 @@ std::vector<graaf::vertex_id_t> InformationFlowModel::getPath(const std::string&
 
 template<typename T>
 bool InformationFlowModel::propagateInformation(T& info) {
+    // Uncontended except while another thread reads or changes characteristics (Game Master commands and getters)
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     graaf::vertex_id_t sender;
     graaf::vertex_id_t receiver;
     bool dropped = false;

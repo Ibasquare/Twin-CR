@@ -30,11 +30,11 @@ struct BenchInfo : public InformationReceived {
 template <class F>
 void bench(const char* name, F&& apply, int n = 5000000) {
     auto start = std::chrono::steady_clock::now();
-    double checksum = 0;
-    for (int i = 0; i < n; i++) checksum += apply(i * 1e-4);
+    double do_not_optimize = 0;
+    for (int i = 0; i < n; i++) do_not_optimize += apply(i * 1e-4);
     auto end = std::chrono::steady_clock::now();
     double seconds = std::chrono::duration<double>(end - start).count();
-    std::printf("%-44s %8.1f M msg/s   (%5.1f ns/msg, checksum %.3g)\n", name, n / seconds / 1e6, seconds / n * 1e9, checksum);
+    std::printf("%-44s %8.1f M msg/s   (%5.1f ns/msg, checksum %.3g)\n", name, n / seconds / 1e6, seconds / n * 1e9, do_not_optimize);
 }
 
 }  // namespace

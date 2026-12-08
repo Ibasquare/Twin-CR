@@ -6,7 +6,7 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-// Tests of the ifm-models delay and drop function classes (issue #88, track A), built on the core interface.
+// Tests of the ifm-models delay and drop function classes, built on the core interface.
 
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"

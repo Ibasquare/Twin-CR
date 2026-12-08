@@ -13,7 +13,7 @@ co-simulation of power systems.
 #include "StochasticProcesses.h"
 
 /**
- * Drop functions of the ifm-models library (issue #88, track A). They implement the core interface of
+ * Drop functions of the ifm-models library. They implement the core interface of
  * DropFunctions.h and are registered in Register.cpp under the JSON names given below.
  */
 namespace ifm {

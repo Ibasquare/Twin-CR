@@ -13,6 +13,7 @@ co-simulation of power systems.
 #include "SerialisationHelper.h"
 
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <random>
 
 /**
@@ -20,7 +21,7 @@ co-simulation of power systems.
  * Any delay function is expected to have an apply(info) method which modifies the time_received of an InformationReceived.
  *
  * Composition rule: delays of the elements of a path add up (each element shifts time_received by its own draw).
- * Causality rule: a delay function must never move time_received backwards.
+ * Causality rule: a delay function must never move time_received backwards (asserted by CommunicationElement).
  */
 class DelayFunction {
     public:
@@ -40,8 +41,9 @@ SER20_REGISTER_TYPE(DelayFunction);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(DelayFunction);
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Legacy functions of the core: {"type": "fixed", "delay": 0.1} and {"type": "gauss", "mean": 0.1, "stddev": 0.01}.
-// The bundled models (Orchestrator/ifm-models) replace them under the same names with a superset of the syntax.
+// Functions of the core: {"type": "fixed", "delay": 0.1} and {"type": "gauss", "mean": 0.1, "stddev": 0.01} (a negative
+// draw counts as no delay). The bundled models (Orchestrator/ifm-models) replace them under the same names with a
+// superset of the syntax.
 // ---------------------------------------------------------------------------------------------------------------------
 
 class FixedDelay: public DelayFunction {
@@ -73,7 +75,7 @@ class GaussianDelay: public DelayFunction {
         GaussianDelay() = default;  // Default constructor needed for deserialization
 
         void apply(InformationReceived& info) override {
-            info.time_received += distrib_(rng_);
+            info.time_received += std::max(0.0, distrib_(rng_));
         }
 
         template<class Archive>

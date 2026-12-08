@@ -6,7 +6,7 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-// Property tests of the stochastic building blocks of the Information Flow Model (issue #88, track A).
+// Property tests of the stochastic building blocks of the Information Flow Model.
 // Every statistical test uses a fixed seed and a tolerance wide enough to never flake.
 
 #include "StochasticProcesses.h"
@@ -361,6 +361,23 @@ TEST(OutageRepair, ScheduledFirstOutageAndNextTransition) {
     EXPECT_TRUE(process.isUp(150.0));
     EXPECT_TRUE(process.isUp(130.0) == false);  // back-step: state at 130 is still down
     EXPECT_GT(process.nextTransitionAfter(150.0), 150.0);
+}
+
+TEST(OutageRepair, FirstTransitionBeforeTheStartIsRejected) {
+    // A process that takes effect at t = 50 cannot have its first transition at t = 30: the owning element would
+    // schedule the availability check in the past
+    json config = {
+        {"up_duration", {{"type", "exponential"}, {"mean", 1e6}}},
+        {"down_duration", {{"type", "fixed"}, {"value", 30.0}}},
+        {"first_transition_at", 30.0}
+    };
+    EXPECT_THROW(OutageRepairProcess::fromJson(config, 2, 50.0), std::invalid_argument);
+    EXPECT_NO_THROW(OutageRepairProcess::fromJson(config, 2, 30.0));
+    // A transition exactly at the start is an immediate outage
+    auto process = OutageRepairProcess::fromJson(config, 2, 30.0);
+    EXPECT_FALSE(process.isUp(30.0));
+    EXPECT_GE(process.nextTransitionAfter(30.0), 30.0);
+    EXPECT_TRUE(process.isUp(60.0));
 }
 
 TEST(OutageRepair, DegenerateDurationsCannotStallTheTrajectory) {
