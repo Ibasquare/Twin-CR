@@ -75,6 +75,8 @@ Each case under `Orchestrator/DSL/tests/cases/` is one CTest entry. A case is a 
 
 After an intended behaviour change, regenerate a case's golden with `dsl_test <case directory> --update` and read the diff before committing it.
 
+The tests of the information flow model functions run with `make ifm-tests` (see [ifm_stochastic_processes.md](ifm_stochastic_processes.md#4-tests-and-benchmark)); `make tests` runs all of them.
+
 ## 2.1. Dynawo installation
 
 2 alternatives:

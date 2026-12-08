@@ -1,15 +1,42 @@
 [
     {
+        "t_start": 30,
+        "command": "change_network_characteristics",
+        "links": [],
+        "nodes": ["substation_2"],
+        "drop_function": {
+            "type": "outage_repair", "relative_times": true, "first_transition_at": 0,
+            "up_duration": {"type": "exponential", "mean": 36000},
+            "down_duration": {"type": "lognormal", "mean": 60, "stddev": 20}
+        }
+    },
+    {
+        "t_start": 40,
+        "command": "change_network_characteristics",
+        "links": [{"from": "ARP_1", "to": "SCADA"}, {"from": "ARP_2", "to": "SCADA"}],
+        "nodes": [],
+        "delay_function": {
+            "type": "fixed", "relative_times": true, "fifo": true,
+            "delay": {"type": "ramp", "start": 0, "end": 20, "from": 0.1, "to": 1.0}
+        }
+    },
+    {
         "t_start": 50,
         "command": "change_network_characteristics",
         "links": [{"from": "ARP_2", "to": "SCADA"}, {"from": "SCADA", "to": "ARP_2"}],
         "nodes": [],
         "drop_function": {
-            "type": "outage_repair",
+            "type": "outage_repair", "relative_times": true, "first_transition_at": 5,
             "up_duration": {"type": "exponential", "mean": 1000000},
-            "down_duration": {"type": "fixed", "value": 10},
-            "first_transition_at": 55
+            "down_duration": {"type": "fixed", "value": 10}
         }
+    },
+    {
+        "t_start": 60,
+        "command": "change_network_characteristics",
+        "links": [{"from": "ARP_1", "to": "SCADA"}],
+        "nodes": [],
+        "drop_function": {"type": "random", "value": 0.2}
     },
     {
         "t_start": 70,
@@ -17,8 +44,15 @@
         "links": [{"from": "substation_3", "to": "ARP_2"}],
         "nodes": [],
         "drop_function": {
-            "type": "random",
-            "value": {"type": "ramp", "start": 70, "end": 90, "from": 0.0, "to": 0.8}
+            "type": "random", "relative_times": true,
+            "value": {"type": "ramp", "start": 0, "end": 20, "from": 0.0, "to": 0.8}
         }
+    },
+    {
+        "t_start": 80,
+        "command": "change_network_characteristics",
+        "links": [{"from": "ARP_1", "to": "SCADA"}],
+        "nodes": [],
+        "drop_function": {"type": "fixed", "value": false}
     }
 ]

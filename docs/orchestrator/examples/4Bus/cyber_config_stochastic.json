@@ -1,5 +1,5 @@
 {
-    "_comment": "Variant of cyber_config.json using the stochastic processes of docs/orchestrator/ifm_stochastic_processes.md. Point input_files.cyber_config_file at this file, input_files.scenario_file at scenarios_stochastic.json and set [information_flow_model] seed in config.toml to reproduce a run (all windows fit the 100 s horizon of 4Bus.jobs).",
+    "_comment": "Variant of cyber_config.json with the stochastic delay and drop functions of docs/orchestrator/ifm_stochastic_processes.md. Point input_files.cyber_config_file at this file and input_files.scenario_file at scenarios_stochastic.json, which holds the contingencies in time; set [information_flow_model] seed in config.toml to choose the random streams.",
     "links_characteristics_by_link_type": [
         {
             "fromtype": "RTU",
@@ -32,47 +32,8 @@
             "totype": "SCADA",
             "delay_function": {
                 "type": "fixed",
-                "delay": {
-                    "type": "ramp",
-                    "start": 40,
-                    "end": 60,
-                    "from": 0.1,
-                    "to": 1.0
-                },
+                "delay": 0.1,
                 "fifo": true
-            },
-            "drop_function": {
-                "type": "random",
-                "value": {
-                    "type": "hold",
-                    "times": [
-                        60,
-                        80
-                    ],
-                    "values": [
-                        0.0,
-                        0.2,
-                        0.0
-                    ]
-                }
-            }
-        }
-    ],
-    "nodes_characteristics": [
-        {
-            "node": "substation_2",
-            "drop_function": {
-                "type": "outage_repair",
-                "up_duration": {
-                    "type": "exponential",
-                    "mean": 36000
-                },
-                "down_duration": {
-                    "type": "lognormal",
-                    "mean": 60,
-                    "stddev": 20
-                },
-                "first_transition_at": 30
             }
         }
     ],
