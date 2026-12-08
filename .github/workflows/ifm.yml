@@ -16,6 +16,7 @@ on:
       - 'Orchestrator/InformationFlowModel/**'
       - 'Orchestrator/ifm-models/**'
       - 'Orchestrator/CMakeLists.txt'
+      - 'Orchestrator/deps/CMakeLists.txt'
       - 'Orchestrator/ifm-plugin-exports.list'
       - 'docs/orchestrator/examples/**/cyber_config_generator.json'
       - 'docs/orchestrator/ifm_*.md'
@@ -32,7 +33,7 @@ permissions:
   contents: read
 
 jobs:
-  standalone-tests:
+  ifm-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -47,37 +48,36 @@ jobs:
       - name: Cache fetched C++ dependencies
         uses: actions/cache@v4
         with:
-          path: build-ifm-tests/_deps
-          key: ifm-deps-${{ runner.os }}-${{ hashFiles('Orchestrator/ifm-models/tests/CMakeLists.txt', 'Orchestrator/deps/CMakeLists.txt') }}
+          path: build-orchestrator/_deps
+          key: ifm-deps-${{ runner.os }}-${{ hashFiles('Orchestrator/deps/CMakeLists.txt') }}
 
       - name: Configure
-        run: cmake -S Orchestrator/ifm-models/tests -B build-ifm-tests -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: |
+          cmake -S Orchestrator -B build-orchestrator -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DORCHESTRATOR_BUILD_TESTS=ON -DCMAKE_INSTALL_PREFIX=/opt/twin-cr \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
-      - name: Build
-        run: cmake --build build-ifm-tests --parallel 2
-
-      - name: Test
-        run: ctest --test-dir build-ifm-tests --output-on-failure
+      - name: Build and run the information flow model tests
+        run: cmake --build build-orchestrator --target ifm-tests --parallel 2
 
       - name: Check reproducible example generation
         run: |
-          ./build-ifm-tests/ifm_generate_network docs/orchestrator/examples/4Bus/cyber_config_generator.json -o /tmp/generated-a.json
-          ./build-ifm-tests/ifm_generate_network docs/orchestrator/examples/4Bus/cyber_config_generator.json -o /tmp/generated-b.json
+          cmake --build build-orchestrator --target ifm_generate_network --parallel 2
+          ./build-orchestrator/ifm-models/ifm_generate_network docs/orchestrator/examples/4Bus/cyber_config_generator.json -o /tmp/generated-a.json
+          ./build-orchestrator/ifm-models/ifm_generate_network docs/orchestrator/examples/4Bus/cyber_config_generator.json -o /tmp/generated-b.json
           cmp /tmp/generated-a.json /tmp/generated-b.json
 
       - name: French-scale real-time smoke
         run: |
+          cmake --build build-orchestrator --target ifm_bench_national --parallel 2
           for scenario in tree-queue tree-queue-messages star-queue-live-flood star-queue-scada-messages; do
-            result=$(./build-ifm-tests/bench_national "$scenario" 5)
+            result=$(./build-orchestrator/ifm-models/tests/ifm_bench_national "$scenario" 5)
             echo "$result"
             awk 'NR == 1 { ok = ($3 == "CPU" && $2 < 1.0) } END { exit !ok }' <<<"$result"
           done
 
       - name: Build and stage the deployable tools
         run: |
-          cmake -S Orchestrator -B build-orchestrator -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/twin-cr \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake --build build-orchestrator --target all --parallel 2
           DESTDIR=/tmp/twin-cr-stage cmake --install build-orchestrator
           test -x /tmp/twin-cr-stage/opt/twin-cr/bin/orchestrator_exec

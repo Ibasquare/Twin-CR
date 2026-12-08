@@ -8,7 +8,7 @@ co-simulation of power systems.
 
 // Throughput of the IFM delay and drop functions: messages per second per function, single core.
 // The PSCC 2026 national case needs about 500 000 signals/s through paths of ~5 elements, i.e. a few million
-// element applications per second. Run: ./bench_functions
+// element applications per second. Run: ./ifm_bench_functions
 
 #include "ContingencyPatterns.h"
 #include "QueueDelayFunction.h"

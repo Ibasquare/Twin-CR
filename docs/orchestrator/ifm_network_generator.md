@@ -5,7 +5,7 @@ orchestrator continues to consume an ordinary `cyber_config.json`; generation ad
 
 ## Generate a network
 
-Build and install the orchestrator, or build only the standalone test project while developing:
+Build and install the orchestrator, or build only the tool while developing:
 
 ```bash
 cmake -S Orchestrator -B build-orchestrator -G Ninja
@@ -23,7 +23,7 @@ input is byte-for-byte reproducible and adding one element does not change exist
 The generated file removes `generator` and link hints. It contains explicit `links_characteristics` and
 `nodes_characteristics`, plus `_generated` provenance. Commit or archive that generated file with experiment results.
 
-The standalone tests instantiate every generated delay and drop description through the same registries used by
+The tests (`make ifm-tests`) instantiate every generated delay and drop description through the same registries used by
 `NetworkGraph`, and CI builds the complete orchestrator plus bundled and plugin model routes. The generated 4Bus
 example was also run in the orchestrator, see [Checked in the orchestrator](#checked-in-the-orchestrator).
 
@@ -83,9 +83,10 @@ unless replacing that trajectory is intended.
 Run the French-scale benchmark before and after hot-path changes:
 
 ```bash
-./build-ifm-tests/bench_national tree-queue 10
-./build-ifm-tests/bench_national star-queue-live-flood 10
-./build-ifm-tests/bench_national star-queue-scada-messages 10
+cmake --build build-orchestrator --target ifm_bench_national   # configured with -DORCHESTRATOR_BUILD_TESTS=ON
+./build-orchestrator/ifm-models/tests/ifm_bench_national tree-queue 10
+./build-orchestrator/ifm-models/tests/ifm_bench_national star-queue-live-flood 10
+./build-orchestrator/ifm-models/tests/ifm_bench_national star-queue-scada-messages 10
 ```
 
 It models 6,000 RTUs and 500,000 messages per simulated second. Each scenario must remain below 1 CPU second per
