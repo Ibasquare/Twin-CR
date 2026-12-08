@@ -20,8 +20,8 @@ co-simulation of power systems.
 // Real time on one core needs a result well below 1 CPU s per simulated second: the orchestrator also has to route,
 // log and publish every message.
 //
-//   ./bench_national                       all scenarios
-//   ./bench_national <scenario> [seconds]  one scenario (see the list printed by --list)
+//   ./ifm_bench_national                       all scenarios
+//   ./ifm_bench_national <scenario> [seconds]  one scenario (see the list printed by --list)
 
 #include "QueueDelayFunction.h"
 #include "StochasticDelayFunctions.h"
