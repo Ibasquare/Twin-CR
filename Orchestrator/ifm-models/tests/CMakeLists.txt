@@ -6,59 +6,9 @@
 # co-simulation of power systems.
 #
 
-# Standalone tests of the ifm-models library and of the core model interface (issue #88).
-#
-# They do not need the orchestrator (no NATS, ZMQ, ClickHouse, Dynawo): only header-only dependencies and GoogleTest are fetched.
-#
-#   cmake -S Orchestrator/ifm-models/tests -B build-ifm-tests -G Ninja -DCMAKE_BUILD_TYPE=Release
-#   cmake --build build-ifm-tests && ctest --test-dir build-ifm-tests --output-on-failure
-#   ./build-ifm-tests/bench_functions
-cmake_minimum_required(VERSION 3.24)
-project(ifm_tests CXX)
+# Tests of the ifm-models library and of the core model interface, built with ORCHESTRATOR_BUILD_TESTS.
+# They run without NATS, ClickHouse or Dynawo: `make ifm-tests` builds and runs them and nothing else.
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2 -Wall -Wextra -pedantic")
-
-include(FetchContent)
-if(POLICY CMP0169)
-    cmake_policy(SET CMP0169 OLD)  # graaf is header-only: populate without running its CMakeLists
-endif()
-
-# Same pins as Orchestrator/deps/CMakeLists.txt
-FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
-FetchContent_Declare(
-    graaflib
-    GIT_REPOSITORY https://github.com/bobluppes/graaf.git
-    GIT_TAG 8b0701d56662ffa71cf312b970d7ee89b1240e69
-)
-set(SER20_BUILD_SANDBOX OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    ser20
-    GIT_REPOSITORY https://github.com/royjacobson/ser20.git
-    GIT_TAG        56f17ed05fe7e9f4c5fdb33c6fff9d1063bb5ff7  # v0.9.1
-)
-FetchContent_Declare(
-    fmt
-    GIT_REPOSITORY https://github.com/fmtlib/fmt.git
-    GIT_TAG        11.2.0
-)
-FetchContent_Declare(
-    spdlog
-    GIT_REPOSITORY https://github.com/gabime/spdlog.git
-    GIT_TAG        v1.15.3
-)
-FetchContent_Declare(
-    googletest
-    GIT_REPOSITORY https://github.com/google/googletest.git
-    GIT_TAG        v1.15.2
-)
-set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-set(SPDLOG_FMT_EXTERNAL ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(json ser20 fmt spdlog googletest)
-FetchContent_Populate(graaflib)
-
-enable_testing()
 include(GoogleTest)
 
 set(MODELS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -67,43 +17,56 @@ set(ORCH_DIR ${MODELS_DIR}/../Orchestrator)
 set(ALL_INCLUDES ${MODELS_DIR} ${IFM_DIR} ${ORCH_DIR} ${graaflib_SOURCE_DIR}/include)
 
 # 1. Pure building blocks: StochasticProcesses.h (+ core Seeding.h)
-add_executable(test_stochastic_processes test_stochastic_processes.cpp)
-target_include_directories(test_stochastic_processes PRIVATE ${MODELS_DIR} ${IFM_DIR})
-target_link_libraries(test_stochastic_processes PRIVATE nlohmann_json::nlohmann_json ser20 GTest::gtest_main)
-gtest_discover_tests(test_stochastic_processes)
+add_executable(ifm_test_stochastic_processes test_stochastic_processes.cpp)
+target_include_directories(ifm_test_stochastic_processes PRIVATE ${MODELS_DIR} ${IFM_DIR})
+target_link_libraries(ifm_test_stochastic_processes PRIVATE nlohmann_json::nlohmann_json ser20 GTest::gtest_main)
+gtest_discover_tests(ifm_test_stochastic_processes TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
 
 # 2. The model classes against the core interface headers
-add_executable(test_delay_drop_functions test_delay_drop_functions.cpp)
-target_include_directories(test_delay_drop_functions PRIVATE ${ALL_INCLUDES})
-target_link_libraries(test_delay_drop_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only GTest::gtest_main)
-gtest_discover_tests(test_delay_drop_functions)
+add_executable(ifm_test_delay_drop_functions test_delay_drop_functions.cpp)
+target_include_directories(ifm_test_delay_drop_functions PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_delay_drop_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only GTest::gtest_main)
+gtest_discover_tests(ifm_test_delay_drop_functions TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+
+set(IFM_TEST_TARGETS ifm_test_stochastic_processes ifm_test_delay_drop_functions)
 
 # 3. The plugin route: the models built as a shared library (same sources as Orchestrator/ifm-models) loaded with dlopen
 #    by a host that only contains the core registry; the host exports its symbols like orchestrator_exec does.
 #    Linux: shared library + GNU ld --dynamic-list on the host. macOS: bundle bound to the host with -bundle_loader
 #    (Mach-O executables export their global symbols by default). Other platforms: not built.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
-add_executable(test_registry_plugin test_registry_plugin.cpp ${IFM_DIR}/FunctionRegistry.cpp)
-target_include_directories(test_registry_plugin PRIVATE ${ALL_INCLUDES})
-target_link_libraries(test_registry_plugin PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog::spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
+    add_executable(ifm_test_registry_plugin test_registry_plugin.cpp ${IFM_DIR}/FunctionRegistry.cpp)
+    target_include_directories(ifm_test_registry_plugin PRIVATE ${ALL_INCLUDES})
+    target_link_libraries(ifm_test_registry_plugin PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
 
-if(APPLE)
-    add_library(ifm_models_plugin_test MODULE ${MODELS_DIR}/Register.cpp)
-    target_link_options(ifm_models_plugin_test PRIVATE "LINKER:-bundle_loader,$<TARGET_FILE:test_registry_plugin>")
-    add_dependencies(ifm_models_plugin_test test_registry_plugin)
-else()
-    add_library(ifm_models_plugin_test SHARED ${MODELS_DIR}/Register.cpp)
-    # Same export list as orchestrator_exec (Orchestrator/ifm-plugin-exports.list): registries and ser20 only
-    target_link_options(test_registry_plugin PRIVATE "LINKER:--dynamic-list=${MODELS_DIR}/../ifm-plugin-exports.list")
-    add_dependencies(test_registry_plugin ifm_models_plugin_test)
-endif()
-target_include_directories(ifm_models_plugin_test PRIVATE ${ALL_INCLUDES} $<TARGET_PROPERTY:ser20,INTERFACE_INCLUDE_DIRECTORIES>)
-target_link_libraries(ifm_models_plugin_test PRIVATE nlohmann_json::nlohmann_json fmt::fmt-header-only)
-target_compile_definitions(test_registry_plugin PRIVATE IFM_MODELS_PLUGIN_PATH="$<TARGET_FILE:ifm_models_plugin_test>")
-gtest_discover_tests(test_registry_plugin)
+    if(APPLE)
+        add_library(ifm_models_plugin_test MODULE ${MODELS_DIR}/Register.cpp)
+        target_link_options(ifm_models_plugin_test PRIVATE "LINKER:-bundle_loader,$<TARGET_FILE:ifm_test_registry_plugin>")
+        add_dependencies(ifm_models_plugin_test ifm_test_registry_plugin)
+    else()
+        add_library(ifm_models_plugin_test SHARED ${MODELS_DIR}/Register.cpp)
+        # Same export list as orchestrator_exec (Orchestrator/ifm-plugin-exports.list): registries and ser20 only
+        target_link_options(ifm_test_registry_plugin PRIVATE "LINKER:--dynamic-list=${MODELS_DIR}/../ifm-plugin-exports.list")
+        add_dependencies(ifm_test_registry_plugin ifm_models_plugin_test)
+    endif()
+    target_include_directories(ifm_models_plugin_test PRIVATE ${ALL_INCLUDES} $<TARGET_PROPERTY:ser20,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_link_libraries(ifm_models_plugin_test PRIVATE nlohmann_json::nlohmann_json fmt::fmt-header-only)
+    target_compile_definitions(ifm_test_registry_plugin PRIVATE IFM_MODELS_PLUGIN_PATH="$<TARGET_FILE:ifm_models_plugin_test>")
+    gtest_discover_tests(ifm_test_registry_plugin TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+    list(APPEND IFM_TEST_TARGETS ifm_test_registry_plugin ifm_models_plugin_test)
 endif()
 
-# 4. Throughput benchmark (not a test): ./bench_functions
-add_executable(bench_functions bench_functions.cpp)
-target_include_directories(bench_functions PRIVATE ${ALL_INCLUDES})
-target_link_libraries(bench_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
+# 4. Throughput benchmark (not a test, not built by default): make ifm_bench_functions && ./ifm-models/tests/ifm_bench_functions
+add_executable(ifm_bench_functions EXCLUDE_FROM_ALL bench_functions.cpp)
+target_include_directories(ifm_bench_functions PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_bench_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
+
+# Same entry point as `make dsl-tests`
+add_custom_target(ifm-tests
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --label-regex ifm
+    DEPENDS ${IFM_TEST_TARGETS}
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running the information flow model tests"
+)
+
+set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)

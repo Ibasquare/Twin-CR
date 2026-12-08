@@ -79,7 +79,7 @@ add_subdirectory(DynawoInterface)
 add_subdirectory(GameMasterInterface)
 add_subdirectory(HmiInterface)
 add_subdirectory(InformationFlowModel)
-# Delay/drop models of the information flow model (issue #88): bundled into the executable and/or built as a plugin
+# Delay/drop models of the information flow model: bundled into the executable and/or built as a plugin
 option(IFM_BUNDLE_MODELS "Link the ifm-models delay/drop functions into orchestrator_exec" ON)
 option(IFM_BUILD_PLUGIN "Build libifm_models.so, loadable through [information_flow_model] plugins" ON)
 if(IFM_BUILD_PLUGIN AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
@@ -88,6 +88,9 @@ if(IFM_BUILD_PLUGIN AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
     set(IFM_BUILD_PLUGIN OFF CACHE BOOL "Build libifm_models.so, loadable through [information_flow_model] plugins" FORCE)
 endif()
 add_subdirectory(ifm-models)
+if(ORCHESTRATOR_BUILD_TESTS)
+    add_subdirectory(ifm-models/tests)
+endif()
 add_subdirectory(Launcher)
 add_subdirectory(Logger)
 add_subdirectory(Orchestrator)
@@ -99,8 +102,8 @@ add_subdirectory(ScenarioHandler)
 # `make tests` builds and runs all the Orchestrator tests (not the tests of the dependencies)
 if(ORCHESTRATOR_BUILD_TESTS)
     add_custom_target(tests
-        COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --label-regex "dsl|alarms"
-        DEPENDS dsl_test alarm_test
+        COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --label-regex "dsl|alarms|ifm"
+        DEPENDS dsl_test alarm_test ${IFM_TEST_TARGETS}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         COMMENT "Running the Orchestrator tests"
         VERBATIM

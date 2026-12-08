@@ -6,7 +6,7 @@
 # co-simulation of power systems.
 #
 
-# ifm-models: delay and drop models of the information flow model (issue #88), outside the core.
+# ifm-models: delay and drop models of the information flow model, outside the core.
 #
 # Two ways to use them, same sources:
 #   - bundled: the object library ifm_models_bundled is linked into orchestrator_exec (option IFM_BUNDLE_MODELS, default ON);

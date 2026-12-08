@@ -1,12 +1,12 @@
 # ifm-models
 
-Delay and drop models of the information flow model (issue #88), kept outside the core.
+Delay and drop models of the information flow model, kept outside the core.
 
 - `StochasticProcesses.h`: building blocks (time functions, non-negative distributions, FIFO guard, two-state trajectories).
 - `StochasticDelayFunctions.h`, `StochasticDropFunctions.h`: the functions, implementing the core interface of
   `../InformationFlowModel/DelayFunctions.h` and `DropFunctions.h`.
 - `Register.cpp`: registration under the JSON `type` names (`IFM_REGISTER_DELAY_FUNCTION`, `IFM_REGISTER_DROP_FUNCTION`).
-- `tests/`: standalone CMake project (GoogleTest), see its `CMakeLists.txt` for the commands.
+- `tests/`: GoogleTest executables built with `ORCHESTRATOR_BUILD_TESTS` and run with `make ifm-tests`.
 
 Built as an object library linked into `orchestrator_exec` (CMake option `IFM_BUNDLE_MODELS`) and as the plugin
 `libifm_models.so` (`IFM_BUILD_PLUGIN`) loadable with `[information_flow_model] plugins = ["libifm_models.so"]`.
