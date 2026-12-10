@@ -16,8 +16,8 @@ co-simulation of power systems.
  * Seed derivation of the information flow model (part of the frozen model interface, see FunctionRegistry.h).
  *
  * A simulation seed ([information_flow_model] seed in config.toml) gives every element a seed derived from its name
- * with a stable hash, and every function of an element gets its own stream. Two runs with the same configuration and
- * seed therefore produce the same results on any platform (std::hash would not guarantee that).
+ * with a stable hash, and every function of an element gets its own stream. The seeds are the same on every platform;
+ * the draws are the same with the same standard library, since the std::distributions (normal, gamma, ...) are implementation-defined.
  */
 namespace ifm {
 

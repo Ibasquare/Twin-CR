@@ -11,7 +11,7 @@ or by type) is described in [README.md, section 4.4](README.md#44-cyber-configur
 | Delay functions | `fixed` (constant or time-varying), `gauss` clamped at `min` (default 0), and any non-negative distribution: `lognormal`, `gamma`, `exponential`, `uniform`, `pareto`, `weibull`. A delay is never negative |
 | Ordering | `"fifo": true` on any delay function: a message is never delivered before the previous message that crossed the element |
 | Drop functions | `fixed`, `random` (Bernoulli, constant or time-varying rate), `gilbert_elliott` (bursty loss, two-state Markov chain), `outage_repair` (alternating UP/DOWN periods driving the element availability and the CG mechanism) |
-| Reproducibility | Every element derives independent random streams from `([information_flow_model] seed, element name, stream id)` with a stable hash: same configuration and same seed give the same results on any machine |
+| Reproducibility | Every element derives independent random streams from `([information_flow_model] seed, element name, stream id)` with a stable hash: same configuration and same seed give the same results with the same standard library (the `std::` distributions differ between libstdc++ and libc++) |
 | Dump and replay | Every function state, including RNG state and the two-state trajectories, round-trips through the dump/replay archives |
 | Live state | `getElementState()` reports the live state of an element (availability, Markov state, next transition, last FIFO departure) |
 
@@ -55,7 +55,7 @@ types, e.g. `Unknown function type 'outage_repair'. Available types: fixed (core
 
 ```toml
 [information_flow_model]
-seed = 20261115   # optional, default 0; same configuration + same seed => same results on any machine
+seed = 20261115   # optional, default 0; same configuration + same seed => same results (same standard library)
 ```
 
 ### 2.2. Time-varying parameters

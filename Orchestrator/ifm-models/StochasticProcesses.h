@@ -18,7 +18,7 @@ co-simulation of power systems.
  *
  * Design rules (see docs/orchestrator/ifm_stochastic_processes.md):
  *  - every random stream is seeded from (global seed, element name, stream id) with a stable hash, so a run
- *    is reproducible across machines and compilers;
+ *    is reproducible with the same standard library (the std:: distributions differ between implementations);
  *  - every scalar parameter may be a function of simulation time (TimeFunction), so a contingency is a
  *    trajectory (onset, plateau, recovery) rather than a step pushed by the Game Master;
  *  - processes with memory (Gilbert-Elliott loss, outage/repair) are advanced lazily to the time of the

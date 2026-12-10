@@ -108,7 +108,7 @@ class CommunicationElement {
 
         /**
          * Derive the seed of this element from the simulation seed and the element name with a stable hash, so that
-         * two runs with the same configuration and seed give the same results on any platform.
+         * two runs with the same configuration and seed give the same results with the same standard library.
          */
         void setSeed(uint64_t simulation_seed, const std::string& name) {
             seed_ = ifm::deriveSeed(simulation_seed, name);
