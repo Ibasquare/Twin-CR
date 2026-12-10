@@ -92,9 +92,10 @@ void CommunicationElement::onAvailabilityCheck(uint64_t generation) {
 }
 
 nlohmann::json CommunicationElement::getElementState() const {
+    double now = Orchestrator::get().getCurrentTime();
     nlohmann::json state = {{"available", available_}};
-    if (delay_function_) state["delay_function"] = (*delay_function_)->state();
-    if (drop_function_) state["drop_function"] = (*drop_function_)->state();
+    if (delay_function_) state["delay_function"] = (*delay_function_)->state(now);
+    if (drop_function_) state["drop_function"] = (*drop_function_)->state(now);
     return state;
 }
 

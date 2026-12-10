@@ -39,7 +39,7 @@ class TimeVaryingFixedDelay: public DelayFunction {
             if (fifo_) info.time_received = fifo_guard_.enforce(info.time_received);
         }
 
-        nlohmann::json state() const override {
+        nlohmann::json state(double /*now*/) const override {
             if (!fifo_) return nlohmann::json::object();
             return {{"last_departure", fifo_guard_.lastDeparture()}};
         }
@@ -73,7 +73,7 @@ class ClampedGaussianDelay: public DelayFunction {
             if (fifo_) info.time_received = fifo_guard_.enforce(info.time_received);
         }
 
-        nlohmann::json state() const override {
+        nlohmann::json state(double /*now*/) const override {
             if (!fifo_) return nlohmann::json::object();
             return {{"last_departure", fifo_guard_.lastDeparture()}};
         }
@@ -111,8 +111,8 @@ class DistributionDelay: public DelayFunction {
             if (fifo_) info.time_received = fifo_guard_.enforce(info.time_received);
         }
 
-        nlohmann::json state() const override {
-            nlohmann::json s = {{"mean_delay", distribution_.mean(0.0)}};
+        nlohmann::json state(double now) const override {
+            nlohmann::json s = {{"mean_delay", distribution_.mean(now)}};
             if (fifo_) s["last_departure"] = fifo_guard_.lastDeparture();
             return s;
         }

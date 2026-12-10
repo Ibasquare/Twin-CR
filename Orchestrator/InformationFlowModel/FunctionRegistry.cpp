@@ -17,6 +17,7 @@ co-simulation of power systems.
 #include <mach-o/dyld.h>
 #endif
 
+#include <algorithm>
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
@@ -87,9 +88,11 @@ IFM_REGISTER_DELAY_FUNCTION_PRIORITY("fixed", "core", kCorePriority, [](const nl
     return std::make_shared<FixedDelay>(delay);
 });
 
-IFM_REGISTER_DELAY_FUNCTION_PRIORITY("gauss", "core", kCorePriority, [](const nlohmann::json& config, const FunctionContext& context) {
+IFM_REGISTER_DELAY_FUNCTION_PRIORITY("gauss", "core", kCorePriority, [](const nlohmann::json& config, const FunctionContext& context) -> std::shared_ptr<DelayFunction> {
     double mean = get_or_default(config, {"mean"}, 1.0);
     double stddev = get_or_default(config, {"stddev"}, 1.0);
+    if (stddev < 0) throw std::invalid_argument("Delay function 'gauss': stddev must be non-negative");
+    if (stddev == 0) return std::make_shared<FixedDelay>(std::max(0.0, mean));  // std::normal_distribution requires stddev > 0
     return std::make_shared<GaussianDelay>(mean, stddev, context.seed);
 });
 

@@ -73,7 +73,7 @@ TEST(TimeVaryingFixedDelayFunction, TimeVaryingDelayAndFifo) {
     step.apply(b);  // raw delay 0 -> 10, raised to 14
     EXPECT_DOUBLE_EQ(a.time_received, 14.0);
     EXPECT_DOUBLE_EQ(b.time_received, 14.0);
-    EXPECT_DOUBLE_EQ(step.state()["last_departure"].get<double>(), 14.0);
+    EXPECT_DOUBLE_EQ(step.state(0.0)["last_departure"].get<double>(), 14.0);
 
     // The core legacy class is untouched
     FixedDelay legacy(0.1);
@@ -103,8 +103,16 @@ TEST(DistributionDelayFunction, ParsesEveryDistributionAndStaysCausal) {
             delay.apply(info);
             ASSERT_GE(info.time_received, 3.01) << type;
         }
-        EXPECT_TRUE(delay.state().contains("mean_delay"));
+        EXPECT_TRUE(delay.state(0.0).contains("mean_delay"));
     }
+}
+
+TEST(DistributionDelayFunction, StateReportsTheMeanAtTheCurrentTime) {
+    json config = {{"type", "exponential"}, {"mean", {{"type", "ramp"}, {"start", 10}, {"end", 20}, {"from", 0.1}, {"to", 1.1}}}};
+    DistributionDelay delay(ShiftedDistribution::fromJson(config), 7);
+    EXPECT_DOUBLE_EQ(delay.state(0.0)["mean_delay"].get<double>(), 0.1);
+    EXPECT_DOUBLE_EQ(delay.state(15.0)["mean_delay"].get<double>(), 0.6);
+    EXPECT_DOUBLE_EQ(delay.state(30.0)["mean_delay"].get<double>(), 1.1);
 }
 
 TEST(DelayFunctions, PolymorphicSerialisationContinuesTheSameTrajectory) {
@@ -128,7 +136,7 @@ TEST(TimeVaryingRandomDropFunction, TimeVaryingRateAndAvailability) {
     EXPECT_FALSE(drop.apply(299.0));
     EXPECT_TRUE(drop.apply(300.0));
     EXPECT_FALSE(drop.makesUnavailable());  // time-varying rate: never reported unavailable
-    EXPECT_TRUE(drop.state().contains("drop_rate"));
+    EXPECT_TRUE(drop.state(0.0).contains("drop_rate"));
 
     TimeVaryingRandomDrop blocked(TimeFunction(1.0), 4);
     EXPECT_TRUE(blocked.makesUnavailable());
@@ -150,7 +158,7 @@ TEST(TimeVaryingRandomDropFunction, TimeVaryingRateAndAvailability) {
 TEST(GilbertElliottDropFunction, WrapsProcessAndReportsState) {
     GilbertElliottDrop drop(GilbertElliottProcess::fromJson(json{{"mean_good_duration", 600}, {"mean_bad_duration", 2}}, 8));
     EXPECT_FALSE(drop.makesUnavailable());
-    auto state = drop.state();
+    auto state = drop.state(0.0);
     EXPECT_TRUE(state.contains("state"));
     EXPECT_NEAR(state["stationary_loss_probability"].get<double>(), 2.0 / 602.0, 1e-12);
     int lost = 0;
@@ -175,7 +183,7 @@ TEST(OutageRepairDropFunction, AvailabilityFollowsTheProcess) {
     EXPECT_DOUBLE_EQ(drop.nextAvailabilityTransition(120.0), 150.0);
     EXPECT_TRUE(drop.availableAt(150.0));
     EXPECT_FALSE(drop.apply(151.0));
-    EXPECT_EQ(drop.state()["state"], "up");
+    EXPECT_EQ(drop.state(0.0)["state"], "up");
 
     auto copy = loadFromString<std::shared_ptr<DropFunction>>(saveToString(std::shared_ptr<DropFunction>(std::make_shared<OutageRepairDrop>(drop))));
     EXPECT_FALSE(copy->makesUnavailable());

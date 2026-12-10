@@ -201,6 +201,23 @@ TEST(ShiftedDistribution, GaussianIsClampedAtMin) {
     EXPECT_NEAR(at_min, 5000, 300);  // half of the mass is clamped
 }
 
+TEST(ShiftedDistribution, DegenerateParametersGiveTheConstant) {
+    // The standard distributions are not defined for a zero deviation or an empty interval
+    Rng rng(5);
+    auto gauss = ShiftedDistribution::fromJson(json{{"type", "gauss"}, {"mean", 0.2}, {"stddev", 0.0}});
+    auto lognormal = ShiftedDistribution::fromJson(json{{"type", "lognormal"}, {"mean", 0.2}, {"stddev", 0.0}, {"shift", 0.05}});
+    auto uniform = ShiftedDistribution::fromJson(json{{"type", "uniform"}, {"min", 0.3}, {"max", 0.3}});
+    // A deviation that reaches zero during the simulation
+    auto fading = ShiftedDistribution::fromJson(json{{"type", "gauss"}, {"mean", 0.2},
+        {"stddev", {{"type", "step"}, {"time", 10}, {"before", 0.05}, {"after", 0.0}}}});
+    for (int i = 0; i < 100; i++) {
+        EXPECT_DOUBLE_EQ(gauss.sample(rng, 0.0), 0.2);
+        EXPECT_DOUBLE_EQ(lognormal.sample(rng, 0.0), 0.25);
+        EXPECT_DOUBLE_EQ(uniform.sample(rng, 0.0), 0.3);
+        EXPECT_DOUBLE_EQ(fading.sample(rng, 20.0), 0.2);
+    }
+}
+
 TEST(ShiftedDistribution, ParametersFollowTime) {
     json j = {{"type", "exponential"}, {"mean", {{"type", "step"}, {"time", 100}, {"before", 1.0}, {"after", 10.0}}}};
     auto dist = ShiftedDistribution::fromJson(j);

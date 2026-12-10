@@ -82,6 +82,12 @@ TEST(Registry, A_CoreLegacyFunctionsAreRegistered) {
         gauss->apply(draw);
         ASSERT_GE(draw.time_received, 1.0) << i;
     }
+    // No spread: the mean itself (std::normal_distribution is not defined for a zero deviation)
+    auto constant = delays.create(json{{"type", "gauss"}, {"mean", 0.2}, {"stddev", 0.0}}, kContext);
+    TestInfo no_spread(1.0);
+    constant->apply(no_spread);
+    EXPECT_DOUBLE_EQ(no_spread.time_received, 1.2);
+    EXPECT_THROW(delays.create(json{{"type", "gauss"}, {"mean", 0.2}, {"stddev", -0.1}}, kContext), std::invalid_argument);
 
     auto random = drops.create(json{{"type", "random"}, {"value", 1.0}}, kContext);
     EXPECT_TRUE(random->apply(0.0));
@@ -136,7 +142,7 @@ TEST(Plugin, D_LoadingTheModelsPluginRegistersAndOverridesFunctions) {
     TestInfo mid(15.0);
     ramp->apply(mid);
     EXPECT_DOUBLE_EQ(mid.time_received, 15.5);
-    EXPECT_TRUE(ramp->state().contains("last_departure"));
+    EXPECT_TRUE(ramp->state(0.0).contains("last_departure"));
 }
 
 TEST(Plugin, E_PluginFunctionsSerialiseThroughTheHostArchives) {
@@ -169,7 +175,7 @@ TEST(Plugin, E_PluginFunctionsSerialiseThroughTheHostArchives) {
     EXPECT_FALSE(outage->availableAt(31.0));
     auto restored = loadFromString<std::shared_ptr<DropFunction>>(saveToString(outage));
     EXPECT_DOUBLE_EQ(restored->nextAvailabilityTransition(31.0), 40.0);
-    EXPECT_EQ(restored->state()["state"], "down");
+    EXPECT_EQ(restored->state(0.0)["state"], "down");
 }
 
 TEST(Plugin, F_RelativeTimesAreCountedFromActivation) {
@@ -188,6 +194,13 @@ TEST(Plugin, F_RelativeTimesAreCountedFromActivation) {
 
     EXPECT_THROW(DelayFunctionRegistry::get().create(json{{"type", "gauss"}, {"mean", 0.1}, {"stddev", 0.01}, {"min", -1.0}}, kContext),
                  std::invalid_argument);
+    EXPECT_THROW(DelayFunctionRegistry::get().create(json{{"type", "gauss"}, {"mean", 0.1}, {"stddev", -0.01}}, kContext),
+                 std::invalid_argument);
+    // No spread: the mean itself, raised to "min"
+    auto no_spread = DelayFunctionRegistry::get().create(json{{"type", "gauss"}, {"mean", 0.1}, {"stddev", 0.0}, {"min", 0.3}}, kContext);
+    TestInfo constant(1.0);
+    no_spread->apply(constant);
+    EXPECT_DOUBLE_EQ(constant.time_received, 1.3);
 
     // Without "relative_times" the instant is absolute: a first transition before the activation is refused
     EXPECT_THROW(DropFunctionRegistry::get().create(json{

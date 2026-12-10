@@ -52,6 +52,9 @@ IFM_REGISTER_DELAY_FUNCTION("gauss", kProvider, [](const nlohmann::json& raw_con
     double stddev = config.value("stddev", 1.0);
     double min_delay = config.value("min", 0.0);
     if (min_delay < 0) throw std::invalid_argument("Delay function 'gauss': min must be non-negative");
+    if (stddev < 0) throw std::invalid_argument("Delay function 'gauss': stddev must be non-negative");
+    if (stddev == 0)  // std::normal_distribution requires stddev > 0
+        return std::make_shared<ifm::TimeVaryingFixedDelay>(ifm::TimeFunction(std::max(min_delay, mean)), fifoOf(config));
     return std::make_shared<ifm::ClampedGaussianDelay>(mean, stddev, context.seed, min_delay, fifoOf(config));
 });
 

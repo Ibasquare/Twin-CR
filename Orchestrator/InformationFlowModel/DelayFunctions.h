@@ -29,8 +29,8 @@ class DelayFunction {
 
         virtual void apply(InformationReceived& info) = 0;
 
-        /** Live state of the function (for the Game Master view and logs). Empty for memoryless functions. */
-        virtual nlohmann::json state() const { return nlohmann::json::object(); }
+        /** Live state of the function at simulation time now (for the Game Master view and logs). Empty for memoryless functions. */
+        virtual nlohmann::json state(double now) const { (void) now; return nlohmann::json::object(); }
 
         template<class Archive>
         void serialize(Archive& ar) {

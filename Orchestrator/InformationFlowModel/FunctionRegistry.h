@@ -30,7 +30,7 @@ co-simulation of power systems.
  * or a shared library listed in [information_flow_model] plugins and loaded with PluginLoader.
  *
  * What a model must provide (the frozen interface):
- *   - a class deriving from DelayFunction or DropFunction (DelayFunctions.h, DropFunctions.h): apply(), state(),
+ *   - a class deriving from DelayFunction or DropFunction (DelayFunctions.h, DropFunctions.h): apply(), state(now),
  *     and for drop functions makesUnavailable(), nextAvailabilityTransition(now), availableAt(t);
  *   - ser20 serialisation of its whole state, RNGs included, registered with SER20_REGISTER_TYPE, so that dumps and
  *     replays work (a plugin must then be loaded before a dump is restored);

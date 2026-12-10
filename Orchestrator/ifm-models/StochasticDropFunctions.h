@@ -42,7 +42,7 @@ class TimeVaryingRandomDrop: public DropFunction {
             return drop_rate_.isConstant() && drop_rate_(0.0) >= 0.99;
         }
 
-        nlohmann::json state() const override {
+        nlohmann::json state(double /*now*/) const override {
             if (drop_rate_.isConstant()) return nlohmann::json::object();
             return {{"drop_rate", drop_rate_.toJson()}};
         }
@@ -78,9 +78,9 @@ class GilbertElliottDrop: public DropFunction {
             return false;
         }
 
-        nlohmann::json state() const override {
+        nlohmann::json state(double now) const override {
             auto s = process_.state();
-            s["stationary_loss_probability"] = process_.stationaryLossProbability();
+            s["stationary_loss_probability"] = process_.stationaryLossProbability(now);
             return s;
         }
 
@@ -126,9 +126,9 @@ class OutageRepairDrop: public DropFunction {
             return process_.isUp(t);
         }
 
-        nlohmann::json state() const override {
+        nlohmann::json state(double now) const override {
             auto s = process_.state();
-            s["availability"] = process_.availability();
+            s["availability"] = process_.availability(now);
             return s;
         }
 

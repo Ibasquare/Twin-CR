@@ -355,11 +355,13 @@ class ShiftedDistribution {
                 case Kind::Fixed:
                     return a;
                 case Kind::Gaussian: {
+                    if (b <= 0) return std::max(shift, a);  // std::normal_distribution requires stddev > 0
                     std::normal_distribution<double> dist(a, b);
                     return std::max(shift, dist(rng));
                 }
                 case Kind::Lognormal: {
                     if (a <= 0) return shift;
+                    if (b <= 0) return shift + a;  // std::lognormal_distribution requires s > 0
                     double sigma2 = std::log(1.0 + (b * b) / (a * a));
                     double mu = std::log(a) - 0.5 * sigma2;
                     std::lognormal_distribution<double> dist(mu, std::sqrt(sigma2));
@@ -379,7 +381,8 @@ class ShiftedDistribution {
                     return shift + dist(rng);
                 }
                 case Kind::Uniform: {
-                    std::uniform_real_distribution<double> dist(a, std::max(a, b));
+                    if (b <= a) return a;  // std::uniform_real_distribution requires a < b
+                    std::uniform_real_distribution<double> dist(a, b);
                     return dist(rng);
                 }
                 case Kind::Pareto: {
