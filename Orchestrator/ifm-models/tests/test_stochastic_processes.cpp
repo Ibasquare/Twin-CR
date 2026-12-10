@@ -202,7 +202,7 @@ TEST(ShiftedDistribution, GaussianIsClampedAtMin) {
 }
 
 TEST(ShiftedDistribution, DegenerateParametersGiveTheConstant) {
-    // The standard distributions are not defined for a zero deviation or an empty interval
+    // The normal and lognormal distributions are not defined for a zero deviation
     Rng rng(5);
     auto gauss = ShiftedDistribution::fromJson(json{{"type", "gauss"}, {"mean", 0.2}, {"stddev", 0.0}});
     auto lognormal = ShiftedDistribution::fromJson(json{{"type", "lognormal"}, {"mean", 0.2}, {"stddev", 0.0}, {"shift", 0.05}});
@@ -215,7 +215,7 @@ TEST(ShiftedDistribution, DegenerateParametersGiveTheConstant) {
         EXPECT_DOUBLE_EQ(lognormal.sample(rng, 0.0), 0.25);
         EXPECT_DOUBLE_EQ(uniform.sample(rng, 0.0), 0.3);
         EXPECT_DOUBLE_EQ(fading.sample(rng, 20.0), 0.2);
-    }
+    }    EXPECT_THROW(ShiftedDistribution::fromJson(json{{"type", "uniform"}, {"min", 0.3}, {"max", 0.2}}), std::invalid_argument);
 }
 
 TEST(ShiftedDistribution, ParametersFollowTime) {

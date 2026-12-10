@@ -381,7 +381,7 @@ class ShiftedDistribution {
                     return shift + dist(rng);
                 }
                 case Kind::Uniform: {
-                    if (b <= a) return a;  // std::uniform_real_distribution requires a < b
+                    if (b <= a) return a;  // empty interval (a time-varying max may cross min): the constant
                     std::uniform_real_distribution<double> dist(a, b);
                     return dist(rng);
                 }
@@ -439,6 +439,8 @@ class ShiftedDistribution {
                     break;
                 case Kind::Uniform:
                     if (a_.minValue() < 0) throw std::invalid_argument("Distribution 'uniform': min must be non-negative");
+                    if (a_.isConstant() && b_.isConstant() && b_(0.0) < a_(0.0))
+                        throw std::invalid_argument("Distribution 'uniform': max must not be below min");
                     break;
                 case Kind::Pareto:
                     if (a_.minValue() <= 0 || b_.minValue() <= 0) throw std::invalid_argument("Distribution 'pareto': scale and alpha must be positive");

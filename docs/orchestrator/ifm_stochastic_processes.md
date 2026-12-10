@@ -124,7 +124,7 @@ Parameters are in seconds and describe the delay itself (`mean` and `stddev` of 
 standard deviation of the delay, not of its logarithm), so they can be read off a measurement campaign directly.
 `shift` is the deterministic part of the delay (propagation, minimum processing); the random part is added to it.
 Every parameter accepts a time function. A zero `stddev` (or a `uniform` with `max` equal to `min`) gives the constant
-delay; a negative `stddev` is refused.
+delay; a negative `stddev`, or a constant `max` below `min`, is refused.
 
 ### 2.4. Drop functions
 
