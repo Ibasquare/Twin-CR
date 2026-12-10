@@ -617,7 +617,7 @@ class GilbertElliottProcess {
 
         double nextTransitionAfter(double t) const { return trajectory_.nextTransitionAfter(t); }
 
-        double stationaryLossProbability(double t = 0.0) const {
+        double stationaryLossProbability(double t) const {
             return (mean_good_ * p_good_(t) + mean_bad_ * p_bad_(t)) / (mean_good_ + mean_bad_);
         }
 
@@ -710,7 +710,7 @@ class OutageRepairProcess {
         double nextTransitionAfter(double t) const { return trajectory_.nextTransitionAfter(t); }
 
         /** Long-run availability from the mean durations at time t. */
-        double availability(double t = 0.0) const {
+        double availability(double t) const {
             double mttf = up_duration_.mean(t);
             double mttr = down_duration_.mean(t);
             return mttf / (mttf + mttr);

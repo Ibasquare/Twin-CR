@@ -271,7 +271,7 @@ TEST(FifoGuard, NeverDeliversBeforePreviousDeparture) {
 TEST(GilbertElliott, EmpiricalLossMatchesStationaryProbabilityAndIsBursty) {
     // Good 100 s on average, bad 2 s on average, everything lost in bad: stationary loss 2/102
     GilbertElliottProcess ge(100.0, 2.0, TimeFunction(0.0), TimeFunction(1.0), 11);
-    EXPECT_NEAR(ge.stationaryLossProbability(), 2.0 / 102.0, 1e-12);
+    EXPECT_NEAR(ge.stationaryLossProbability(0.0), 2.0 / 102.0, 1e-12);
 
     const double rate = 10.0;  // messages per second
     const int n = 2000000;     // 200 000 s of simulated traffic
@@ -337,7 +337,7 @@ TEST(GilbertElliott, ReproducibleAndSerialisable) {
 
 TEST(GilbertElliott, FromJsonDefaultsAndValidation) {
     auto ge = GilbertElliottProcess::fromJson(json{{"mean_good_duration", 600}, {"mean_bad_duration", 2}}, 1);
-    EXPECT_NEAR(ge.stationaryLossProbability(), 2.0 / 602.0, 1e-12);
+    EXPECT_NEAR(ge.stationaryLossProbability(0.0), 2.0 / 602.0, 1e-12);
     EXPECT_THROW(GilbertElliottProcess::fromJson(json{{"mean_good_duration", 0}, {"mean_bad_duration", 2}}, 1), std::invalid_argument);
     EXPECT_THROW(GilbertElliottProcess::fromJson(json{{"mean_good_duration", 1}, {"mean_bad_duration", 2}, {"p_loss_bad", 1.5}}, 1), std::invalid_argument);
     EXPECT_THROW(GilbertElliottProcess::fromJson(json{{"mean_bad_duration", 2}}, 1), nlohmann::json::out_of_range);
@@ -353,7 +353,7 @@ TEST(OutageRepair, TimeAverageAvailabilityMatchesMttfOverMttfPlusMttr) {
         {"up_duration", {{"type", "exponential"}, {"mean", 1000.0}}},
         {"down_duration", {{"type", "lognormal"}, {"mean", 100.0}, {"stddev", 50.0}}}
     }, 31);
-    EXPECT_NEAR(process.availability(), 1000.0 / 1100.0, 1e-12);
+    EXPECT_NEAR(process.availability(0.0), 1000.0 / 1100.0, 1e-12);
     const double horizon = 2e6, dt = 0.5;
     long up = 0, total = 0;
     for (double t = 0; t < horizon; t += dt) {
@@ -439,7 +439,7 @@ TEST(Composition, SurvivalProbabilityOfIndependentElementsMultiplies) {
         GilbertElliottProcess(100.0, 10.0, TimeFunction(0.0), TimeFunction(0.5), deriveSeed(42, "link_3")),
     };
     double expected_survival = 1.0;
-    for (auto& p : path) expected_survival *= 1.0 - p.stationaryLossProbability();
+    for (auto& p : path) expected_survival *= 1.0 - p.stationaryLossProbability(0.0);
 
     const int n = 1000000;
     int survived = 0;
