@@ -24,7 +24,7 @@ myEnvDynawo_path = "/opt/haulogy/dynawo/dynawo/myEnvDynawo.sh"
 log_all_events = true
 # publishing_ifl_nodes = [".*"]  # List of regex patterns
 
-[information_flow_model]
+[information_flow_model]  # All options of the information flow model: docs/orchestrator/ifm_configuration.md
 # seed = 20261115  # Optional (default 0): random streams of all cyber elements derived from this seed (same config + same seed => same results)
 # plugins = ["libifm_models.so"]  # Optional plugin (Linux, macOS); installed binaries also search ../lib (see docs/orchestrator/ifm_stochastic_processes.md)
 

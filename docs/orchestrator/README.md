@@ -348,7 +348,7 @@ Change the properties of a list of communication links and nodes, the example be
 }
 ```
 
-A `queue` delay function given a new `queue` description keeps its backlog, and `"update": true` changes only the listed parameters, so a flood can be started on a link without restating it, see [ifm_queueing.md](ifm_queueing.md#14-live-changes). For a command sent live by a trainer, `"relative_times": true` inside a delay or drop function counts its instants (steps, ramps, `first_transition_at`, ...) from the moment the command takes effect instead of from the start of the simulation, see [ifm_stochastic_processes.md](ifm_stochastic_processes.md#22-time-varying-parameters).
+The functions accepted by this command are listed in [ifm_configuration.md](ifm_configuration.md#7-commands). A `queue` delay function given a new `queue` description keeps its backlog, and `"update": true` changes only the listed parameters, so a flood can be started on a link without restating it, see [ifm_queueing.md](ifm_queueing.md#14-live-changes). For a command sent live by a trainer, `"relative_times": true` inside a delay or drop function counts its instants (steps, ramps, `first_transition_at`, ...) from the moment the command takes effect instead of from the start of the simulation, see [ifm_stochastic_processes.md](ifm_stochastic_processes.md#22-time-varying-parameters).
 
 ### 4.3.6 Get communication network properties
 
@@ -554,6 +554,8 @@ Finally, a "manual_actuator_scada" command can be used to emulate a manual actua
 
 
 ## 4.4. Cyber configuration
+
+Every option of the information flow model (configuration file, delay, drop and corruption functions, commands, generated networks, build options) is listed in [ifm_configuration.md](ifm_configuration.md).
 
 The cyber layer of power systems is represented in the simulation as a directed graph. Each node and link of the graph has a delay function, a drop function, and a list of corruption functions. These functions are applied sequentially to all information that pass through the associated node or link.
 

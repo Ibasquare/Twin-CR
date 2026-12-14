@@ -6,7 +6,7 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-// Tests of the queue delay function (issue #88, track B) against queueing theory, composition along IFM paths and
+// Tests of the queue delay function against queueing theory, composition along IFM paths and
 // deterministic flood scenarios. Fixed seeds, sample sizes and tolerances chosen so that the tests never flake.
 
 #include "QueueDelayFunction.h"

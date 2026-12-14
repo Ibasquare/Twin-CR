@@ -89,7 +89,7 @@ int main() {
     ifm::CombinedDrop combined(std::move(profile_drops));
     bench("Generated WAN profile combined drops", [&](double t) { return combined.apply(t) ? 1.0 : 0.0; });
 
-    // Track B: queues (arrivals every 0.1 ms in the bench loop, so the link must be fast enough not to saturate)
+    // Queues (arrivals every 0.1 ms in the bench loop, so the link must be fast enough not to saturate)
     auto link = ifm::QueueDelay::fromJson({{"type", "queue"}, {"link_rate_bps", 100e6}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}}, 11, 0.0);
     bench("Queue, link rate (in order)", [&](double t) { BenchInfo i(t); link->applyWithLoss(i); return i.time_received; });
 

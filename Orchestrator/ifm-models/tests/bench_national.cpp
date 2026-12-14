@@ -6,7 +6,7 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-// National-scale benchmark of the IFM delay functions (issue #88): cost of the delay path of every message of a
+// National-scale benchmark of the IFM delay functions: cost of the delay path of every message of a
 // French-network-size cyber graph, in CPU seconds per simulated second, and the memory the functions keep.
 //
 // The synthetic graph has the public orders of magnitude of the national case: 6000 substations and 500 000 signals/s.

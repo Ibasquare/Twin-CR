@@ -1,5 +1,5 @@
 {
-    "_comment": "Variant of cyber_config.json with link queues (track B of issue #88, docs/orchestrator/ifm_queueing.md): RTU to ARP links at 64 kbit/s, ARP to SCADA links at 256 kbit/s, 60-byte messages. Use with scenarios_queueing.json (flood on ARP_1 to SCADA from t = 40 s) and [information_flow_model] seed.",
+    "_comment": "Variant of cyber_config.json with link queues (docs/orchestrator/ifm_queueing.md): RTU to ARP links at 64 kbit/s, ARP to SCADA links at 256 kbit/s, 60-byte messages. Use with scenarios_queueing.json (flood on ARP_1 to SCADA from t = 40 s) and [information_flow_model] seed.",
     "links_characteristics_by_link_type": [
         {
             "fromtype": "RTU",

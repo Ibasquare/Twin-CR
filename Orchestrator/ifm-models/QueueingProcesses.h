@@ -10,7 +10,7 @@ co-simulation of power systems.
 #define IFM_QUEUEING_PROCESSES_H
 
 /**
- * Queueing building blocks of the ifm-models library (issue #88, track B). Standard library, nlohmann::json and ser20
+ * Queueing building blocks of the ifm-models library. Standard library, nlohmann::json and ser20
  * only, so they can be unit-tested without the orchestrator.
  *
  * The IFM pushes a message through its whole path when it is emitted (look-ahead): an element therefore sees the

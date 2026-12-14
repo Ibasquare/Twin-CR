@@ -51,6 +51,8 @@ types, e.g. `Unknown function type 'outage_repair'. Available types: fixed (core
 
 ## 2. Configuration
 
+The reference of every option, with the queue, the patterns and the generator, is [ifm_configuration.md](ifm_configuration.md).
+
 ### 2.1. Simulation seed
 
 ```toml

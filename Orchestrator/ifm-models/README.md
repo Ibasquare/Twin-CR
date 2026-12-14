@@ -29,6 +29,6 @@ library directory. The offline `ifm_generate_network` tool is built and installe
 2. Register a factory in `Register.cpp` taking the JSON object and an `ifm::FunctionContext` (seed of the function's
    random stream, simulation time at creation). Use `context.seed` for every engine: never a fixed or wall-clock seed.
 3. Add unit tests in `tests/` (composition along a path, causality, reproducibility, dump/restore) and document the
-   JSON syntax in `docs/orchestrator/ifm_stochastic_processes.md`.
+   JSON syntax in `docs/orchestrator/ifm_configuration.md` (reference of every option) and in the page of the model.
 
 Nothing in `../InformationFlowModel` needs to change.

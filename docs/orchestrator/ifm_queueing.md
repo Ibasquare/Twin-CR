@@ -1,10 +1,10 @@
-# Information flow model: queueing (track B of issue #88)
+# Information flow model: queueing
 
-This page documents the `queue` delay function of `Orchestrator/ifm-models` (branch `88_ifm_queueing_networks`,
-stacked on track A, see [ifm_stochastic_processes.md](ifm_stochastic_processes.md) for the model interface, the time
-functions and `relative_times`).
+This page documents the `queue` delay function of `Orchestrator/ifm-models`. See
+[ifm_stochastic_processes.md](ifm_stochastic_processes.md) for the model interface, the time functions and
+`relative_times`, and [ifm_configuration.md](ifm_configuration.md) for the reference of every option.
 
-With track A, delay and loss are drawn independently for every message. A queue gives an element a state shared by
+With the functions of that page, delay and loss are drawn independently for every message. A queue gives an element a state shared by
 every message that crosses it, so that the delay of a path depends on the traffic of the other paths through the same
 element: a congested switch or link slows every path through it, a burst emitted at one instant is serialised instead
 of being delivered at once, and a flood fills the buffer and makes messages lost.
@@ -123,7 +123,7 @@ callers whose send times carry no information. Dropping history never changes a 
 
 ### 1.6. Core interface
 
-Track B adds two methods to the core interface (`DelayFunctions.h`), both with a default that leaves every existing
+The queue uses two methods of the core interface (`DelayFunctions.h`), both with a default that leaves every other
 delay function unchanged:
 
 - `applyWithLoss(info)` returns true when the delay function loses the message (default: `apply()`, no loss);
@@ -134,7 +134,7 @@ delay function unchanged:
 
 ## 2. Validation
 
-`Orchestrator/ifm-models/tests/test_queueing.cpp` (16 tests, fixed seeds):
+`Orchestrator/ifm-models/tests/test_queueing.cpp` (fixed seeds):
 
 | Property | Test | Reference | Tolerance |
 |---|---|---|---|
@@ -218,12 +218,13 @@ A buffer counted in messages on a shared element fed out of order still costs ab
 or bytes on the same element (0.23 against 0.08): four searches in memory that is not in cache. Both leave a wide
 margin for real time.
 
-## 4. 4-bus check (2026-11-15, rerun 2026-12-04)
+## 4. 4-bus example
 
 `docs/orchestrator/examples/4Bus/cyber_config_queueing.json`: RTU to ARP links at 64 kbit/s (10 ms propagation, 5 s
 buffer), ARP to SCADA links at 256 kbit/s (5 ms propagation, 2 s buffer), 60-byte messages.
 `scenarios_queueing.json`: at t = 40 s a flood on the `ARP_1` to `SCADA` link, ramping from 0 to 150 % of its capacity
-over 10 s, held until t = 60 s (`relative_times`). Seed 20261115, natively built orchestrator, 100 s in 23 s wall.
+over 10 s, held until t = 60 s (`relative_times`). With `[information_flow_model] seed = 20261115` and 100 simulated
+seconds:
 
 - **Bursts are serialised.** Before the flood, substation_1's 35 measurements of a coupling step arrive between 24.375
   and 279.375 ms (7.5 ms per message on the RTU link, plus propagation and the ARP link), exactly the network-calculus
@@ -235,26 +236,16 @@ over 10 s, held until t = 60 s (`relative_times`). Seed 20261115, natively built
 - **A full buffer loses messages.** Every message of substations 1 and 2 sent between t = 53 and 59 is lost (the 2 s
   buffer is full from t = 52.3 s); after the flood stops at t = 60 s the backlog drains at 1 s per s and the delays
   are back to normal at t = 63 s.
-- **Reproducible.** Two runs with the same seed give identical `_MeasurementReceived` tables (9522 rows, same hash).
+- **Reproducible.** Two runs with the same seed give identical `_MeasurementReceived` tables.
 
 Host-run note: when another simulation already holds the Dynawo ZMQ ports 5555/5556 on the host (they are hard-coded),
 the orchestrator can run in a private network namespace without root with
 `pasta --config-net -T <nats port>,<clickhouse port> -- bash -c "exec orchestrator_exec --from-toml config.toml"`.
 
-**Rerun and live commands (2026-12-04, Twin-CR, assert-enabled build).** After the changes of sections 1.3 to 1.5 the
-run above is bit-identical (9522 received messages, same hash), and so is the stochastic check of track A (8342). The
-scheduled flood is now applied in place on the existing queue. The same flood sent live by
-`live_gm_driver.py ... queue` during a real-time session (an `update` with only the background load, relative times)
-gives delivery times bit-identical to the scheduled run for every message sent before the next command (6522
-messages). Later in that session: halving the measurement size on `substation_1` to `ARP_1` changes its batch from
-24.375..279.375 ms to 20.625..148.125 ms, the computed values; `"reset": true` at 32 kbit/s on `substation_4` to `ARP_2`
-gives 331.875 ms for the last of its 21 messages; substation 3 is unchanged; an unknown class of message and an update
-on an element without a queue are refused with explicit messages; no negative delay.
-
-**Message buffers in the orchestrator (2026-12-04).** The same run with `"max_queue_messages": 25` on the RTU links
-and 30 on the ARP links (bursts of 35 measurements per substation, two substations per ARP link) delivers 8602 of
-the 9900 measurements sent. The rank structures of section 3 and the previous implementation give the same
-`_MeasurementReceived` table (same hash).
+The same flood can be sent live during a session: `Orchestrator/ifm-models/tests/live_gm_driver.py` (plan `queue`)
+sends it on the Game Master interface as an `update` with only the background load, then changes a message size and
+resets a link at another rate. It also sends an unknown class of message and an update on an element without a queue,
+which are refused.
 
 ## 5. Known limits and next steps
 
@@ -265,7 +256,7 @@ the 9900 measurements sent. The rank structures of section 3 and the previous im
   background generator would add it at a cost proportional to its rate).
 - A live change that removes a server drops the messages scheduled on it.
 - `max_queue_bytes` needs a constant link rate.
-- The analytic network-level tools of the plan (Jackson/BCMP steady state over a whole cyber configuration, a
-  network-calculus bound checker) are not implemented; the same theory is used as test oracles above.
+- Analytic network-level tools (Jackson/BCMP steady state over a whole cyber configuration, a network-calculus bound
+  checker) are not implemented; the same theory is used as test oracles above.
 - History relies on send times not being ahead of the simulation time (section 1.5); every emitter of the orchestrator
   satisfies this.

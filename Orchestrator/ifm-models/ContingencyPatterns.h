@@ -28,7 +28,7 @@ co-simulation of power systems.
 #include <vector>
 
 /**
- * Cyber-contingency patterns of the ifm-models library (issue #88).
+ * Cyber-contingency patterns of the ifm-models library.
  *
  * A pattern is a named contingency with a few parameters that a trainer sends in an ordinary
  * change_network_characteristics command (Game Master or scenario file), instead of a full function description:

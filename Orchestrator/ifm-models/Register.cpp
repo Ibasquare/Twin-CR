@@ -83,7 +83,7 @@ IFM_REGISTER_DISTRIBUTION_DELAY("uniform");
 IFM_REGISTER_DISTRIBUTION_DELAY("pareto");
 IFM_REGISTER_DISTRIBUTION_DELAY("weibull");
 
-// Queue: FIFO servers with link rate or service time, propagation, finite buffer and fluid background load (track B)
+// Queue: FIFO servers with link rate or service time, propagation, finite buffer and fluid background load
 IFM_REGISTER_DELAY_FUNCTION("queue", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DelayFunction> {
         const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
     return ifm::QueueDelay::fromJson(config, context.seed, context.now);

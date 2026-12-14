@@ -6,7 +6,7 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-// Tests of the network generator, of the combined drop function and of the contingency patterns (issue #88, track B).
+// Tests of the network generator, of the combined drop function and of the contingency patterns.
 // The registry and the models are linked in, so every generated description is built exactly as the orchestrator does.
 
 #include "ContingencyPatterns.h"

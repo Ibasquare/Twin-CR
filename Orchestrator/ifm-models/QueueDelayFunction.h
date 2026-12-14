@@ -30,7 +30,7 @@ co-simulation of power systems.
 #include <vector>
 
 /**
- * Queue delay function of the ifm-models library (issue #88, track B).
+ * Queue delay function of the ifm-models library.
  *
  * The element is a FIFO queue in front of 'servers' identical non-preemptive servers. A message crossing it waits for
  * the work ahead of it (the IFM messages already scheduled on the servers and, optionally, the backlog of a fluid

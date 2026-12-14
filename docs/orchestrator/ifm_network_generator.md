@@ -2,6 +2,7 @@
 
 `ifm_generate_network` turns a cyber graph into a reproducible queueing network before a simulation starts. The
 orchestrator continues to consume an ordinary `cyber_config.json`; generation adds no work to its message hot path.
+The reference of every option is [ifm_configuration.md](ifm_configuration.md).
 
 ## Generate a network
 
@@ -25,7 +26,7 @@ The generated file removes `generator` and link hints. It contains explicit `lin
 
 The tests (`make ifm-tests`) instantiate every generated delay and drop description through the same registries used by
 `NetworkGraph`, and CI builds the complete orchestrator plus bundled and plugin model routes. The generated 4Bus
-example was also run in the orchestrator, see [Checked in the orchestrator](#checked-in-the-orchestrator).
+example was also run in the orchestrator, see [4Bus example](#4bus-example).
 
 ## Link and node hints
 
@@ -94,14 +95,14 @@ simulated second on one core; CI runs a short smoke of the tree and live-DDoS ca
 bytes are preferred on heavily shared elements. Message-count buffers are exact but require ranked arrival/departure
 state and are the costliest case.
 
-Measured on 2026-12-04 on an AMD Ryzen 9 9900X (release build, 10 simulated seconds):
+Measured on an AMD Ryzen 9 9900X (release build, 10 simulated seconds):
 
-| Scenario | Before final integration | After | Memory after |
-|---|---:|---:|---:|
-| one generated-style queue per RTU (`star-queue`) | 0.007 CPU s/s | 0.007 CPU s/s | 0.6 MB |
-| shared tree queues (`tree-queue`) | 0.058 CPU s/s | 0.056 CPU s/s | 1.7 MB |
-| named live DDoS on 600 links | 0.008 CPU s/s | 0.008 CPU s/s | 3.2 MB |
-| shared SCADA message-count buffer (worst measured case) | 0.229 CPU s/s | 0.226 CPU s/s | 10.5 MB |
+| Scenario | CPU time | Memory |
+|---|---:|---:|
+| one generated-style queue per RTU (`star-queue`) | 0.007 CPU s/s | 0.6 MB |
+| shared tree queues (`tree-queue`) | 0.056 CPU s/s | 1.7 MB |
+| named live DDoS on 600 links | 0.008 CPU s/s | 3.2 MB |
+| shared SCADA message-count buffer (worst measured case) | 0.226 CPU s/s | 10.5 MB |
 
 `tree-queue-messages` measured 0.148 CPU s/s and 25.0 MB. The `combined` Gilbert-Elliott plus outage/repair drop
 function used by generated WAN profiles measured 77.1 million element applications/s (13.0 ns/message), versus roughly
@@ -109,9 +110,9 @@ function used by generated WAN profiles measured 77.1 million element applicatio
 orchestrator routing, logging and publication, so `< 1` is a necessary model gate rather than a complete end-to-end
 capacity guarantee.
 
-## Checked in the orchestrator
+## 4Bus example
 
-Run of 2026-12-05 on the 4Bus example (100 simulated seconds, `[information_flow_model] seed = 20261115`), with the
+The 4Bus example (100 simulated seconds, `[information_flow_model] seed = 20261115`), with the
 network generated from [cyber_config_generator.json](examples/4Bus/cyber_config_generator.json) (generator seed
 20261204) and the scheduled patterns of [scenarios_patterns.json](examples/4Bus/scenarios_patterns.json):
 
@@ -120,8 +121,7 @@ ifm_generate_network docs/orchestrator/examples/4Bus/cyber_config_generator.json
 # config.toml: cyber_config_file = "cyber_config_generated.json", scenario_file = "scenarios_patterns.json"
 ```
 
-- **The generated file loads as it is**: 7889 measurements reach the SCADA, and two runs give identical delivery
-  times for every message.
+- **The generated file loads as it is**, and two runs give identical delivery times for every message.
 - **Router failure** (`major_router_failure` on `ARP_1` at t = 30 s for 20 s): no message sent by substations 1 and 2
   between t = 30 and 50 s arrives, substations 3 and 4 are not affected, and a general interrogation is sent for the
   paths through `ARP_1` when it comes back at t = 50 s.
@@ -136,8 +136,7 @@ ifm_generate_network docs/orchestrator/examples/4Bus/cyber_config_generator.json
 The same patterns sent live on the Game Master interface during a session at real-time pace
 (`Orchestrator/ifm-models/tests/live_gm_driver.py`, plan `patterns`, empty scenario file) are accepted and give the
 same behaviour. Until the first command the two runs are identical message for message. A live command takes effect
-at the simulated instant at which it arrives (t = 30.0008 s in that session, not 30 s), so its window is shifted by
-that much, and the outages of `flapping` are drawn again at each application. A pattern sent in the wrong place is
+at the simulated instant at which it arrives, so its window starts at that instant, and the outages of `flapping` are drawn again at each application. A pattern sent in the wrong place is
 refused with the reason: `Pattern 'ddos' acts on the queue of an element: send it as "delay_function", not
 "drop_function"`, and `Pattern 'ddos' needs an element with a "queue" delay function`.
 

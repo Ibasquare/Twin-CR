@@ -30,7 +30,7 @@ co-simulation of power systems.
 #include <vector>
 
 /**
- * Generator of queueing networks for the information flow model (issue #88, track B).
+ * Generator of queueing networks for the information flow model.
  *
  * Input: a cyber configuration that only describes the graph ("links", with the types of the nodes) and a "generator"
  * object. Output: the same configuration with a delay function (a queue) and a drop function for every link and node
