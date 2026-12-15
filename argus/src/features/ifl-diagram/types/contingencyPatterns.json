@@ -19,22 +19,54 @@
     },
     "patterns": [
         {
+            "id": "router_outage_rerouted",
+            "label": "Router outage (traffic rerouted)",
+            "help": "A router or a line under this link is down: messages are lost during the switchover, then take a longer path.",
+            "elementKinds": ["edge"],
+            "requiresQueue": true,
+            "bothDirections": true,
+            "parameters": [
+                { "name": "switchover", "label": "Switchover (s)", "type": "double", "default": 5, "exclusiveMin": 0 },
+                { "name": "extra_delay", "label": "Added delay (s)", "type": "double", "default": 0.05, "min": 0 }
+            ],
+            "functions": [
+                { "functionKey": "drop_function", "pattern": "router_failure", "durationFrom": "switchover" },
+                { "functionKey": "delay_function", "pattern": "latency", "parameters": ["extra_delay"] }
+            ]
+        },
+        {
             "id": "router_outage",
-            "label": "Router outage",
-            "help": "Every message through this node is lost.",
-            "pattern": "major_router_failure",
+            "label": "Router outage (no backup path)",
+            "help": "A router or a line under this link is down and there is no other path: every message is lost.",
+            "pattern": "router_failure",
+            "functionKey": "drop_function",
+            "elementKinds": ["edge"],
+            "bothDirections": true,
+            "parameters": []
+        },
+        {
+            "id": "node_outage",
+            "label": "Node outage (no backup)",
+            "help": "This node is down and nothing replaces it: every message through it is lost.",
+            "pattern": "node_failure",
             "functionKey": "drop_function",
             "elementKinds": ["node"],
             "parameters": []
         },
         {
-            "id": "link_outage",
-            "label": "Link outage",
-            "help": "Every message on this link is lost.",
-            "pattern": "link_failure",
-            "functionKey": "drop_function",
-            "elementKinds": ["edge"],
-            "parameters": []
+            "id": "node_outage_backup",
+            "label": "Node outage (backup takes over)",
+            "help": "This node is down and a backup takes over: messages are lost during the switchover, then may take longer.",
+            "elementKinds": ["node"],
+            "requiresQueue": true,
+            "parameters": [
+                { "name": "switchover", "label": "Switchover (s)", "type": "double", "default": 5, "exclusiveMin": 0 },
+                { "name": "extra_delay", "label": "Added delay (s)", "type": "double", "default": 0.05, "min": 0 }
+            ],
+            "functions": [
+                { "functionKey": "drop_function", "pattern": "node_failure", "durationFrom": "switchover" },
+                { "functionKey": "delay_function", "pattern": "latency", "parameters": ["extra_delay"] }
+            ]
         },
         {
             "id": "flapping",
@@ -109,5 +141,6 @@
             "elementKinds": ["node", "edge"],
             "parameters": []
         }
-    ]
+    ],
+    "bothDirectionsLabel": "Both directions"
 }

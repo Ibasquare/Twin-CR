@@ -198,9 +198,25 @@ the queue of the element and is refused on an element without a queue.
 
 Details: [ifm_network_generator.md](ifm_network_generator.md#game-master-contingency-patterns).
 
+A link of the model is the path of the information between two nodes, not one line: several routers and lines may
+carry it. The loss of one of them is therefore a contingency of the link, and its effect depends on what remains under
+the link. With no other path, every message is lost (`failure`). With another path, the messages are lost during the
+switchover, then arrive later: a `failure` limited to the switchover, sent together with a `latency` for the whole
+contingency.
+
+```json
+{"command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_2", "to": "SCADA"}],
+ "drop_function": {"type": "pattern", "pattern": "router_failure", "duration": 5},
+ "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.3, "duration": 120}}
+```
+
+A link has one direction: the command above is repeated for the link from `SCADA` to `ARP_2` to act on both.
+
 In Argus, the Game Master applies these patterns from the IFL viewer: select a node or a link, choose an entry of the
-**Contingency** list, fill in its parameters and press **Apply**. The entries of that list (label, pattern, parameters
-and their bounds) are described in `argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
+**Contingency** list, fill in its parameters and press **Apply**. On a link, the list offers the router outage with
+traffic rerouted and with no backup path, applied to both directions unless **Both directions** is unticked; on a
+node, the outage of the node with and without a backup. The entries of that list (label, patterns, parameters and
+their bounds) are described in `argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
 
 ## 8. Generated networks
 

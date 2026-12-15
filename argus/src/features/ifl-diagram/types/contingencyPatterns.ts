@@ -18,6 +18,8 @@ export interface NumberBound {
 
 export interface ContingencyParamSpec extends NumberBound {
   name: string;
+  /** Field label; the name with spaces when absent. */
+  label?: string;
   type: "double";
   default?: number;
   optional?: boolean;
@@ -32,15 +34,29 @@ export interface TimingFieldSpec extends NumberBound {
   omitDefault?: boolean;
 }
 
+/** One pattern of a contingency made of several, e.g. a short outage followed by a longer delay. */
+export interface ContingencyFunctionSpec {
+  functionKey: CharacteristicKey;
+  pattern: string;
+  /** Names of the parameters sent with this pattern. None when absent. */
+  parameters?: string[];
+  /** Parameter whose value is the duration of this pattern, in place of the common duration. */
+  durationFrom?: string;
+}
+
 export interface ContingencyPatternSpec {
   id: string;
   label: string;
   /** One line shown under the selector. */
   help: string;
-  pattern: string;
-  functionKey: CharacteristicKey;
+  /** Single pattern, sent with every parameter. Absent when `functions` lists several. */
+  pattern?: string;
+  functionKey?: CharacteristicKey;
+  functions?: ContingencyFunctionSpec[];
   elementKinds: ElementKind[];
   requiresQueue?: boolean;
+  /** On a link: whether "both directions" is ticked when the contingency is chosen. */
+  bothDirections?: boolean;
   /** Clear is also sent as a delay function when the element has a queue. */
   alsoDelayWhenQueue?: boolean;
   /** False when the pattern takes effect immediately and has no delay or duration. */
@@ -50,6 +66,7 @@ export interface ContingencyPatternSpec {
 
 export interface ContingencyCatalog {
   queueHint: string;
+  bothDirectionsLabel: string;
   timing: { delay: TimingFieldSpec; duration: TimingFieldSpec };
   patterns: ContingencyPatternSpec[];
 }

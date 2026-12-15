@@ -162,6 +162,13 @@ export const IflCharacteristics: Component<Props> = (props) => {
     return `/set-link-characteristics?from=${encodeURIComponent(sel.from)}&to=${encodeURIComponent(sel.to)}&requester=${REQUESTER}`;
   };
 
+  /** The same link in the opposite direction; null for a node. */
+  const reverseSetUrl = () => {
+    const sel = props.selected;
+    if (sel.elementType === "node") return null;
+    return `/set-link-characteristics?from=${encodeURIComponent(sel.to)}&to=${encodeURIComponent(sel.from)}&requester=${REQUESTER}`;
+  };
+
   const edited = (): CharacteristicsState => ({
     delay_function: delayParams(),
     drop_function: dropParams(),
@@ -225,9 +232,21 @@ export const IflCharacteristics: Component<Props> = (props) => {
 
   // The orchestrator answers a live command once it is validated and applies it at its next simulation event:
   // the element is read again until the change shows, for a few seconds at most.
-  async function applyContingency(body: Record<string, unknown>) {
+  async function applyContingency(body: Record<string, unknown>, bothDirections: boolean) {
     const before = lastRead;
     await backendPost(setUrl(), body);
+    const reverse = bothDirections ? reverseSetUrl() : null;
+    if (reverse) {
+      try {
+        await backendPost(reverse, body);
+      } catch (cause) {
+        throw new Error(`Applied in this direction only. ${errorMessage(cause)}`);
+      }
+    }
+    await reloadUntilChanged(before);
+  }
+
+  async function reloadUntilChanged(before: string) {
     let data = await backendGet<Characteristics>(getUrl());
     for (let attempt = 0; attempt < RELOAD_ATTEMPTS && JSON.stringify(data) === before; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, RELOAD_PAUSE_MS));

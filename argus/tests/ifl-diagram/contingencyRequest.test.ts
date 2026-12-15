@@ -18,19 +18,19 @@ const queueMessage = "Pattern 'ddos' needs an element with a \"queue\" delay fun
 describe("buildContingencyRequest", () => {
   it("builds each contingency, with defaults and without an empty optional field", () => {
     expect(buildContingencyRequest({
-      patternId: "router_outage", elementKind: "node", hasQueue: false, duration: 120,
+      patternId: "node_outage", elementKind: "node", hasQueue: false, duration: 120,
     })).toEqual({
       ok: true,
-      confirmation: "Applied: Router outage, 120 s",
-      body: { drop_function: { type: "pattern", pattern: "major_router_failure", duration: 120 } },
+      confirmation: "Applied: Node outage (no backup), 120 s",
+      body: { drop_function: { type: "pattern", pattern: "node_failure", duration: 120 } },
     });
 
     expect(buildContingencyRequest({
-      patternId: "link_outage", elementKind: "edge", hasQueue: false, delay: 5, duration: "30",
+      patternId: "router_outage", elementKind: "edge", hasQueue: false, delay: 5, duration: "30",
     })).toEqual({
       ok: true,
-      confirmation: "Applied: Link outage, 30 s",
-      body: { drop_function: { type: "pattern", pattern: "link_failure", delay: 5, duration: 30 } },
+      confirmation: "Applied: Router outage (no backup path), 30 s",
+      body: { drop_function: { type: "pattern", pattern: "router_failure", delay: 5, duration: 30 } },
     });
 
     expect(buildContingencyRequest({
@@ -176,6 +176,54 @@ describe("buildContingencyRequest", () => {
         duration: "Must be greater than 0",
       },
     });
+  });
+
+  it("sends a rerouted outage as a short loss and a longer delay", () => {
+    const result = buildContingencyRequest({
+      patternId: "node_outage_backup",
+      elementKind: "node",
+      hasQueue: true,
+      values: { switchover: "5", extra_delay: "0.3" },
+      delay: "2",
+      duration: "120",
+    });
+    expect(result).toEqual({
+      ok: true,
+      body: {
+        drop_function: { type: "pattern", pattern: "node_failure", delay: 2, duration: 5 },
+        delay_function: { type: "pattern", pattern: "latency", extra_delay: 0.3, delay: 2, duration: 120 },
+      },
+      confirmation: "Applied: Node outage (backup takes over), 120 s",
+    });
+
+    // Until cleared: the loss still ends after the switchover, the delay has no end
+    const untilCleared = buildContingencyRequest({
+      patternId: "router_outage_rerouted",
+      elementKind: "edge",
+      hasQueue: true,
+    });
+    expect(untilCleared).toEqual({
+      ok: true,
+      body: {
+        drop_function: { type: "pattern", pattern: "router_failure", duration: 5 },
+        delay_function: { type: "pattern", pattern: "latency", extra_delay: 0.05 },
+      },
+      confirmation: "Applied: Router outage (traffic rerouted)",
+    });
+  });
+
+  it("refuses a rerouted outage without a queue or with a switchover longer than the whole", () => {
+    const noQueue = buildContingencyRequest({ patternId: "node_outage_backup", elementKind: "node", hasQueue: false });
+    expect(noQueue).toEqual({ ok: false, errors: { pattern: "needs a queue on this element" } });
+
+    const tooLong = buildContingencyRequest({
+      patternId: "node_outage_backup",
+      elementKind: "node",
+      hasQueue: true,
+      values: { switchover: "30" },
+      duration: "20",
+    });
+    expect(tooLong).toEqual({ ok: false, errors: { switchover: "Must not exceed the duration" } });
   });
 
   it("refuses a delay contingency when the loaded delay function is not a queue", () => {

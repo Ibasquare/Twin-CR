@@ -8,6 +8,7 @@ co-simulation of power systems.
 
 import {
   catalog,
+  type ContingencyFunctionSpec,
   type ContingencyPatternSpec,
   type ElementKind,
   type NumberBound,
@@ -117,14 +118,30 @@ export function buildContingencyRequest(input: ContingencyRequestInput): Conting
   const duration = timed ? resolveNumber(catalog.timing.duration, input.duration) : undefined;
   if (delay?.error) errors.delay = delay.error;
   if (duration?.error) errors.duration = duration.error;
+  const sentDuration = duration && !duration.omit ? duration.value : undefined;
+  // A part of the contingency with a duration of its own does not outlast it
+  for (const spec of pattern.functions ?? []) {
+    const part = spec.durationFrom ? parameters[spec.durationFrom] : undefined;
+    if (part !== undefined && sentDuration !== undefined && part > sentDuration && !errors[spec.durationFrom!]) {
+      errors[spec.durationFrom!] = "Must not exceed the duration";
+    }
+  }
   if (Object.keys(errors).length > 0) return { ok: false, errors };
 
-  const fn: Record<string, unknown> = { type: "pattern", pattern: pattern.pattern, ...parameters };
-  if (delay && !delay.omit && delay.value !== undefined) fn.delay = delay.value;
-  if (duration && !duration.omit && duration.value !== undefined) fn.duration = duration.value;
-
-  const body: Record<string, unknown> = { [pattern.functionKey]: fn };
-  if (pattern.alsoDelayWhenQueue && input.hasQueue) body.delay_function = { ...fn };
-  const sentDuration = duration && !duration.omit ? duration.value : undefined;
+  const functions: ContingencyFunctionSpec[] = pattern.functions ?? [
+    { functionKey: pattern.functionKey!, pattern: pattern.pattern!, parameters: pattern.parameters.map((spec) => spec.name) },
+  ];
+  const body: Record<string, unknown> = {};
+  for (const spec of functions) {
+    const fn: Record<string, unknown> = { type: "pattern", pattern: spec.pattern };
+    for (const name of spec.parameters ?? []) {
+      if (name in parameters) fn[name] = parameters[name];
+    }
+    if (delay && !delay.omit && delay.value !== undefined) fn.delay = delay.value;
+    const own = spec.durationFrom ? parameters[spec.durationFrom] : sentDuration;
+    if (own !== undefined) fn.duration = own;
+    body[spec.functionKey] = fn;
+    if (pattern.alsoDelayWhenQueue && input.hasQueue) body.delay_function = { ...fn };
+  }
   return { ok: true, body, confirmation: confirmationOf(pattern.label, sentDuration) };
 }

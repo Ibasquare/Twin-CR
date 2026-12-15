@@ -18,7 +18,8 @@ import {
 interface Props {
   elementKind: ElementKind;
   hasQueue: boolean;
-  post: (body: Record<string, unknown>) => Promise<void>;
+  /** Sends the body to the element, and to the opposite link as well when `bothDirections` is set. */
+  post: (body: Record<string, unknown>, bothDirections: boolean) => Promise<void>;
 }
 
 function fieldLabel(name: string): string {
@@ -39,6 +40,7 @@ export const ContingencySection: Component<Props> = (props) => {
   const [values, setValues] = createSignal<Record<string, string>>({});
   const [delay, setDelay] = createSignal(String(catalog.timing.delay.default ?? 0));
   const [duration, setDuration] = createSignal("");
+  const [bothDirections, setBothDirections] = createSignal(false);
   const [posting, setPosting] = createSignal(false);
   const [confirmation, setConfirmation] = createSignal<string | null>(null);
   const [failure, setFailure] = createSignal<string | null>(null);
@@ -72,6 +74,7 @@ export const ContingencySection: Component<Props> = (props) => {
     setValues(pattern ? defaultsOf(pattern) : {});
     setDelay(String(catalog.timing.delay.default ?? 0));
     setDuration("");
+    setBothDirections(props.elementKind === "edge" && pattern?.bothDirections === true);
   }
 
   function setField(name: string, value: string) {
@@ -85,8 +88,9 @@ export const ContingencySection: Component<Props> = (props) => {
     setPosting(true);
     setFailure(null);
     try {
-      await props.post(result.body);
-      setConfirmation(result.confirmation);
+      const both = props.elementKind === "edge" && bothDirections();
+      await props.post(result.body, both);
+      setConfirmation(both ? `${result.confirmation}, both directions` : result.confirmation);
     } catch (error) {
       setConfirmation(null);
       setFailure(error instanceof Error && error.message ? error.message : String(error));
@@ -133,7 +137,7 @@ export const ContingencySection: Component<Props> = (props) => {
             <For each={pattern().parameters}>
               {(param) => (
                 <div class="flex items-center gap-2 pl-2">
-                  <span class="w-1/3 text-xs text-text-muted">{fieldLabel(param.name)}</span>
+                  <span class="w-1/3 text-xs text-text-muted">{param.label ?? fieldLabel(param.name)}</span>
                   <input
                     class={inputClass(param.name)}
                     title={fieldError(param.name) ?? ""}
@@ -163,6 +167,16 @@ export const ContingencySection: Component<Props> = (props) => {
                   onInput={(event) => { setDuration(event.currentTarget.value); setConfirmation(null); }}
                 />
               </div>
+            </Show>
+            <Show when={props.elementKind === "edge"}>
+              <label class="flex items-center gap-2 pl-2 text-xs text-text-muted">
+                <input
+                  type="checkbox"
+                  checked={bothDirections()}
+                  onChange={(event) => { setBothDirections(event.currentTarget.checked); setConfirmation(null); }}
+                />
+                {catalog.bothDirectionsLabel}
+              </label>
             </Show>
             <button
               class="w-full text-xs bg-links text-white rounded px-3 py-1.5 hover:opacity-90 disabled:opacity-50"
