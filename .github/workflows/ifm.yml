@@ -70,8 +70,8 @@ jobs:
       - name: French-scale real-time smoke
         run: |
           cmake --build build-orchestrator --target ifm_bench_national --parallel 2
-          for scenario in tree-queue tree-queue-messages star-queue-live-flood star-queue-scada-messages; do
-            result=$(./build-orchestrator/ifm-models/tests/ifm_bench_national "$scenario" 5)
+          for scenario in tree-queue tree-queue-messages tree-queue-steady tree-queue-steady-flood star-queue-live-flood star-queue-scada-messages; do
+            result=$(./build-orchestrator/ifm-models/tests/ifm_bench_national "$scenario" 10)  # the live floods start at t = 5 s
             echo "$result"
             awk 'NR == 1 { ok = ($3 == "CPU" && $2 < 1.0) } END { exit !ok }' <<<"$result"
           done

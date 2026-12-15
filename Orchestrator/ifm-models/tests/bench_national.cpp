@@ -76,6 +76,7 @@ struct Scenario {
     json scada_node;   // delay function of the SCADA node, or null
     int flooded_links; // number of RTU links given a 150 % flood from t = 5 s (0: none)
     bool live = false; // the flood is sent at t = 5 s as a live command ("update": true) instead of being configured
+    bool steady = false; // every link is told its load and the coupling step: steady state, simulated only while flooded
 };
 
 Function make(const json& config, uint64_t seed) {
@@ -122,11 +123,24 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     for (int r = 0; r < rtus; r++) {
         json config = s.rtu_link;
         if (config.at("type") == "queue") config["propagation_delay"] = propagation[static_cast<size_t>(r)];
+        if (s.steady) {
+            config["offered_messages_per_second"] = batch[static_cast<size_t>(r)] / period;
+            config["coupling_step"] = period;
+        }
         if (r < s.flooded_links && !s.live) config["background_load"] = {{"type", "hold"}, {"times", {5.0, 15.0}}, {"values", {0.0, 1.5, 0.0}}};
         rtu_links[static_cast<size_t>(r)] = make(config, 1000 + static_cast<uint64_t>(r));
         if (r < s.flooded_links && s.live) live_configs.push_back(config);
     }
-    for (int a = 0; a < arps; a++) arp_links[static_cast<size_t>(a)] = make(s.arp_link, 500000 + static_cast<uint64_t>(a));
+    for (int a = 0; a < arps; a++) {
+        json config = s.arp_link;
+        if (s.steady) {
+            int messages_per_step = 0;
+            for (int r = a * rtus_per_arp; r < std::min(rtus, (a + 1) * rtus_per_arp); r++) messages_per_step += batch[static_cast<size_t>(r)];
+            config["offered_messages_per_second"] = messages_per_step / period;
+            config["coupling_step"] = period;
+        }
+        arp_links[static_cast<size_t>(a)] = make(config, 500000 + static_cast<uint64_t>(a));
+    }
     Function scada = make(s.scada_node, 7);
 
     // One reusable message per kind: 3 of 4 messages are measurements (TM), 1 of 4 a signalisation (TS)
@@ -224,6 +238,8 @@ std::vector<Scenario> scenarios() {
         {"tree-queue-interleaved", "same, interleaved emission", true, true, rtu_queue, arp_queue, nullptr, 0},
         {"tree-queue-sizes", "tree, queues with sizes per class on every RTU and ARP link", true, false, rtu_queue_sizes, arp_queue_sizes, nullptr, 0},
         {"tree-queue-messages", "tree, buffers counted in messages on every RTU and ARP link", true, false, rtu_queue_buffer, arp_queue_messages, nullptr, 0},
+        {"tree-queue-steady", "tree, every RTU and ARP link a queue in steady state", true, false, rtu_queue, arp_queue, nullptr, 0, false, true},
+        {"tree-queue-steady-flood", "same, 600 RTU links flooded by a live command at t = 5 s and simulated meanwhile", true, false, rtu_queue_backlog, arp_queue, nullptr, 600, true, true},
     };
 }
 
