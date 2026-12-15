@@ -6,11 +6,12 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { Component, createSignal, For, onMount, Show } from "solid-js";
+import { Component, createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { FunctionEditor } from "./FunctionEditor";
 import { ContingencySection } from "./ContingencySection";
 import { PickInfo } from "../types";
 import { backendGet, backendPost } from "@/services/backend";
+import { useIflContext } from "../hooks/useIflContext";
 import {
   characteristicsSaveBody,
   type CharacteristicsState,
@@ -129,6 +130,7 @@ const Editors: Component<{
 };
 
 export const IflCharacteristics: Component<Props> = (props) => {
+  const ctx = useIflContext();
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
@@ -255,6 +257,11 @@ export const IflCharacteristics: Component<Props> = (props) => {
     lastRead = JSON.stringify(data);
     applyLoaded(data);
   }
+
+  // Every contingency of the network was cleared from the menu bar: the element shown may have changed
+  createEffect(on(ctx.contingenciesCleared, () => {
+    reloadUntilChanged(lastRead).catch((cause) => setError(`Failed to fetch characteristics: ${errorMessage(cause)}`));
+  }, { defer: true }));
 
   return (
     <div class="mt-3 pt-3 border-t border-border space-y-3">

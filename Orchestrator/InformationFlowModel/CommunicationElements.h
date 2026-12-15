@@ -77,6 +77,12 @@ class CommunicationElement {
 
         void clearCorruptionFunctions(Mode mode=Mode::Validate);
 
+        /**
+         * End the contingency patterns that act on the element (the "clear" pattern, on its delay and drop functions).
+         * An element without a pattern is left as it is. Returns whether the element changed.
+         */
+        bool clearContingencies();
+
         nlohmann::json getDelayFunctionConfig() const { return delay_function_config_; }
 
         nlohmann::json getDropFunctionConfig() const { return drop_function_config_; }

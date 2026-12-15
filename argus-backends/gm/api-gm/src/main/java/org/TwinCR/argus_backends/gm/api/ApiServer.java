@@ -87,6 +87,7 @@ public class ApiServer extends ApiServerCommon {
         registry.add(new ChangeNetworkCharacteristicsHandler());
         registry.add(new SetLinkCharacteristicsHandler());
         registry.add(new SetNodeCharacteristicsHandler());
+        registry.add(new ClearNetworkContingenciesHandler());
         super.registerEndpoints(registry);
     }
 
@@ -511,6 +512,40 @@ public class ApiServer extends ApiServerCommon {
 
             JsonNode reply = requestOrchestratorControl(requester, scenario);
             JsonNode status = reply.get("status");
+            if (status != null && "OK".equals(status.asText())) {
+                respondjson(resp, 200, MAPPER.writeValueAsString(reply));
+            } else {
+                respondjson(resp, 500, MAPPER.writeValueAsString(reply));
+            }
+        }
+    }
+
+    @Path("/clear-network-contingencies")
+    class ClearNetworkContingenciesHandler extends RouteHandler {
+        @Override public String path() { return "/clear-network-contingencies"; }
+
+        @POST
+        @Tag(name = "Information Flow")
+        @Operation(summary = "End the contingency patterns of every node and link")
+        @Parameter(name = "requester", in = ParameterIn.QUERY, required = true, description = "Requester identifier")
+        @ApiResponse(responseCode = "200", description = "OK")
+        @ApiResponse(responseCode = "400", description = "Missing parameters")
+        @ApiResponse(responseCode = "500", description = "No response from the Orchestrator")
+        @Override
+        public void handle(String target, HttpServletRequest req, HttpServletResponse resp) throws Exception {
+            addCorsHeaders(resp);
+            if (!"POST".equalsIgnoreCase(req.getMethod())) {
+                respondError(resp, 405, "Method Not Allowed");
+                return;
+            }
+            Map<String, String> params = splitQuery(req.getQueryString());
+            String requester = getRequiredParam(params, "requester", resp); if (requester == null) return;
+
+            ObjectNode scenario = MAPPER.createObjectNode();
+            scenario.put("command", "clear_network_contingencies");
+
+            JsonNode reply = requestOrchestratorControl(requester, scenario);
+            JsonNode status = reply != null ? reply.get("status") : null;
             if (status != null && "OK".equals(status.asText())) {
                 respondjson(resp, 200, MAPPER.writeValueAsString(reply));
             } else {

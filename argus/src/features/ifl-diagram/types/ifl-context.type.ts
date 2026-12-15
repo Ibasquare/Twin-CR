@@ -34,6 +34,9 @@ export interface IflContextType {
   fitCanvas: Accessor<() => void>;
   setFitCanvas: Setter<() => void>;
   triggerLoad: () => void;
+  /** Counts the times every contingency of the network was cleared: an open card reads its element again. */
+  contingenciesCleared: Accessor<number>;
+  notifyContingenciesCleared: () => void;
   resetView: () => void;
 }
 

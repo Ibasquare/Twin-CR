@@ -88,6 +88,20 @@ class InformationFlowModel {
             network_graph_->addCharacteristicsToLink(source, destination, characteristics, mode);
         }
 
+        /**
+         * End the contingency patterns of every node and link of the network.
+         */
+        void clearContingencies() {
+            if (mustHandOverToMainThread()) {
+                Orchestrator::get().scheduleEvent(Orchestrator::get().getCurrentTime(),
+                    makeCallback<&InformationFlowModel::clearContingencies>(this));
+                return;
+            }
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            const size_t cleared = network_graph_->clearContingencies();
+            spdlog::info("Contingency patterns cleared on {} elements of the information flow model", cleared);
+        }
+
         nlohmann::json getLinkConfig(const std::string& source, std::string destination) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getLinkConfig(source, destination);

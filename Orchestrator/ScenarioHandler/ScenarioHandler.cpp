@@ -37,6 +37,7 @@ enum class Command {
     ScaleMultiplier,
     ManualActuatorScada,
     ChangeNetworkCharacteristics,
+    ClearNetworkContingencies,
     GetLinkCharacteristics,
     GetNodeCharacteristics,
     GetPathCharacteristics,
@@ -64,6 +65,7 @@ const std::unordered_map<std::string, Command> COMMANDS = {
     {"scale_multiplier", Command::ScaleMultiplier},
     {"manual_actuator_scada", Command::ManualActuatorScada},
     {"change_network_characteristics", Command::ChangeNetworkCharacteristics},
+    {"clear_network_contingencies", Command::ClearNetworkContingencies},
     {"get_link_characteristics", Command::GetLinkCharacteristics},
     {"get_node_characteristics", Command::GetNodeCharacteristics},
     {"get_path_characteristics", Command::GetPathCharacteristics},
@@ -338,6 +340,17 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                         }
                     } else {  // Mode::Validate -> Validate now
                         information_flow_model_.addCharacteristicsToLink(source, destination, scenario, mode);
+                    }
+                }
+                break;
+            }
+            case Command::ClearNetworkContingencies: {
+                // End of the contingency patterns on every node and link of the information flow model
+                if (mode == Mode::Execute) {
+                    if (t_start <= Orchestrator::get().getCurrentTime()) {
+                        information_flow_model_.clearContingencies();
+                    } else {
+                        Orchestrator::get().scheduleEvent(t_start, makeCallback<&InformationFlowModel::clearContingencies>(&information_flow_model_));
                     }
                 }
                 break;

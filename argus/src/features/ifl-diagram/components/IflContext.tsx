@@ -21,6 +21,8 @@ export const IflProvider: ParentComponent<IflParams> = (props) => {
   const [fitCanvas, setFitCanvas] = createSignal<() => void>(() => () => {});
   const [triggerRefetch, setTriggerRefetch] = createSignal(0);
   const triggerLoad = () => setTriggerRefetch(n => n + 1);
+  const [contingenciesCleared, setContingenciesCleared] = createSignal(0);
+  const notifyContingenciesCleared = () => setContingenciesCleared(n => n + 1);
 
   const [layers, setLayers] = createStore(
     {
@@ -71,6 +73,8 @@ export const IflProvider: ParentComponent<IflParams> = (props) => {
         errorMessage,
         fitCanvas,
         triggerLoad,
+        contingenciesCleared,
+        notifyContingenciesCleared,
         setFitCanvas,
         resetView,
       }}

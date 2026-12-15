@@ -623,6 +623,17 @@ TEST(QueuePattern, DegradedCapacityAndLatencyComeBackToNominal) {
     EXPECT_FALSE(clear.contains("background_load"));
 }
 
+TEST(QueuePattern, ClearOnAQueueWithoutPatternLeavesItAsItIs) {
+    const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}, {"propagation_delay", 0.01}};
+    auto q = makeQueue(description), twin = makeQueue(description);
+    json clear = {{"type", "pattern"}, {"pattern", "clear"}};
+    ASSERT_TRUE(q->reconfigure(clear, description, 5.0, true));
+    EXPECT_EQ(clear, description);  // the description of the queue, unchanged
+    for (int i = 0; i < 200; i++) ASSERT_EQ(delayAt(*q, 5.0 + i * 0.005), delayAt(*twin, 5.0 + i * 0.005));
+    json wrong = {{"type", "pattern"}, {"pattern", "clear"}, {"duration", 5}, {"speed", 2}};
+    EXPECT_THROW(q->reconfigure(wrong, description, 6.0, true), std::invalid_argument);
+}
+
 TEST(QueuePattern, ValidationLeavesTheQueueAsItWasAndInvalidPatternsAreRefused) {
     const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}};
     auto q = makeQueue(description), twin = makeQueue(description);

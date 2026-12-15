@@ -6,7 +6,8 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { Component, createSignal, For, Show } from "solid-js";
+import { Component, createEffect, createSignal, For, on, Show } from "solid-js";
+import { useIflContext } from "../hooks/useIflContext";
 import { buildContingencyRequest } from "../model/contingencyRequest";
 import {
   catalog,
@@ -76,6 +77,10 @@ export const ContingencySection: Component<Props> = (props) => {
     setDuration("");
     setBothDirections(props.elementKind === "edge" && pattern?.bothDirections === true);
   }
+
+  // After a clear of the whole network, what was applied from this card no longer holds.
+  const ctx = useIflContext();
+  createEffect(on(ctx.contingenciesCleared, () => selectPattern(""), { defer: true }));
 
   function setField(name: string, value: string) {
     setValues((prev) => ({ ...prev, [name]: value }));

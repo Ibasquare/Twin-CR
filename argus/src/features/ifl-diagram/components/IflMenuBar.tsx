@@ -10,10 +10,14 @@ import { type Component, createSignal, Show } from "solid-js";
 import { FiSearch, FiRefreshCw, FiMenu, FiX } from "solid-icons/fi";
 import { useIflContext } from "../hooks/useIflContext";
 import { IflMenuEditor } from "./IflMenuEditor";
+import { ClearAllContingencies } from "./ClearAllContingencies";
+import { useAppMode } from "@/hooks/useAppMode";
+import { Mode } from "@/services/app-mode";
 
 export const IflMenuBar: Component = () => {
   const ctx = useIflContext();
   const [mobileOpen, setMobileOpen] = createSignal(false);
+  const [mode] = useAppMode();
 
   const statusDotClass = () => {
     const s = ctx.status();
@@ -69,6 +73,9 @@ export const IflMenuBar: Component = () => {
       <div class="w-px h-4 bg-[var(--border)] mx-1 lg:mx-3 shrink-0" />
 
       <div class="flex items-center gap-2 shrink-0">
+        <Show when={mode() !== Mode.Scada}>
+          <ClearAllContingencies />
+        </Show>
         <button
           onClick={() => ctx.triggerLoad()}
           disabled={isDisabled()}

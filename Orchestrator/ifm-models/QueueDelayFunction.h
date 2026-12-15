@@ -151,6 +151,11 @@ class QueueDelay: public DelayFunction {
             const std::string type = config.value("type", std::string());
             nlohmann::json effective;
             if (type == "pattern") {
+                if (patterns::nameOf(config) == "clear" && !current_config.contains("_nominal") && !current_config.contains("background_load")) {
+                    patterns::checkKeys(config, "clear", {});
+                    config = current_config;  // no pattern acts on this queue: it stays as it is
+                    return true;
+                }
                 // A named contingency (ContingencyPatterns.h): the few parameters of the queue that it changes
                 effective = expandQueuePattern(config, resolveRelativeTimes(current_config, activation_time_), now);
                 effective["update"] = true;

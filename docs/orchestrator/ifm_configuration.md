@@ -196,6 +196,18 @@ until cleared) are in seconds from the moment the command takes effect.
 A drop pattern is laid over the drop function of the element and gives it back when it ends. A delay pattern acts on
 the queue of the element and is refused on an element without a queue.
 
+While a drop pattern is on an element, `get_node_characteristics` and `get_link_characteristics` return the pattern as
+its `drop_function`, with the description of the function it is laid over under `over`. After `clear`, they return
+that description again.
+
+`clear` acts on the elements listed in the command. To end the patterns of the whole network, send
+`clear_network_contingencies`: every node and every link gets its own functions back, and an element without a pattern
+is left as it is.
+
+```json
+{"command": "clear_network_contingencies"}
+```
+
 Details: [ifm_network_generator.md](ifm_network_generator.md#game-master-contingency-patterns).
 
 A link of the model is the path of the information between two nodes, not one line: several routers and lines may
@@ -215,7 +227,8 @@ A link has one direction: the command above is repeated for the link from `SCADA
 In Argus, the Game Master applies these patterns from the IFL viewer: select a node or a link, choose an entry of the
 **Contingency** list, fill in its parameters and press **Apply**. On a link, the list offers the router outage with
 traffic rerouted and with no backup path, applied to both directions unless **Both directions** is unticked; on a
-node, the outage of the node with and without a backup. The entries of that list (label, patterns, parameters and
+node, the outage of the node with and without a backup. **Clear all**, in the bar of the viewer, sends
+`clear_network_contingencies` after a second press. The entries of that list (label, patterns, parameters and
 their bounds) are described in `argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
 
 ## 8. Generated networks

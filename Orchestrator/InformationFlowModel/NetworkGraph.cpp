@@ -412,6 +412,13 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
     }
 }
 
+size_t NetworkGraph::clearContingencies() {
+    size_t cleared = 0;
+    for (auto& [_, node] : graph_.get_vertices()) cleared += node->clearContingencies();
+    for (auto& [_, link] : graph_.get_edges()) cleared += link->clearContingencies();
+    return cleared;
+}
+
 void NetworkGraph::addCharacteristicsToLink(std::string source, std::string destination, const nlohmann::json::basic_json::value_type &characteristics, Mode mode) {
     try {
         auto& link = getLinkOrThrow(source, destination);

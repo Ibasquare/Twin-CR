@@ -92,6 +92,11 @@ class NetworkGraph {
          */
         void addCharacteristicsToLink(std::string source, std::string destination, const nlohmann::json::basic_json::value_type& characteristics, Mode mode=Mode::Execute);
 
+        /**
+         * End the contingency patterns of every node and link. Returns the number of elements that carried one.
+         */
+        size_t clearContingencies();
+
         CommunicationLink& getLinkOrThrow(std::string source, std::string destination) const {
             if (!node_name_to_id_.contains(source))
                 throw std::invalid_argument(source + " does not exist");
