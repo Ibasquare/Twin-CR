@@ -297,6 +297,10 @@
               "$ref": "duration.json",
               "description": "Service time of a message (s), when it does not depend on its size"
             },
+            "service_rate_factor": {
+              "$ref": "time_function.json",
+              "description": "Factor by which the service time is divided, positive"
+            },
             "servers": {
               "type": "integer",
               "description": "Number of servers",
@@ -373,6 +377,9 @@
                 },
                 "background_load": {
                   "minimum": 0
+                },
+                "service_rate_factor": {
+                  "exclusiveMinimum": 0
                 }
               }
             },
@@ -509,6 +516,17 @@
               "oneOf": [
                 {
                   "$ref": "duration.json"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "service_rate_factor": {
+              "description": "Factor by which the service time is divided, positive, for a queue described by \"service_time\"; null removes it",
+              "oneOf": [
+                {
+                  "$ref": "time_function.json"
                 },
                 {
                   "type": "null"

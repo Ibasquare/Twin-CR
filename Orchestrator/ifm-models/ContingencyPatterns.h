@@ -56,8 +56,9 @@ co-simulation of power systems.
  *                  seconds (default 5), from the constant load of the queue itself if it has one, and back to it
  *                  after. The queue fills, delays grow and messages are lost when the buffer is full. Single server
  *                  only. Alias: flood.
- *   degraded_capacity  the link rate is multiplied by 'factor' (a backup path, a failing modem), with an optional
- *                  'extra_delay' added to the propagation delay.
+ *   degraded_capacity  the link rate, or the service rate of a queue described by its service time, is multiplied by
+ *                  'factor' (a backup path, a failing modem), with an optional 'extra_delay' added to the
+ *                  propagation delay.
  *   latency        'extra_delay' seconds added to the propagation delay (rerouting).
  *   clear          ends every delay pattern on the element: the queue gets back the parameters they changed and
  *                  keeps its messages.
@@ -350,9 +351,16 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
         if (!pattern.contains("factor")) throw std::invalid_argument("Pattern 'degraded_capacity': give the 'factor' applied to the link rate, e.g. 0.1");
         const double factor = pattern.at("factor").get<double>();
         if (!(factor > 0)) throw std::invalid_argument("Pattern 'degraded_capacity': 'factor' must be positive");
-        const double rate = patterns::nominalOf(description, "link_rate_bps", name, std::numeric_limits<double>::quiet_NaN());
-        nominal["link_rate_bps"] = rate;
-        update["link_rate_bps"] = patterns::during(from, to, rate, rate * factor);
+        if (!description.contains("link_rate_bps") && description.contains("service_time")) {
+            // A queue described by its service time has no link rate: its service rate is scaled instead
+            const double nominal_factor = patterns::nominalOf(description, "service_rate_factor", name, 1.0);
+            nominal["service_rate_factor"] = nominal_factor;
+            update["service_rate_factor"] = patterns::during(from, to, nominal_factor, nominal_factor * factor);
+        } else {
+            const double rate = patterns::nominalOf(description, "link_rate_bps", name, std::numeric_limits<double>::quiet_NaN());
+            nominal["link_rate_bps"] = rate;
+            update["link_rate_bps"] = patterns::during(from, to, rate, rate * factor);
+        }
         if (pattern.contains("extra_delay")) {
             const double extra = pattern.at("extra_delay").get<double>();
             if (!(extra >= 0)) throw std::invalid_argument("Pattern 'degraded_capacity': 'extra_delay' must be non-negative");

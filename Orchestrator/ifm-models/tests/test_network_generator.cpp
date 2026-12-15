@@ -781,13 +781,14 @@ TEST(QueuePattern, ValidationLeavesTheQueueAsItWasAndInvalidPatternsAreRefused) 
     EXPECT_THROW(q->reconfigure(unknown, description, 5.0, true), std::invalid_argument);
     json misplaced = {{"type", "pattern"}, {"pattern", "failure"}};
     EXPECT_THROW(q->reconfigure(misplaced, description, 5.0, true), std::invalid_argument);
-    // A queue described by a service time has no link rate to degrade; it can be flooded
+    // A queue described by a service time has no link rate: its service rate is degraded; it can be flooded too
     const json node = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.001}}}};
     auto n = makeQueue(node);
     json degraded = {{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}};
-    EXPECT_THROW(n->reconfigure(degraded, node, 0.0, true), std::invalid_argument);
+    ASSERT_TRUE(n->reconfigure(degraded, node, 0.0, true));
+    EXPECT_EQ(degraded.at("_nominal").at("service_rate_factor"), 1.0);
     json flood = {{"type", "pattern"}, {"pattern", "flood"}, {"duration", 10}};
-    EXPECT_TRUE(n->reconfigure(flood, node, 0.0, true));
+    EXPECT_TRUE(n->reconfigure(flood, degraded, 0.0, true));
     // An element without a queue: the registry is asked, and says what is missing
     try {
         DelayFunctionRegistry::get().create(json{{"type", "pattern"}, {"pattern", "ddos"}}, FunctionContext{1, 0.0});

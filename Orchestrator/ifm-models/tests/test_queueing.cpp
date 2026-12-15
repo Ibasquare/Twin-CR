@@ -1369,3 +1369,90 @@ TEST(SpreadArrivals, RejectsANonPositiveStep) {
     description["coupling_step"] = 0;
     EXPECT_THROW(makeQueue(description), std::invalid_argument);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Capacity of a queue described by its service time
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(ServiceRateFactor, DividesTheServiceTime) {
+    auto q = makeQueue(json{{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", 0.01}}}, {"service_rate_factor", 0.5}});
+    TestInfo info(1.0);
+    ASSERT_FALSE(q->applyWithLoss(info));
+    EXPECT_NEAR(info.time_received - 1.0, 0.02, 1e-12);
+}
+
+TEST(ServiceRateFactor, NeedsAServiceTimeAndAPositiveValue) {
+    EXPECT_THROW(makeQueue(json{{"type", "queue"}, {"link_rate_bps", 48000}, {"service_rate_factor", 0.5}}), std::invalid_argument);
+    const json service = {{"type", "fixed"}, {"value", 0.01}};
+    EXPECT_THROW(makeQueue(json{{"type", "queue"}, {"service_time", service}, {"service_rate_factor", 0}}), std::invalid_argument);
+    EXPECT_THROW(makeQueue(json{{"type", "queue"}, {"service_time", service}, {"service_rate_factor", -1}}), std::invalid_argument);
+}
+
+TEST(ServiceRateFactor, DegradedCapacityOnAServiceTimeQueue) {
+    json description = {{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", 0.01}}}, {"propagation_delay", 0.005}};
+    const json degraded = {{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}, {"extra_delay", 0.05}, {"duration", 20}};
+    const json update = expandQueuePattern(degraded, description, 10.0);
+    EXPECT_EQ(update.at("service_rate_factor"), (json{{"type", "hold"}, {"times", {10.0, 30.0}}, {"values", {1.0, 0.5, 1.0}}}));
+    EXPECT_EQ(update.at("_nominal").at("service_rate_factor"), 1.0);
+    EXPECT_FALSE(update.contains("link_rate_bps"));
+
+    auto q = makeQueue(description);
+    auto delayAt = [&q](double t) {
+        TestInfo info(t);
+        q->applyWithLoss(info);
+        return info.time_received - t;
+    };
+    EXPECT_NEAR(delayAt(1.0), 0.015, 1e-12);
+    sendCommand(*q, description, degraded, 10.0);
+    EXPECT_NEAR(delayAt(20.0), 0.02 + 0.055, 1e-12);  // half the capacity, 50 ms more
+    EXPECT_NEAR(delayAt(35.0), 0.015, 1e-12);         // over by itself
+    // a second one while the first is recorded starts from the nominal capacity, not from the degraded one
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.25}}, 40.0);
+    EXPECT_NEAR(delayAt(50.0), 0.04 + 0.005, 1e-12);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "clear"}}, 60.0);
+    EXPECT_NEAR(delayAt(70.0), 0.015, 1e-12);
+    EXPECT_EQ(description.at("service_rate_factor"), 1.0);
+    EXPECT_FALSE(description.contains("_nominal"));
+}
+
+TEST(SteadyStateQueue, ReducedCapacityOnAJacksonElement) {
+    // 30 messages per second on an exponential server of 10 ms: utilisation 0.3, then 0.6 at half the capacity
+    json description = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}},
+                        {"offered_messages_per_second", 30}, {"coupling_step", 1.0}};
+    auto q = makeQueue(description);
+    auto before = feedBatches(*q, 30, 0, 100);
+    EXPECT_EQ(q->state(99.0).at("mode"), "steady_state");
+    EXPECT_NEAR(before.mean(), 0.01 / 0.7, 0.05 * 0.01 / 0.7);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}, {"duration", 200}}, 100.0);
+    feedBatches(*q, 30, 100, 110);
+    auto during = feedBatches(*q, 30, 110, 300);
+    EXPECT_EQ(q->state(299.0).at("mode"), "simulated");
+    EXPECT_NEAR(during.mean(), 0.02 / 0.4, 0.12 * 0.02 / 0.4);  // the M/M/1 sojourn at half the capacity
+    feedBatches(*q, 30, 300, 320);
+    auto after = feedBatches(*q, 30, 320, 500);
+    EXPECT_EQ(q->state(499.0).at("mode"), "steady_state");
+    EXPECT_NEAR(after.mean(), 0.01 / 0.7, 0.05 * 0.01 / 0.7);
+}
+
+TEST(SteadyStateQueue, FloodThenReducedCapacityThenClear) {
+    json description = kSteadyExponential;
+    description["coupling_step"] = 1.0;
+    description["max_backlog_seconds"] = 0.71;
+    auto q = makeQueue(description);
+    feedBatches(*q, 70, 0, 10);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 0}}, 10.0);
+    feedBatches(*q, 70, 10, 20);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}}, 20.0);
+    auto both = feedBatches(*q, 70, 20, 30);
+    EXPECT_EQ(q->state(25.0).at("mode"), "simulated");
+    EXPECT_GT(both.lost, 0u);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "clear"}}, 30.0);
+    EXPECT_FALSE(description.contains("_nominal"));
+    EXPECT_FALSE(description.contains("background_load"));
+    EXPECT_EQ(description.at("service_rate_factor"), 1.0);
+    feedBatches(*q, 70, 30, 45);
+    EXPECT_EQ(q->state(44.0).at("mode"), "steady_state");
+    auto after = feedBatches(*q, 70, 45, 145);
+    EXPECT_EQ(after.lost, 0u);
+    EXPECT_NEAR(after.mean(), 0.01 / 0.3, 0.05 * 0.01 / 0.3);
+}

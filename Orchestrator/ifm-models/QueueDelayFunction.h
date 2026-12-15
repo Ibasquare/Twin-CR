@@ -45,6 +45,8 @@ co-simulation of power systems.
  *    "link_rate_bps": 64000, "message_size_bytes": 60,      // service = size * 8 / rate (rate may vary in time)
  *    "message_sizes_bytes": {"TM": 28, "TS": 20, "control": 40},  // optional sizes per class of message, see below
  *    "service_time": {"type": "exponential", "mean": 0.002}, // or a service time distribution instead of the above
+ *    "service_rate_factor": 1.0,                            // optional, with 'service_time': the service time is divided
+ *                                                           // by it (may vary in time; a reduced capacity is below 1)
  *    "servers": 1,
  *    "propagation_delay": 0.01,                             // after service, not queued (seconds, may vary in time)
  *    "max_queue_messages": 50,                              // optional: messages in the element, waiting or in service
@@ -301,6 +303,8 @@ class QueueDelay: public DelayFunction {
             double fluid_step = 0.01;
             double offered_rate = 0.0;      // 'offered_messages_per_second': declared load, 0 when not given
             double coupling_step = 0.0;     // length over which the arrivals are spread when simulated, 0 for none
+            TimeFunction service_rate_factor{1.0};  // 'service_rate_factor': the service time is divided by it
+            bool scaled_service = false;            // the key is given
             bool steady = false;            // the nominal description has a closed-form wait (see steadyState)
             double wait_probability = 0.0;  // of the closed form: probability that a message waits
             double conditional_wait = 0.0;  // and its mean wait when it does
@@ -348,6 +352,12 @@ class QueueDelay: public DelayFunction {
                         throw std::invalid_argument("Delay function 'queue': message sizes need 'link_rate_bps', not 'service_time'");
                     p.service_time = ShiftedDistribution::fromJson(j.at("service_time"));
                 }
+                if (j.contains("service_rate_factor")) {
+                    if (!has_service) throw std::invalid_argument("Delay function 'queue': 'service_rate_factor' needs 'service_time'");
+                    p.service_rate_factor = TimeFunction::fromJson(j.at("service_rate_factor"));
+                    if (p.service_rate_factor.minValue() <= 0) throw std::invalid_argument("Delay function 'queue': 'service_rate_factor' must be positive");
+                    p.scaled_service = true;
+                }
                 p.servers = j.value("servers", 1);
                 if (p.servers < 1) throw std::invalid_argument("Delay function 'queue': 'servers' must be at least 1");
                 if (j.contains("propagation_delay")) {
@@ -386,6 +396,10 @@ class QueueDelay: public DelayFunction {
                     const auto nominal = nominalNumber(j, "link_rate_bps");
                     p.simulate_until = std::max(p.simulate_until, nominal && p.link_rate_bps->finalValue() == *nominal ? p.link_rate_bps->settledAfter() : never);
                 }
+                if (p.scaled_service && !p.service_rate_factor.isConstant()) {
+                    const auto nominal = nominalNumber(j, "service_rate_factor");
+                    p.simulate_until = std::max(p.simulate_until, nominal && p.service_rate_factor.finalValue() == *nominal ? p.service_rate_factor.settledAfter() : never);
+                }
                 if (j.contains("offered_messages_per_second")) {
                     p.offered_rate = j.at("offered_messages_per_second").get<double>();
                     if (!(p.offered_rate > 0)) throw std::invalid_argument("Delay function 'queue': 'offered_messages_per_second' must be positive");
@@ -404,8 +418,9 @@ class QueueDelay: public DelayFunction {
                 double mean = 0.0, scv = 0.0;
                 if (service_time) {
                     const auto exponential = service_time->plainExponentialMean();
-                    if (!exponential) return;
-                    mean = *exponential;
+                    const auto factor = scaled_service ? nominalNumber(j, "service_rate_factor") : std::optional<double>(1.0);
+                    if (!exponential || !factor) return;
+                    mean = *exponential / *factor;
                     scv = 1.0;
                 } else {
                     const auto rate = nominalNumber(j, "link_rate_bps");
@@ -430,7 +445,7 @@ class QueueDelay: public DelayFunction {
             void serialize(Archive& ar) {
                 ar(link_rate_bps, size_bytes, service_seconds, uniform_size, constant_rate, service_time, servers, propagation,
                    max_queue_messages, max_backlog_seconds, history_window, background, fluid_step,
-                   offered_rate, steady, wait_probability, conditional_wait, simulate_until, coupling_step);
+                   offered_rate, steady, wait_probability, conditional_wait, simulate_until, coupling_step, service_rate_factor, scaled_service);
             }
         };
 
@@ -453,7 +468,8 @@ class QueueDelay: public DelayFunction {
                 if (p_.constant_rate) return p_.service_seconds[c];
                 return p_.size_bytes[c] * 8.0 / (*p_.link_rate_bps)(t);
             }
-            return p_.service_time->sample(rng_, t);
+            const double service = p_.service_time->sample(rng_, t);
+            return p_.scaled_service ? service / p_.service_rate_factor(t) : service;
         }
 
         /**
