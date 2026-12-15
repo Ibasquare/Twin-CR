@@ -64,6 +64,10 @@ co-simulation of power systems.
  * the sojourn of an M/M/1 or M/M/c queue, and for a constant service it has the exact mean and probability of
  * waiting. No message is lost by the buffer in this mode. An element without a closed form is simulated as if the
  * key were absent.
+ * While a flood ('background_load') or a capacity changed by a pattern acts on the element, it is simulated message
+ * by message as described above; it goes back to the steady state when the pattern has ended, by a "clear" or by its
+ * own duration, and what it left in the queue has drained. A change of the propagation delay alone ("latency") keeps
+ * the element in its steady state.
  *
  * Message sizes. 'message_sizes_bytes' gives a size per class of message; a class is a TASE.2 signalisation type
  * ("TS", "TC", "TVC", "TM", "CG") or a kind ("measurement", "control"). A message takes the size of its signalisation
@@ -98,7 +102,7 @@ class QueueDelay: public DelayFunction {
         }
 
         bool applyWithLoss(InformationReceived& info) override {
-            if (p_.steady) return applySteadyState(info);
+            if (p_.steady && steadyAt(info.time_received)) return applySteadyState(info);
             const double arrival = info.time_received;
             first_arrival_ = std::min(first_arrival_, arrival);
             if (arrival > latest_arrival_) latest_arrival_ = arrival;
@@ -219,11 +223,16 @@ class QueueDelay: public DelayFunction {
             }
             activation_time_ = now;
             reconfigurations_++;
+            // What the previous description left in the queue (a flood backlog, scheduled messages) has to drain
+            // before the element can go back to its steady state
+            draining_ = background_.has_value() || std::any_of(schedules_.begin(), schedules_.end(), [now](const ServerSchedule& schedule) {
+                return schedule.busyUntil() > now;
+            });
             config = std::move(effective);
             return true;
         }
 
-        nlohmann::json state(double /*now*/) const override {
+        nlohmann::json state(double now) const override {
             double busy_until = -std::numeric_limits<double>::infinity();
             for (const auto& schedule : schedules_) busy_until = std::max(busy_until, schedule.busyUntil());
             double elapsed = latest_arrival_ - first_arrival_;
@@ -236,7 +245,7 @@ class QueueDelay: public DelayFunction {
             };
             if (background_) s["background_backlog_seconds"] = last_backlog_;
             if (reconfigurations_ > 0) s["live_changes"] = reconfigurations_;
-            if (p_.offered_rate > 0) s["mode"] = p_.steady ? "steady_state" : "simulated";
+            if (p_.offered_rate > 0) s["mode"] = p_.steady && now >= p_.simulate_until && !draining_ ? "steady_state" : "simulated";
             return s;
         }
 
@@ -253,7 +262,7 @@ class QueueDelay: public DelayFunction {
         template<class Archive>
         void serialize(Archive& ar) {
             ar(ser20::base_class<DelayFunction>(this), p_, schedules_, background_, arrivals_, departures_, first_arrival_, latest_arrival_,
-               now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_);
+               now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_, draining_);
             serializeEngine(ar, rng_);
         }
 
@@ -349,6 +358,15 @@ class QueueDelay: public DelayFunction {
                     if (p.background->minValue() < 0) throw std::invalid_argument("Background load must be non-negative");
                     if (p.fluid_step <= 0) throw std::invalid_argument("Background load: 'fluid_step' must be positive");
                 }
+                // A flood, or a capacity changed by a pattern, ends when its time function has settled back on the
+                // nominal value: never, when it settles on another one
+                const double never = std::numeric_limits<double>::infinity();
+                p.simulate_until = -never;
+                if (p.background) p.simulate_until = p.background->finalValue() == 0.0 ? p.background->settledAfter() : never;
+                if (p.link_rate_bps && !p.constant_rate) {
+                    const auto nominal = nominalNumber(j, "link_rate_bps");
+                    p.simulate_until = std::max(p.simulate_until, nominal && p.link_rate_bps->finalValue() == *nominal ? p.link_rate_bps->settledAfter() : never);
+                }
                 if (j.contains("offered_messages_per_second")) {
                     p.offered_rate = j.at("offered_messages_per_second").get<double>();
                     if (!(p.offered_rate > 0)) throw std::invalid_argument("Delay function 'queue': 'offered_messages_per_second' must be positive");
@@ -420,6 +438,20 @@ class QueueDelay: public DelayFunction {
         }
 
         /**
+         * Whether a message arriving at 'arrival' finds the element in its steady state: no flood and no change of
+         * capacity acts on it at that instant, and what an earlier one left has drained.
+         */
+        bool steadyAt(double arrival) {
+            if (arrival < p_.simulate_until) return false;
+            if (!draining_) return true;
+            for (const auto& schedule : schedules_)
+                if (schedule.busyUntil() > arrival) return false;
+            if (background_ && background_->at(arrival) > 0.0) return false;
+            draining_ = false;
+            return true;
+        }
+
+        /**
          * Delay of a message drawn from the steady state of the element: it waits with the probability of the closed
          * form, for an exponential time, then takes its own service and the propagation. Nothing is scheduled and no
          * message is lost by the buffer.
@@ -473,6 +505,7 @@ class QueueDelay: public DelayFunction {
         uint64_t reconfigurations_ = 0;
         double busy_time_ = 0.0;
         double last_backlog_ = 0.0;
+        bool draining_ = false;  // a live change left a backlog or scheduled messages that have not drained yet
         Rng rng_;
         ServerSchedule::Fragments candidate_;       // scratch buffers (not state)
         ServerSchedule::Fragments best_fragments_;

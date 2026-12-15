@@ -1121,3 +1121,134 @@ TEST(SteadyStateQueue, RejectsANonPositiveLoad) {
     config["offered_messages_per_second"] = -3;
     EXPECT_THROW(makeQueue(config), std::invalid_argument);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A steady-state element is simulated while a flood or a reduced capacity acts on it
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+json steadyLinkWithBuffer() {
+    json description = kSteadyLink;
+    description["max_backlog_seconds"] = 0.71;
+    return description;
+}
+
+/** Send 'command' to the queue at 'now', as the element does, and keep the description it leaves. */
+void sendCommand(QueueDelay& q, json& description, json command, double now) {
+    ASSERT_TRUE(q.reconfigure(command, description, now, true));
+    description = std::move(command);
+}
+
+const json kFlood20 = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 0}, {"duration", 20}};
+
+}  // namespace
+
+TEST(SteadyStateQueue, FloodIsSimulatedThenBackWithoutAClear) {
+    json description = steadyLinkWithBuffer();
+    auto q = makeQueue(description);
+    auto before = feedBatches(*q, 70, 0, 10);
+    EXPECT_EQ(before.lost, 0u);
+    EXPECT_EQ(q->state(9.0).at("mode"), "steady_state");
+
+    sendCommand(*q, description, kFlood20, 10.0);  // 150 % of the capacity from t = 10 to t = 30
+    auto start = feedBatches(*q, 70, 10, 12);
+    EXPECT_GT(start.largest, 0.6);                // the batch of a step is now queued
+    EXPECT_EQ(q->state(11.0).at("mode"), "simulated");
+    auto during = feedBatches(*q, 70, 12, 30);
+    EXPECT_GT(during.lost, 0u);                   // the buffer is full
+    EXPECT_EQ(q->state(29.0).at("mode"), "simulated");
+
+    feedBatches(*q, 70, 30, 40);                  // the flood has ended by itself; what it left drains
+    auto after = feedBatches(*q, 70, 40, 140);
+    EXPECT_EQ(q->state(139.0).at("mode"), "steady_state");
+    EXPECT_EQ(after.lost, 0u);
+    EXPECT_NEAR(after.mean(), kLinkSojourn, 0.05 * kLinkSojourn);
+    EXPECT_LT(after.largest, 0.3);                // no batch delay
+}
+
+TEST(SteadyStateQueue, ClearReturnsAfterTheDrain) {
+    json description = steadyLinkWithBuffer();
+    auto q = makeQueue(description);
+    feedBatches(*q, 70, 0, 10);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 0}}, 10.0);
+    feedBatches(*q, 70, 10, 20);
+    EXPECT_EQ(q->state(19.0).at("mode"), "simulated");
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "clear"}}, 20.0);
+    EXPECT_FALSE(description.contains("background_load"));
+    auto at_clear = feedBatches(*q, 70, 20, 21);  // the backlog of the flood is still ahead of these messages
+    EXPECT_EQ(q->state(20.0).at("mode"), "simulated");
+    EXPECT_GT(at_clear.lost, 0u);
+    feedBatches(*q, 70, 21, 30);
+    EXPECT_EQ(q->state(29.0).at("mode"), "steady_state");
+    auto after = feedBatches(*q, 70, 30, 130);
+    EXPECT_EQ(after.lost, 0u);
+    EXPECT_NEAR(after.mean(), kLinkSojourn, 0.05 * kLinkSojourn);
+}
+
+TEST(SteadyStateQueue, LatencyDoesNotPromote) {
+    json description = steadyLinkWithBuffer();
+    auto q = makeQueue(description);
+    auto before = feedBatches(*q, 70, 0, 100);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "latency"}, {"extra_delay", 0.2}, {"duration", 100}}, 100.0);
+    EXPECT_EQ(q->state(100.0).at("mode"), "steady_state");
+    auto during = feedBatches(*q, 70, 100, 200);
+    EXPECT_EQ(q->state(150.0).at("mode"), "steady_state");
+    EXPECT_NEAR(during.mean() - before.mean(), 0.2, 0.004);
+    auto after = feedBatches(*q, 70, 200, 300);
+    EXPECT_NEAR(after.mean(), before.mean(), 0.05 * kLinkSojourn);
+}
+
+TEST(SteadyStateQueue, StackedPatternsEndOnce) {
+    json description = steadyLinkWithBuffer();
+    auto q = makeQueue(description);
+    feedBatches(*q, 70, 0, 10);
+    sendCommand(*q, description, kFlood20, 10.0);
+    feedBatches(*q, 70, 10, 20);
+    sendCommand(*q, description, kFlood20, 20.0);  // sent again before the first one ends: now until t = 40
+    feedBatches(*q, 70, 20, 36);
+    EXPECT_EQ(q->state(35.0).at("mode"), "simulated");
+    EXPECT_GT(feedBatches(*q, 70, 36, 40).lost, 0u);
+    feedBatches(*q, 70, 40, 50);
+    EXPECT_EQ(q->state(49.0).at("mode"), "steady_state");
+    EXPECT_EQ(feedBatches(*q, 70, 50, 60).lost, 0u);
+}
+
+TEST(SteadyStateQueue, OutOfOrderAroundTheEndOfAPattern) {
+    // A message behind an upstream delay carries an arrival later than the clock: the batch of t = 31 may be
+    // processed before the batch of t = 29. A message that arrives before the end of the pattern is simulated
+    // whatever the order of processing.
+    json description = steadyLinkWithBuffer(), same = description;
+    auto q = makeQueue(description, 3), in_order = makeQueue(same, 3);
+    for (auto* x : {q.get(), in_order.get()}) feedBatches(*x, 70, 0, 10);
+    sendCommand(*q, description, kFlood20, 10.0);
+    sendCommand(*in_order, same, kFlood20, 10.0);
+    for (auto* x : {q.get(), in_order.get()}) feedBatches(*x, 70, 10, 29);
+
+    auto reference_29 = feedBatches(*in_order, 70, 29, 30);
+    EXPECT_EQ(reference_29.lost, 70u);            // the buffer is full at t = 29
+    feedBatches(*in_order, 70, 30, 31);
+    auto reference_31 = feedBatches(*in_order, 70, 31, 32);
+
+    auto first_31 = feedBatches(*q, 70, 31, 32);
+    auto then_29 = feedBatches(*q, 70, 29, 30);
+    EXPECT_EQ(then_29.lost, 70u);
+    EXPECT_EQ(first_31.lost, reference_31.lost);
+    for (double delay : first_31.delays) EXPECT_GE(delay, 0.01 - 1e-12);
+}
+
+TEST(SteadyStateQueue, DumpAcrossAChangeOfMode) {
+    json description = steadyLinkWithBuffer();
+    auto q = makeQueue(description, 31);
+    feedBatches(*q, 70, 0, 10);
+    sendCommand(*q, description, kFlood20, 10.0);
+    feedBatches(*q, 70, 10, 15);
+    std::shared_ptr<DelayFunction> base = q;
+    auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    auto x = feedBatches(*q, 70, 15, 60), y = feedBatches(*restored, 70, 15, 60);
+    EXPECT_EQ(x.lost, y.lost);
+    ASSERT_EQ(x.delays.size(), y.delays.size());
+    for (size_t i = 0; i < x.delays.size(); i++) ASSERT_DOUBLE_EQ(x.delays[i], y.delays[i]) << i;
+    EXPECT_EQ(q->state(59.0), restored->state(59.0));
+    EXPECT_EQ(q->state(59.0).at("mode"), "steady_state");
+}
