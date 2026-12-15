@@ -90,6 +90,7 @@ Give either `link_rate_bps` or `service_time`.
 | `message_size_bytes` | 64 | size of a message, with `link_rate_bps` |
 | `message_sizes_bytes` | none | size per class of message: `TS`, `TC`, `TVC`, `TM`, `CG`, `measurement`, `control` |
 | `service_time` | | a distribution of section 4 (processing in a node), instead of a link rate |
+| `service_rate_factor` | 1 | with `service_time`: the service time is divided by it (below 1 for a reduced capacity); may vary in time |
 | `servers` | 1 | number of identical servers |
 | `propagation_delay` | 0 | added after the service |
 | `max_backlog_seconds` | unlimited | buffer in seconds of work; a message that does not fit is lost |
@@ -98,10 +99,15 @@ Give either `link_rate_bps` or `service_time`.
 | `background_load` | none | load not made of simulated messages (cross traffic, flood), as a fraction of the capacity; single server |
 | `fluid_step` | 0.01 | integration step of the background load |
 | `history_window` | 60 | seconds of history kept |
+| `offered_messages_per_second` | none | declared load: the delays are drawn from the steady state of the queue while no flood or reduced capacity acts on it |
+| `coupling_step` | none | period of the orchestrator in seconds: when the queue is simulated, the arrivals of a step are spread over it |
 | `update` | false | in a command: change only the listed parameters of the existing queue (`null` removes one) |
 | `reset` | false | in a command: start again from an empty queue |
 
-Details: [ifm_queueing.md](ifm_queueing.md).
+A full `queue` description sent by a command replaces every parameter, `offered_messages_per_second` and
+`coupling_step` included; `"update": true` keeps the ones that are not listed.
+
+Details: [ifm_queueing.md](ifm_queueing.md); steady state and spread arrivals in its section 1.7.
 
 ## 5. Drop and corruption functions
 
@@ -184,7 +190,7 @@ until cleared) are in seconds from the moment the command takes effect.
 | `drop_function` | `flapping` | `mean_up` (default 20), `mean_down` (default 5) | alternating outages |
 | `drop_function` | `packet_loss` | `rate` (mandatory, in ]0, 1]), `mean_burst` | random or bursty loss |
 | `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5) | background load of the queue, as a multiple of its capacity; single server |
-| `delay_function` | `degraded_capacity` | `factor` (mandatory), `extra_delay` | link rate multiplied by `factor` |
+| `delay_function` | `degraded_capacity` | `factor` (mandatory), `extra_delay` | link rate multiplied by `factor`, or service rate for a queue described by `service_time` |
 | `delay_function` | `latency` | `extra_delay` (mandatory) | added propagation delay |
 | either | `clear` | | removes the patterns of the element |
 
@@ -247,7 +253,7 @@ configuration file from a graph and hints. `ifm_generate_network --profiles` lis
 | `generator.link_profiles`, `generator.node_profiles` | rules that assign a profile by name or node type |
 | `generator.default_link_profile`, `generator.default_node_profile` | profile of the elements no rule matches |
 | `generator.profiles` | user-defined profiles |
-| `generator.traffic` | declared traffic, to size the queues, and with `coupling_step` their buffers, and report their load |
+| `generator.traffic` | declared traffic, to size the queues, and with `coupling_step` their buffers, and report their load; with `steady_state` the queues are written with their load and the coupling step (section 4.1) |
 | `links_characteristics`, `nodes_characteristics` | explicit characteristics, as in section 3 |
 
 Details: [ifm_network_generator.md](ifm_network_generator.md).

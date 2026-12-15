@@ -84,6 +84,24 @@ most recently applied schedule; use `clear` before replacing a long-running patt
 A DDoS pattern controls `background_load`; do not combine it with a separately configured background-load trajectory
 unless replacing that trajectory is intended.
 
+## Steady state
+
+A network generated as above is simulated message by message. Since the orchestrator emits the messages of a coupling
+step at one instant, its delays with no contingency are those of the batches (the `one_step_of_batches_seconds` of the
+report), not the mean times of the report.
+
+With `"steady_state": true` in `generator.traffic` (which then needs `coupling_step`), every loaded generated queue is
+written with `coupling_step`, and with its load as `offered_messages_per_second` when its wait has a closed form: an
+exponential service without shift, or a constant link rate with one message size on one server. Such an element draws
+its delays from the steady state, so a run with no contingency reproduces the mean times of the report, and it is
+simulated, with arrivals spread over the step, only while a flood or a reduced capacity acts on it
+([ifm_queueing.md](ifm_queueing.md), section 1.7). The other loaded generated queues are simulated with spread
+arrivals. Every pattern can still be sent to every element.
+
+The report gives `steady_state_elements` and `simulated_elements` in its summary, and lists under `left_as_given` the
+loaded elements described in the input, which the generator does not touch; the tool prints the three counts. Without
+the option, the generated file and the report are unchanged.
+
 ## Real-time gate
 
 Run the French-scale benchmark before and after hot-path changes:
@@ -91,6 +109,7 @@ Run the French-scale benchmark before and after hot-path changes:
 ```bash
 cmake --build build-orchestrator --target ifm_bench_national   # configured with -DORCHESTRATOR_BUILD_TESTS=ON
 ./build-orchestrator/ifm-models/tests/ifm_bench_national tree-queue 10
+./build-orchestrator/ifm-models/tests/ifm_bench_national tree-queue-steady-flood 10
 ./build-orchestrator/ifm-models/tests/ifm_bench_national star-queue-live-flood 10
 ./build-orchestrator/ifm-models/tests/ifm_bench_national star-queue-scada-messages 10
 ```
@@ -106,6 +125,8 @@ Measured on an AMD Ryzen 9 9900X (release build, 10 simulated seconds):
 |---|---:|---:|
 | one generated-style queue per RTU (`star-queue`) | 0.007 CPU s/s | 0.6 MB |
 | shared tree queues (`tree-queue`) | 0.056 CPU s/s | 1.7 MB |
+| the same tree in steady state (`tree-queue-steady`) | 0.017 CPU s/s | 0.1 MB |
+| steady state, 600 links flooded by live command (`tree-queue-steady-flood`) | 0.022 CPU s/s | 5.8 MB |
 | named live DDoS on 600 links | 0.008 CPU s/s | 3.2 MB |
 | shared SCADA message-count buffer (worst measured case) | 0.226 CPU s/s | 10.5 MB |
 
