@@ -53,6 +53,11 @@ engineering starting points, not calibrated truth: replace or extend them with m
 With `generator.traffic`, the tool sizes generated queues to stay below `max_utilisation` and reports element load,
 utilisation, M/G/1 or M/M/c mean delay, and coupling-step burst time. A non-queue or time-varying function is reported
 as unanalysable; path summaries are withheld rather than silently treating it as zero delay.
+The orchestrator emits the messages of a coupling step at one instant. With `coupling_step`, the tool therefore also
+raises the buffers (`max_backlog_seconds`, `max_queue_messages`, `max_queue_bytes`) that could not hold the messages of
+one step arriving at once: an element loaded to 70 % of its capacity receives 0.7 s of work every second, and a
+shorter buffer would lose the end of every batch. The report lists each change under `adjusted_for_load`, with the
+value that was drawn. Without `coupling_step` the sources are taken as steady streams and the buffers stay as drawn.
 Traffic sizing requires the undirected cyber graph to be a tree (a star is a valid tree): every source must have one
 unambiguous route to the selected sink.
 
@@ -126,10 +131,11 @@ ifm_generate_network docs/orchestrator/examples/4Bus/cyber_config_generator.json
   between t = 30 and 50 s arrives, substations 3 and 4 are not affected, and a general interrogation is sent for the
   paths through `ARP_1` when it comes back at t = 50 s.
 - **DDoS** (`ddos` on `ARP_2` to `SCADA` at t = 60 s, 150 % of the capacity within 5 s, for 20 s): the largest delay
-  of substations 3 and 4 goes from 0.19 s to 0.25 s during the ramp and to 0.63 s when the buffer of the link (0.6 s
-  of work) is full; from then on their messages are lost until the flood ends at t = 80 s, and the delays are back to
-  0.18 s for the messages sent from t = 85 s. A buffer kept full by a flood above the capacity loses every message
-  that arrives: this is the behaviour of the `queue` function described in [ifm_queueing.md](ifm_queueing.md).
+  of substations 3 and 4 goes from 0.18 s to 0.25 s during the ramp and to 0.63 s for the messages sent at t = 65 s;
+  the buffer of the link (0.71 s of work) is then full and their messages are lost until the flood ends at t = 80 s.
+  About half of the messages sent at t = 80 s arrive, 0.81 s later, and the delays are back to 0.18 s for the messages
+  sent from t = 81 s. A buffer kept full by a flood above the capacity loses every message that arrives: this is the
+  behaviour of the `queue` function described in [ifm_queueing.md](ifm_queueing.md).
 - **Unstable equipment** (`flapping` on `substation_1` at t = 75 s, then `clear` at t = 92 s): four outages, a general
   interrogation at each of the four recoveries, and the complete flow from the `clear` on.
 

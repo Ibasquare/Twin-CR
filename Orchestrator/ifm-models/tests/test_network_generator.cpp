@@ -109,6 +109,35 @@ const json* entryOf(const json& config, const std::string& node) {
     return nullptr;
 }
 
+/** Number of messages lost when every loaded element of a generated network receives, at each of 'steps' coupling
+ *  steps of one second, the messages of the whole step at the same instant. Sets the number of elements driven. */
+int lostWithOneBatchPerStep(const GeneratedNetwork& network, size_t* driven, int steps = 5) {
+    std::map<std::string, double> load;
+    for (const auto& row : network.report.at("elements")) load[row.at("element").get<std::string>()] = row.at("offered_messages_per_second").get<double>();
+    uint64_t seed = 300;
+    int lost = 0;
+    *driven = 0;
+    auto drive = [&](const std::string& name, const json& entry) {
+        if (!load.contains(name) || !entry.contains("delay_function")) return;   // the direction away from the sink carries no telemetry
+        auto queue = makeQueue(entry.at("delay_function"), ++seed);
+        const int batch = static_cast<int>(load.at(name));
+        int lost_here = 0;
+        for (int step = 0; step < steps; step++) {
+            for (int i = 0; i < batch; i++) {
+                bool l = false;
+                delayAt(*queue, step, &l);
+                lost_here += l;
+            }
+        }
+        EXPECT_EQ(lost_here, 0) << name << " loses messages of its own batch: " << entry.at("delay_function").dump();
+        lost += lost_here;
+        (*driven)++;
+    };
+    for (const auto& c : network.config.at("links_characteristics")) drive(c.at("from").get<std::string>() + " -> " + c.at("to").get<std::string>(), c);
+    for (const auto& c : network.config.at("nodes_characteristics")) drive(c.at("node").get<std::string>(), c);
+    return lost;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -292,6 +321,47 @@ TEST(Generator, CapacityFollowsTheOfferedLoad) {
     const auto& sized = *entryOf(network.config, "ARP_1", "SCADA");
     EXPECT_GE(sized.at("delay_function").at("link_rate_bps").get<double>(), 5000 * 300 * 8 / 0.6);
     EXPECT_GT(network.report.at("summary").at("slowest_path_one_step_of_batches_seconds").get<double>(), network.report.at("summary").at("slowest_path_mean_seconds").get<double>());
+}
+
+TEST(Generator, BuffersHoldTheBatchOfOneCouplingStep) {
+    // The IFM emits the messages of a coupling step at one instant: an element loaded to 60 % of its capacity receives
+    // 0.6 s of work at once every second, more than a buffer drawn for a steady stream may hold
+    json generator = kTypicalHints;
+    generator["traffic"] = {{"messages_per_second", {{"RTU", 200}}}, {"max_utilisation", 0.6}, {"coupling_step", 1.0}};
+    const auto network = generateNetwork(withGenerator(treeGraph(4, 25), generator));
+    size_t driven = 0;
+    EXPECT_EQ(lostWithOneBatchPerStep(network, &driven), 0);
+    EXPECT_EQ(driven, 100u + 100u + 4u + 4u + 1u);   // RTU nodes and links, ARP nodes and links, the SCADA node
+    // A raised buffer is reported with the value that was drawn
+    size_t raised = 0;
+    for (const auto& change : network.report.at("adjusted_for_load")) {
+        if (!change.contains("max_backlog_seconds")) continue;
+        EXPECT_GT(change.at("max_backlog_seconds").at("used").get<double>(), change.at("max_backlog_seconds").at("drawn").get<double>());
+        raised++;
+    }
+    EXPECT_GT(raised, 4u);   // at least the ARP nodes and the ARP links, whose profiles draw buffers below 0.6 s
+}
+
+TEST(Generator, BuffersInMessagesAndBytesHoldTheBatchToo) {
+    const json link = {{"delay_function", {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}, {"max_queue_bytes", 800}}}};
+    const json node = {{"delay_function", {{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", 0.001}}}, {"max_queue_messages", 5}}}};
+    json generator = {{"default_link_profile", "small_link"}, {"default_node_profile", "small_node"},
+                      {"profiles", {{"small_link", link}, {"small_node", node}}},
+                      {"traffic", {{"messages_per_second", {{"RTU", 50}}}, {"max_utilisation", 0.7}, {"coupling_step", 1.0}}}};
+    const auto network = generateNetwork(withGenerator(treeGraph(2, 3), generator));
+    size_t driven = 0;
+    EXPECT_EQ(lostWithOneBatchPerStep(network, &driven), 0);
+    EXPECT_EQ(driven, 6u + 6u + 2u + 2u + 1u);
+    EXPECT_GE(entryOf(network.config, "S1_1")->at("delay_function").at("max_queue_messages").get<int>(), 50);
+    EXPECT_GE(entryOf(network.config, "S1_1", "ARP_1")->at("delay_function").at("max_queue_bytes").get<double>(), 50 * 80);
+    // The direction that carries no declared traffic keeps what the profile gave
+    EXPECT_EQ(entryOf(network.config, "ARP_1", "S1_1")->at("delay_function").at("max_queue_bytes").get<double>(), 800);
+
+    // Without a coupling step the sources are taken as steady streams and the buffers are left as drawn
+    generator["traffic"].erase("coupling_step");
+    const auto steady = generateNetwork(withGenerator(treeGraph(2, 3), generator));
+    EXPECT_EQ(entryOf(steady.config, "S1_1")->at("delay_function").at("max_queue_messages").get<int>(), 5);
+    EXPECT_EQ(entryOf(steady.config, "S1_1", "ARP_1")->at("delay_function").at("max_queue_bytes").get<double>(), 800);
 }
 
 TEST(Generator, ReportMatchesTheSimulatedJacksonNetwork) {

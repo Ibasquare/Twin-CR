@@ -62,8 +62,10 @@ co-simulation of power systems.
  * 'max_utilisation', and reports for each element the utilisation and the mean time in the element of an open
  * queueing network with Poisson sources (M/G/1 or M/M/c per element; exact product form, Jackson's theorem, when the
  * services are exponential). The IFM emits one batch per source at each coupling step rather than a Poisson stream:
- * with "coupling_step" the report also gives the time for an element to serve the batches of one step, which bounds
- * the delay added by the bursts.
+ * with "coupling_step" the generator also raises the buffers ('max_backlog_seconds', 'max_queue_messages',
+ * 'max_queue_bytes') that could not hold the messages of one step arriving at once, and the report gives the time for
+ * an element to serve the batches of one step, which bounds the delay added by the bursts. Every change is listed in
+ * the report under "adjusted_for_load", with the value that was drawn.
  */
 namespace ifm {
 
@@ -436,30 +438,50 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
         }
         if (routes.empty()) throw std::invalid_argument("Generator traffic: no source (give 'messages_per_second' by node type)");
 
-        // Capacity of the generated elements that would be loaded above max_utilisation
+        // Capacity of the generated elements that would be loaded above max_utilisation, then their buffers
         for (auto& element : elements) {
             if (!element.generated || !(element.load > 0) || !element.functions.contains("delay_function")) continue;
             json& queue = element.functions["delay_function"];
-            const generator::Service s = generator::serviceOf(queue, default_size);
-            if (!s.known || element.load * s.mean / s.servers <= max_utilisation) continue;
+            generator::Service s = generator::serviceOf(queue, default_size);
+            if (!s.known) continue;
             json change = {{"element", element.is_link ? element.a + " -> " + element.b : element.a}, {"offered_messages_per_second", element.load}};
-            if (s.by_rate) {
-                const double size = queue.value("message_size_bytes", default_size);
-                const double rate = generator::roundUpSignificant(element.load * size * 8.0 / (s.servers * max_utilisation), 2);
-                change["link_rate_bps"] = {{"drawn", queue.at("link_rate_bps")}, {"used", rate}};
-                queue["link_rate_bps"] = rate;
-            } else {
-                json& d = queue["service_time"];
-                const char* key = d.value("type", std::string()) == "fixed" ? "value" : "mean";
-                const double shift = d.contains("shift") && d.at("shift").is_number() ? d.at("shift").get<double>() : 0.0;
-                const double target = s.servers * max_utilisation / element.load;
-                if (target <= shift) throw std::invalid_argument("Generator: " + change.at("element").get<std::string>() + " cannot carry its load with the 'shift' of its service time");
-                const double scale = std::pow(10.0, 2 - static_cast<int>(std::floor(std::log10(target - shift))));
-                const double mean = std::floor((target - shift) * scale) / scale;   // rounded down: never above the target
-                change["service_time_" + std::string(key)] = {{"drawn", d.at(key)}, {"used", mean}};
-                d[key] = mean;
+            const size_t unchanged = change.size();
+            if (element.load * s.mean / s.servers > max_utilisation) {
+                if (s.by_rate) {
+                    const double size = queue.value("message_size_bytes", default_size);
+                    const double rate = generator::roundUpSignificant(element.load * size * 8.0 / (s.servers * max_utilisation), 2);
+                    change["link_rate_bps"] = {{"drawn", queue.at("link_rate_bps")}, {"used", rate}};
+                    queue["link_rate_bps"] = rate;
+                } else {
+                    json& d = queue["service_time"];
+                    const char* key = d.value("type", std::string()) == "fixed" ? "value" : "mean";
+                    const double shift = d.contains("shift") && d.at("shift").is_number() ? d.at("shift").get<double>() : 0.0;
+                    const double target = s.servers * max_utilisation / element.load;
+                    if (target <= shift) throw std::invalid_argument("Generator: " + change.at("element").get<std::string>() + " cannot carry its load with the 'shift' of its service time");
+                    const double scale = std::pow(10.0, 2 - static_cast<int>(std::floor(std::log10(target - shift))));
+                    const double mean = std::floor((target - shift) * scale) / scale;   // rounded down: never above the target
+                    change["service_time_" + std::string(key)] = {{"drawn", d.at(key)}, {"used", mean}};
+                    d[key] = mean;
+                }
+                s = generator::serviceOf(queue, default_size);
             }
-            adjustments.push_back(change);
+            if (coupling_step > 0) {
+                // The IFM emits the messages of a coupling step at one instant: at worst the element receives them all
+                // at once, so its buffer has to hold the work of one step (with four standard deviations of that work
+                // when the service time is random, and one message more so that a batch that fills the buffer exactly
+                // is not cut by rounding). A buffer drawn shorter would lose the end of every batch.
+                const double messages = element.load * coupling_step;
+                const double work = (messages + 1.0 + 4.0 * std::sqrt(messages * s.scv)) * s.mean / s.servers;
+                auto raise = [&queue, &change](const char* key, const json& needed) {
+                    if (!queue.contains(key) || !queue.at(key).is_number() || queue.at(key).get<double>() >= needed.get<double>()) return;
+                    change[key] = {{"drawn", queue.at(key)}, {"used", needed}};
+                    queue[key] = needed;
+                };
+                raise("max_backlog_seconds", generator::roundUpSignificant(work, 2));
+                raise("max_queue_messages", static_cast<int64_t>(std::ceil(messages)));
+                if (s.by_rate) raise("max_queue_bytes", static_cast<int64_t>(std::ceil((messages + 1.0) * queue.value("message_size_bytes", default_size))));
+            }
+            if (change.size() > unchanged) adjustments.push_back(change);
         }
     }
 

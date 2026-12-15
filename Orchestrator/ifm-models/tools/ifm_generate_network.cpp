@@ -69,8 +69,15 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "  %-20s %zu elements\n", profile.c_str(), count.get<size_t>());
         if (report.contains("summary")) {
             const auto& summary = report.at("summary");
+            size_t more_capacity = 0, larger_buffer = 0;
+            for (const auto& change : report.at("adjusted_for_load")) {
+                more_capacity += change.contains("link_rate_bps") || change.contains("service_time_mean") || change.contains("service_time_value");
+                larger_buffer += change.contains("max_backlog_seconds") || change.contains("max_queue_messages") || change.contains("max_queue_bytes");
+            }
             std::fprintf(stderr, "%zu sources, highest utilisation %.2f, %zu elements given more capacity for their load\n",
-                         summary.at("sources").get<size_t>(), summary.at("highest_utilisation").get<double>(), report.at("adjusted_for_load").size());
+                         summary.at("sources").get<size_t>(), summary.at("highest_utilisation").get<double>(), more_capacity);
+            if (larger_buffer > 0)
+                std::fprintf(stderr, "%zu elements given a larger buffer for the batches of a coupling step\n", larger_buffer);
             if (!summary.at("unstable_elements").empty())
                 std::fprintf(stderr, "WARNING: %zu elements cannot carry their load: %s\n", summary.at("unstable_elements").size(),
                              summary.at("unstable_elements").dump().c_str());

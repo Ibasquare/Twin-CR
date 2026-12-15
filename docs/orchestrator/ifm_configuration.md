@@ -245,7 +245,7 @@ configuration file from a graph and hints. `ifm_generate_network --profiles` lis
 | `generator.link_profiles`, `generator.node_profiles` | rules that assign a profile by name or node type |
 | `generator.default_link_profile`, `generator.default_node_profile` | profile of the elements no rule matches |
 | `generator.profiles` | user-defined profiles |
-| `generator.traffic` | declared traffic, to size the queues and report their load |
+| `generator.traffic` | declared traffic, to size the queues, and with `coupling_step` their buffers, and report their load |
 | `links_characteristics`, `nodes_characteristics` | explicit characteristics, as in section 3 |
 
 Details: [ifm_network_generator.md](ifm_network_generator.md).
