@@ -977,3 +977,147 @@ TEST(QueueHistory, OnlyWhatAFutureMessageCanSeeIsKept) {
     EXPECT_LE(largest, 2500u);
     EXPECT_EQ(q->served() + q->dropped(), 100000u);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Steady state: a queue with a declared load draws its delay from the closed form
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+struct BatchStats {
+    size_t sent = 0, lost = 0;
+    double sum = 0, largest = 0;
+    std::vector<double> delays;  // of the delivered messages, in processing order
+    double mean() const { return sum / static_cast<double>(sent - lost); }
+};
+
+/** 'per_step' messages at each integer instant of [from, to), as the orchestrator emits a coupling step. */
+BatchStats feedBatches(DelayFunction& q, int per_step, int from, int to) {
+    BatchStats stats;
+    for (int t = from; t < to; t++) {
+        for (int i = 0; i < per_step; i++) {
+            TestInfo info(static_cast<double>(t));
+            stats.sent++;
+            if (q.applyWithLoss(info)) {
+                stats.lost++;
+                continue;
+            }
+            const double delay = info.time_received - t;
+            stats.sum += delay;
+            stats.largest = std::max(stats.largest, delay);
+            stats.delays.push_back(delay);
+        }
+    }
+    return stats;
+}
+
+// 60-byte messages on 48 kbit/s: 10 ms each; 70 per second is a utilisation of 0.7
+const json kSteadyLink = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"offered_messages_per_second", 70}};
+const json kSteadyExponential = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"offered_messages_per_second", 70}};
+const double kLinkSojourn = 0.01 + 0.7 * 0.01 / 0.6;  // Pollaczek-Khinchine, constant service
+
+}  // namespace
+
+TEST(SteadyStateQueue, LinkRateWaitsWithTheUtilisation) {
+    auto q = makeQueue(kSteadyLink);
+    auto stats = feedBatches(*q, 70, 0, 2858);  // 200 000 messages, each second's batch at one instant
+    EXPECT_EQ(stats.lost, 0u);
+    const auto unhindered = std::count_if(stats.delays.begin(), stats.delays.end(), [](double d) { return std::abs(d - 0.01) < 1e-9; });
+    EXPECT_NEAR(static_cast<double>(unhindered) / static_cast<double>(stats.sent), 0.30, 0.01);
+    EXPECT_NEAR(stats.mean(), kLinkSojourn, 0.02 * kLinkSojourn);
+    EXPECT_EQ(q->state(100.0).at("mode"), "steady_state");
+}
+
+TEST(SteadyStateQueue, ExponentialServiceIsTheMM1Sojourn) {
+    auto q = makeQueue(kSteadyExponential);
+    auto stats = feedBatches(*q, 70, 0, 2858);
+    EXPECT_NEAR(stats.mean(), 0.01 / 0.3, 0.02 * 0.01 / 0.3);
+}
+
+TEST(SteadyStateQueue, SeveralServers) {
+    json config = kSteadyExponential;
+    config["servers"] = 3;
+    config["offered_messages_per_second"] = 210;
+    auto q = makeQueue(config);
+    auto stats = feedBatches(*q, 210, 0, 1000);
+    const double expected = 0.01 + steady::waitOf(0.01, 1.0, 3, 210.0)->mean;
+    EXPECT_NEAR(stats.mean(), expected, 0.02 * expected);
+}
+
+TEST(SteadyStateQueue, NeverLosesOnTheBuffer) {
+    json config = kSteadyLink;
+    config["max_backlog_seconds"] = 0.02;  // far below the batch of one step
+    auto q = makeQueue(config);
+    EXPECT_EQ(feedBatches(*q, 70, 0, 200).lost, 0u);
+}
+
+TEST(SteadyStateQueue, PropagationIsAdded) {
+    json with = kSteadyLink;
+    with["propagation_delay"] = 0.005;
+    auto a = makeQueue(kSteadyLink, 5), b = makeQueue(with, 5);
+    auto plain = feedBatches(*a, 70, 0, 50), delayed = feedBatches(*b, 70, 0, 50);
+    ASSERT_EQ(plain.delays.size(), delayed.delays.size());
+    for (size_t i = 0; i < plain.delays.size(); i++) ASSERT_NEAR(delayed.delays[i], plain.delays[i] + 0.005, 1e-12) << i;
+}
+
+TEST(SteadyStateQueue, NoClosedFormStaysSimulated) {
+    json plain = {{"type", "queue"}, {"service_time", {{"type", "gamma"}, {"mean", 0.01}, {"stddev", 0.005}}}};
+    json declared = plain;
+    declared["offered_messages_per_second"] = 70;
+    auto a = makeQueue(plain, 9), b = makeQueue(declared, 9);
+    EXPECT_EQ(b->state(0.0).at("mode"), "simulated");
+    auto x = feedBatches(*a, 70, 0, 100), y = feedBatches(*b, 70, 0, 100);
+    ASSERT_EQ(x.delays.size(), y.delays.size());
+    for (size_t i = 0; i < x.delays.size(); i++) ASSERT_DOUBLE_EQ(x.delays[i], y.delays[i]) << i;
+    // an overloaded element has no steady state either
+    json overloaded = kSteadyLink;
+    overloaded["offered_messages_per_second"] = 100;
+    EXPECT_EQ(makeQueue(overloaded)->state(0.0).at("mode"), "simulated");
+    // nor a link with sizes per class of message, whose mix the queue does not know
+    json classes = kSteadyLink;
+    classes["message_sizes_bytes"] = {{"TS", 30}};
+    EXPECT_EQ(makeQueue(classes)->state(0.0).at("mode"), "simulated");
+}
+
+TEST(SteadyStateQueue, ObservedUtilisationIsReported) {
+    auto q = makeQueue(kSteadyLink);  // 70 per second declared
+    feedBatches(*q, 140, 0, 100);     // twice as many arrive
+    EXPECT_GT(q->state(100.0).at("utilisation").get<double>(), 1.2);
+}
+
+TEST(SteadyStateQueue, WithoutTheKeyThereIsNoMode) {
+    auto q = makeQueue(json{{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}});
+    EXPECT_FALSE(q->state(0.0).contains("mode"));
+}
+
+TEST(SteadyStateQueue, FullDescriptionWithoutTheKeyLeavesTheMode) {
+    json description = kSteadyLink;
+    auto q = makeQueue(description);
+    json update = {{"type", "queue"}, {"update", true}, {"propagation_delay", 0.01}};
+    ASSERT_TRUE(q->reconfigure(update, description, 5.0, true));
+    description = update;
+    EXPECT_EQ(description.at("offered_messages_per_second"), 70);
+    EXPECT_EQ(q->state(5.0).at("mode"), "steady_state");
+    json full = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+    ASSERT_TRUE(q->reconfigure(full, description, 6.0, true));
+    EXPECT_FALSE(q->state(6.0).contains("mode"));
+}
+
+TEST(SteadyStateQueue, DumpAndRestore) {
+    auto q = makeQueue(kSteadyExponential, 21);
+    feedBatches(*q, 70, 0, 72);
+    std::shared_ptr<DelayFunction> base = q;
+    auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    auto x = feedBatches(*q, 70, 72, 144), y = feedBatches(*restored, 70, 72, 144);
+    ASSERT_EQ(x.delays.size(), y.delays.size());
+    for (size_t i = 0; i < x.delays.size(); i++) ASSERT_DOUBLE_EQ(x.delays[i], y.delays[i]) << i;
+    EXPECT_EQ(q->state(144.0), restored->state(144.0));
+}
+
+TEST(SteadyStateQueue, RejectsANonPositiveLoad) {
+    json config = kSteadyLink;
+    config["offered_messages_per_second"] = 0;
+    EXPECT_THROW(makeQueue(config), std::invalid_argument);
+    config["offered_messages_per_second"] = -3;
+    EXPECT_THROW(makeQueue(config), std::invalid_argument);
+}

@@ -191,6 +191,11 @@
               "exclusiveMinimum": 0,
               "default": 60
             },
+            "offered_messages_per_second": {
+              "type": "number",
+              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form",
+              "exclusiveMinimum": 0
+            },
             "reset": {
               "type": "boolean",
               "description": "Start from an empty queue, instead of keeping the messages of the queue the element has",
@@ -323,6 +328,11 @@
               "description": "How long the past of the queue is kept (s), when the send times of the messages do not bound it",
               "exclusiveMinimum": 0,
               "default": 60
+            },
+            "offered_messages_per_second": {
+              "type": "number",
+              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form",
+              "exclusiveMinimum": 0
             },
             "reset": {
               "type": "boolean",
@@ -555,6 +565,14 @@
                 "null"
               ],
               "description": "How long the past of the queue is kept (s), when the send times of the messages do not bound it; null removes it",
+              "exclusiveMinimum": 0
+            },
+            "offered_messages_per_second": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form; null removes it",
               "exclusiveMinimum": 0
             },
             "relative_times": {

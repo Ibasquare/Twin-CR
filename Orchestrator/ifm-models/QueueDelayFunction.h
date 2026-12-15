@@ -12,6 +12,7 @@ co-simulation of power systems.
 #include "ContingencyPatterns.h"
 #include "DelayFunctions.h"
 #include "QueueingProcesses.h"
+#include "QueueSteadyState.h"
 #include "RelativeTimes.h"
 #include "StochasticProcesses.h"
 
@@ -22,8 +23,10 @@ co-simulation of power systems.
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -48,10 +51,19 @@ co-simulation of power systems.
  *    "max_backlog_seconds": 2.0,                            // optional: buffer as seconds of work, background included
  *    "max_queue_bytes": 16000,                              // optional: the same buffer in bytes (constant link rate)
  *    "background_load": {"type": "ramp", "start": 40, "end": 50, "from": 0, "to": 1.5},  // optional, single server
- *    "fluid_step": 0.01, "history_window": 60}
+ *    "fluid_step": 0.01, "history_window": 60,
+ *    "offered_messages_per_second": 84}                     // optional: declared load, see "Steady state" below
  *
  * A message is lost (applyWithLoss returns true) when it finds 'max_queue_messages' messages in the element or when
  * the work ahead of it plus its own service exceeds the buffer ('max_backlog_seconds', 'max_queue_bytes').
+ *
+ * Steady state. With 'offered_messages_per_second', an element whose wait has a closed form under that load (an
+ * exponential service with a constant mean and no shift, or a constant link rate with one message size on one
+ * server, at a utilisation below 1) does not schedule its messages: each one waits with the probability of the
+ * closed form, for an exponential time, then takes its own service and the propagation (QueueSteadyState.h). This is
+ * the sojourn of an M/M/1 or M/M/c queue, and for a constant service it has the exact mean and probability of
+ * waiting. No message is lost by the buffer in this mode. An element without a closed form is simulated as if the
+ * key were absent.
  *
  * Message sizes. 'message_sizes_bytes' gives a size per class of message; a class is a TASE.2 signalisation type
  * ("TS", "TC", "TVC", "TM", "CG") or a kind ("measurement", "control"). A message takes the size of its signalisation
@@ -86,6 +98,7 @@ class QueueDelay: public DelayFunction {
         }
 
         bool applyWithLoss(InformationReceived& info) override {
+            if (p_.steady) return applySteadyState(info);
             const double arrival = info.time_received;
             first_arrival_ = std::min(first_arrival_, arrival);
             if (arrival > latest_arrival_) latest_arrival_ = arrival;
@@ -223,6 +236,7 @@ class QueueDelay: public DelayFunction {
             };
             if (background_) s["background_backlog_seconds"] = last_backlog_;
             if (reconfigurations_ > 0) s["live_changes"] = reconfigurations_;
+            if (p_.offered_rate > 0) s["mode"] = p_.steady ? "steady_state" : "simulated";
             return s;
         }
 
@@ -262,6 +276,11 @@ class QueueDelay: public DelayFunction {
             double history_window = 60.0;
             std::optional<TimeFunction> background;
             double fluid_step = 0.01;
+            double offered_rate = 0.0;      // 'offered_messages_per_second': declared load, 0 when not given
+            bool steady = false;            // the nominal description has a closed-form wait (see steadyState)
+            double wait_probability = 0.0;  // of the closed form: probability that a message waits
+            double conditional_wait = 0.0;  // and its mean wait when it does
+            double simulate_until = -std::numeric_limits<double>::infinity();
 
             static Parameters parse(const nlohmann::json& j) {
                 Parameters p;
@@ -330,13 +349,51 @@ class QueueDelay: public DelayFunction {
                     if (p.background->minValue() < 0) throw std::invalid_argument("Background load must be non-negative");
                     if (p.fluid_step <= 0) throw std::invalid_argument("Background load: 'fluid_step' must be positive");
                 }
+                if (j.contains("offered_messages_per_second")) {
+                    p.offered_rate = j.at("offered_messages_per_second").get<double>();
+                    if (!(p.offered_rate > 0)) throw std::invalid_argument("Delay function 'queue': 'offered_messages_per_second' must be positive");
+                    p.steadyState(j);
+                }
                 return p;
+            }
+
+            /**
+             * Closed-form wait of the element under its declared load, when its nominal description has one: an
+             * exponential service with a constant mean and no shift (any number of servers), or a constant link rate
+             * with one message size on one server. Any other element, and one that cannot keep up with its load, is
+             * simulated message by message.
+             */
+            void steadyState(const nlohmann::json& j) {
+                double mean = 0.0, scv = 0.0;
+                if (service_time) {
+                    const auto exponential = service_time->plainExponentialMean();
+                    if (!exponential) return;
+                    mean = *exponential;
+                    scv = 1.0;
+                } else {
+                    const auto rate = nominalNumber(j, "link_rate_bps");
+                    if (!rate || !uniform_size || servers != 1) return;
+                    mean = size_bytes[0] * 8.0 / *rate;
+                }
+                const auto wait = steady::waitOf(mean, scv, servers, offered_rate);
+                if (!wait) return;
+                steady = true;
+                wait_probability = wait->probability;
+                conditional_wait = wait->probability > 0 ? wait->mean / wait->probability : 0.0;
+            }
+
+            /** Value of 'key' when no pattern acts on the queue (a pattern records it under "_nominal"); none if it varies in time. */
+            static std::optional<double> nominalNumber(const nlohmann::json& j, const char* key) {
+                if (j.contains("_nominal") && j.at("_nominal").contains(key) && j.at("_nominal").at(key).is_number()) return j.at("_nominal").at(key).get<double>();
+                if (j.contains(key) && j.at(key).is_number()) return j.at(key).get<double>();
+                return std::nullopt;
             }
 
             template<class Archive>
             void serialize(Archive& ar) {
                 ar(link_rate_bps, size_bytes, service_seconds, uniform_size, constant_rate, service_time, servers, propagation,
-                   max_queue_messages, max_backlog_seconds, history_window, background, fluid_step);
+                   max_queue_messages, max_backlog_seconds, history_window, background, fluid_step,
+                   offered_rate, steady, wait_probability, conditional_wait, simulate_until);
             }
         };
 
@@ -360,6 +417,28 @@ class QueueDelay: public DelayFunction {
                 return p_.size_bytes[c] * 8.0 / (*p_.link_rate_bps)(t);
             }
             return p_.service_time->sample(rng_, t);
+        }
+
+        /**
+         * Delay of a message drawn from the steady state of the element: it waits with the probability of the closed
+         * form, for an exponential time, then takes its own service and the propagation. Nothing is scheduled and no
+         * message is lost by the buffer.
+         */
+        bool applySteadyState(InformationReceived& info) {
+            const double arrival = info.time_received;
+            first_arrival_ = std::min(first_arrival_, arrival);
+            if (arrival > latest_arrival_) latest_arrival_ = arrival;
+            double u;
+            do {
+                u = std::uniform_real_distribution<double>(0.0, 1.0)(rng_);
+            } while (u <= 0.0);
+            const double wait = u < p_.wait_probability ? -p_.conditional_wait * std::log(u / p_.wait_probability) : 0.0;
+            const double service = serviceTime(info, arrival);
+            served_++;
+            busy_time_ += service;
+            const double departure = arrival + wait + service;
+            info.time_received = departure + p_.propagation(departure);
+            return false;
         }
 
         /**
