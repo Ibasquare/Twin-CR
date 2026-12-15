@@ -10,6 +10,8 @@ const COLUMN_TO_CONTROL_KIND: Record<string, string> = {
   target_p: "P",
   target_q: "Q",
   target_v: "V",
+  p0: "P",  // Loads (and boundary lines): their setpoints are p0/q0, not target_p/target_q
+  q0: "Q",
   open: "state",
 };
 

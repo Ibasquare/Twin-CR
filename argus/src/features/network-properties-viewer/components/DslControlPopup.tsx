@@ -35,8 +35,16 @@ interface GroupExecutionState {
   rampEnd: string;
 }
 
+// The reason given by the DSL server ({"status": "<reason>"}, e.g. a syntax error), else the whole error
+function errorReason(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  const status = text.match(/"status"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  return status ? status[1].replace(/\\"/g, '"') : text;
+}
+
+// A delay from now, as written after "after" in the DSL (e.g. "after 5 seconds, ...")
 function nowPlusSecs(s: number): string {
-  return `now + ${s} seconds`;
+  return `${s} seconds`;
 }
 
 export const DslControlPopup: Component<DslControlPopupProps> = (props) => {
@@ -83,8 +91,8 @@ export const DslControlPopup: Component<DslControlPopupProps> = (props) => {
   // Only for commands that haven't been manually edited
   const buildDslText = (baseDslText: string, state: GroupExecutionState): string => {
     if (state.mode === "now") return baseDslText;
-    if (state.mode === "at") return `at ${state.atTime}, ${baseDslText}`;
-    if (state.mode === "ramp") return `at [${state.rampStart}, ${state.rampEnd}] with law "linear", ${baseDslText}`;
+    if (state.mode === "at") return `after ${state.atTime}, ${baseDslText}`;
+    if (state.mode === "ramp") return `after [${state.rampStart}, ${state.rampEnd}] with law linear, ${baseDslText}`;
     return baseDslText;
   };
 
@@ -184,7 +192,7 @@ export const DslControlPopup: Component<DslControlPopupProps> = (props) => {
           .filter((g) => g.commands.length > 0)
         );
       } catch (e) {
-        setResults((prev) => ({ ...prev, [command.id]: { commandId: command.id, status: "error", message: String(e) } }));
+        setResults((prev) => ({ ...prev, [command.id]: { commandId: command.id, status: "error", message: errorReason(e) } }));
       }
     }
 
@@ -248,7 +256,7 @@ export const DslControlPopup: Component<DslControlPopupProps> = (props) => {
                             class="text-xs bg-[var(--pre-bg)] border border-[var(--pre-border)] rounded px-2 py-1 text-[var(--code-text)] focus:outline-none focus:border-[var(--links)]"
                           >
                             <option value="now">Execute now</option>
-                            <option value="at">Schedule for</option>
+                            <option value="at">Schedule after</option>
                             <option value="ramp">Ramp</option>
                           </select>
                           <Show when={state()?.mode === "at"}>
@@ -290,7 +298,7 @@ export const DslControlPopup: Component<DslControlPopupProps> = (props) => {
                             const isSelected = () => selected().has(command.id);
                             return (
                               <div
-                                class={`flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors select-none ${
+                                class={`flex flex-wrap items-center gap-x-2 px-3 py-2 cursor-pointer transition-colors select-none ${
                                   isSelected() ? "bg-[var(--links)] bg-opacity-10" : "hover:bg-[var(--theme-hover)]"
                                 }`}
                                 onClick={(e) => handleSelect(command.id, e)}
@@ -312,6 +320,11 @@ export const DslControlPopup: Component<DslControlPopupProps> = (props) => {
                                   onClick={(e) => e.stopPropagation()}
                                   class="flex-1 text-xs font-mono bg-transparent border-none outline-none text-[var(--code-text)] focus:bg-[var(--pre-bg)] focus:px-1 rounded transition-all"
                                 />
+                                <Show when={result()?.status === "error"}>
+                                  <div class="basis-full pl-5 pt-1 text-[11px] text-[var(--warning-icon)] break-words select-text">
+                                    {result()?.message}
+                                  </div>
+                                </Show>
                               </div>
                             );
                           }}

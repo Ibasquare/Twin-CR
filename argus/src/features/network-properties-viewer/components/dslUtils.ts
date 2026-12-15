@@ -36,7 +36,8 @@ export function generateDslCommand(
     // componentType e.g. "switch"
     return `${verb} ${componentType} "${rowId}";`;
   }
-  return `set ${componentType} "${rowId}" to ${newValue} ${toDslKind(column)};`;
+  // componentType e.g. "load"
+  return `set ${componentType} "${rowId}" input "${toDslKind(column)}" to ${newValue};`;
 }
 
 export function editsToCommands(
