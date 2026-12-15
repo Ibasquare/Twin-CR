@@ -10,6 +10,7 @@ import { useAppMode } from "@/hooks/useAppMode";
 import { useControllability } from "./useControllability";
 import { createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { EstimVariable, MappingItem, MappingService } from "@/services/mapping";
+import { ValueType } from "@/services/mapping/types";
 import { backendGet, backendPost } from "@/services/backend";
 import { DynamicKind, ElementRowsResponse, ElementSchemaResponse } from "../types";
 import { Effect, Schedule } from "effect";
@@ -24,7 +25,7 @@ export function useElementData(
   getVisibleIds?: () => string[], // optional — scopes telemetry to visible rows
 ) {
   const [mode] = useAppMode();
-  const { checkControllability, isControllable } = useControllability();
+  const { checkControllability, isControllable, controllability } = useControllability();
   const [mappingItems, setMappingItems] = createSignal<MappingItem[]>([]);
   const [estimItems, setEstimItems] = createSignal<EstimVariable[]>([]);
   const [isMappingLoading, setIsMappingLoading] = createSignal(false);
@@ -77,15 +78,24 @@ export function useElementData(
     if (!s) return [];
     const rowIds = new Set(getElementIds?.() ?? s.ids);
 
-    const mappingKinds = [...new Map(
-      mappingItems()
-        .filter((i) => rowIds.has(i.equipmentId))
-        .map((i) => [`${i.kind}__${i.side ?? ""}`, { kind: i.kind, side: i.side ?? null }])
-    ).values()].map(({ kind, side }) => ({
+    // The value type of a kind is kept only if all its entries agree on it
+    const mappingKindsByKey = new Map<string, { kind: string; side: string | null; valueType?: ValueType }>();
+    for (const i of mappingItems()) {
+      if (!rowIds.has(i.equipmentId)) continue;
+      const key = `${i.kind}__${i.side ?? ""}`;
+      const existing = mappingKindsByKey.get(key);
+      if (!existing) {
+        mappingKindsByKey.set(key, { kind: i.kind, side: i.side ?? null, valueType: i.value_type });
+      } else if (existing.valueType !== i.value_type) {
+        existing.valueType = undefined;
+      }
+    }
+    const mappingKinds = [...mappingKindsByKey.values()].map(({ kind, side, valueType }) => ({
       kind,
       side,
       source: "mapping" as const,
       field: `__dynamic_mapping__${kind}${side ? `__${side}` : ""}`,
+      valueType,
     }));
 
     const estimKinds = mode() === Mode.Scada ? [...new Map(
@@ -134,5 +144,6 @@ export function useElementData(
     mode, schema, allRows, isMappingLoading,
     dynamicKinds,
     isControllable,
+    controllability,  // To refresh the cell styles once it is known
   };
 }

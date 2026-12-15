@@ -13,8 +13,17 @@ import { Dialog } from "@kobalte/core/dialog";
 import { openInCentral } from "@/utils/openInCentral";
 import { NetworkPropertiesPanel, CustomColumn, defaultComponentTypeConfig, ElementSchemaResponse } from "../types";
 import { backendGet } from "@/services/backend";
+import { isTechnicalType, TECHNICAL_TYPES_DESCRIPTION } from "../dynamicModelLinks";
 
 const STORAGE_KEY = "network_properties_explorer_items";
+const SHOW_TECHNICAL_KEY = "network_properties_explorer_show_technical";
+
+interface ComponentTypeSummary {
+  type: string;
+  size: number;
+  dynamic_model: boolean;  // A library of Dynawo dynamic models (e.g. DYNModelOmegaRef), not a network component type
+}
+
 
 const loadPanels = (): NetworkPropertiesPanel[] => {
   try {
@@ -53,12 +62,25 @@ export const NetworkPropertiesExplorer: Component = () => {
     customColumns: [], newColName: "", newColExpr: "", editingIndex: null, exprError: null,
   });
 
-  const [componentTypes] = createResource(() => backendGet<string[]>("/network/component-types"));
+  const [showTechnical, setShowTechnical] = createSignal(localStorage.getItem(SHOW_TECHNICAL_KEY) === "true");
+  const toggleShowTechnical = () => {
+    setShowTechnical(!showTechnical());
+    localStorage.setItem(SHOW_TECHNICAL_KEY, String(showTechnical()));
+  };
 
-  const filteredTypes = () =>
-    (componentTypes() ?? []).filter((t) =>
-      t.toLowerCase().includes(typeSearch().toLowerCase())
-    );
+  const [componentTypes] = createResource(() => backendGet<ComponentTypeSummary[]>("/network/component-type-list"));
+
+  // The non-empty types matching the filter, sorted, network ones first then the dynamic models
+  const typeGroups = () => {
+    const types = (componentTypes() ?? [])
+      .filter((t) => t.size > 0 && (showTechnical() || !isTechnicalType(t.type)))
+      .filter((t) => t.type.toLowerCase().includes(typeSearch().toLowerCase()))
+      .sort((a, b) => a.type.localeCompare(b.type));
+    return [
+      { label: "Network (IIDM)", types: types.filter((t) => !t.dynamic_model) },
+      { label: "Dynamic models (Dynawo)", types: types.filter((t) => t.dynamic_model) },
+    ].filter((group) => group.types.length > 0);
+  };
 
   const filteredPanels = () =>
     panels().filter((p) =>
@@ -315,22 +337,37 @@ export const NetworkPropertiesExplorer: Component = () => {
                 <Show when={!componentTypes.loading} fallback={
                   <div class="p-4 text-center text-sm opacity-50">Loading...</div>
                 }>
-                  <For each={filteredTypes()}>
-                    {(type) => (
-                      <div
-                        class={`px-3 py-2 text-sm cursor-pointer font-mono transition-colors ${
-                          selectedType() === type
-                            ? "bg-[var(--links)] text-white"
-                            : "hover:bg-[var(--theme-hover)] text-[var(--fg)]"
-                        }`}
-                        onClick={() => setSelectedType(type)}
-                      >
-                        {type}
-                      </div>
+                  <For each={typeGroups()}>
+                    {(group) => (
+                      <>
+                        <div class="sticky top-0 px-3 py-1 text-[10px] font-semibold uppercase tracking-wide bg-[var(--popover-bg)] border-b border-[var(--border)] opacity-70">
+                          {group.label}
+                        </div>
+                        <For each={group.types}>
+                          {(t) => (
+                            <div
+                              class={`flex items-center justify-between px-3 py-2 text-sm cursor-pointer font-mono transition-colors ${
+                                selectedType() === t.type
+                                  ? "bg-[var(--links)] text-white"
+                                  : "hover:bg-[var(--theme-hover)] text-[var(--fg)]"
+                              }`}
+                              onClick={() => setSelectedType(t.type)}
+                              onDblClick={() => { setSelectedType(t.type); handleCreate(); }}
+                            >
+                              <span>{t.type}</span>
+                              <span class="text-[10px] opacity-50">{t.size}</span>
+                            </div>
+                          )}
+                        </For>
+                      </>
                     )}
                   </For>
                 </Show>
               </div>
+              <label class="flex items-center gap-2 -mt-3 mb-5 text-xs cursor-pointer opacity-70" title={TECHNICAL_TYPES_DESCRIPTION}>
+                <input type="checkbox" checked={showTechnical()} onChange={toggleShowTechnical} class="accent-[var(--links)]" />
+                Show technical tables
+              </label>
 
               <div class="flex justify-end gap-3">
                 <button onClick={() => setCreateOpen(false)} class="px-4 py-2 text-sm font-medium rounded-md border border-[var(--border)] bg-[var(--search-btn-bg)] hover:bg-[var(--theme-hover)] transition-colors">Cancel</button>

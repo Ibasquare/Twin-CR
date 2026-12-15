@@ -26,9 +26,11 @@ import io.nats.client.Message;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeoutException;
 
 public abstract class ControlSenderCommon {
@@ -36,6 +38,7 @@ public abstract class ControlSenderCommon {
     @JsonIgnoreProperties(ignoreUnknown = true)
     static class EquipmentEntry {
         public String equipmentId;
+        public String model;  // Dynamic model, the element of the purely dynamic models (no equipmentId, e.g. DYNModelOmegaRef)
         public String kind;
         public String id;
     }
@@ -65,6 +68,7 @@ public abstract class ControlSenderCommon {
     }
 
     protected final Map<Key, String> idMap = new HashMap<>();
+    private final Map<String, Set<String>> kindsById = new HashMap<>();
     private final Connection nats;
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -75,8 +79,9 @@ public abstract class ControlSenderCommon {
         List<EquipmentEntry> entries = mapper.readValue(json, new TypeReference<List<EquipmentEntry>>() {});
 
         for (EquipmentEntry e : entries) {
-            Key k = new Key(e.equipmentId, e.kind);
-            idMap.put(k, e.id);
+            String elementId = e.equipmentId != null ? e.equipmentId : e.model;
+            idMap.put(new Key(elementId, e.kind), e.id);
+            kindsById.computeIfAbsent(elementId, k -> new LinkedHashSet<>()).add(e.kind);
         }
     }
 
@@ -111,6 +116,11 @@ public abstract class ControlSenderCommon {
         }
 
         sendControl(id, value, requester);
+    }
+
+    // Control kinds of an element (equipment id, or model id of a purely dynamic model)
+    public Set<String> controlKinds(String equipmentId) {
+        return kindsById.getOrDefault(equipmentId, Set.of());
     }
 
     public abstract boolean isControllable(String equipmentId, String kind);

@@ -15,7 +15,10 @@ export interface MappingItem {
   id: string;
   factor: number;
   side: string | null;
+  value_type?: ValueType;  // Unknown if absent
 }
+
+export type ValueType = "bool" | "int" | "double";
 
 export interface MappingState {
   readonly data: MappingItem[];

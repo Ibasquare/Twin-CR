@@ -6,7 +6,7 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { createSignal, createMemo, Show, type Component, createEffect, onCleanup, onMount } from "solid-js";
+import { createSignal, createMemo, createResource, For, Show, type Component, createEffect, onCleanup, onMount } from "solid-js";
 import { Mode } from "@/services/app-mode";
 import { ScadaControlPopup } from "./ScadaControlPopup";
 import { DslControlPopup } from "./DslControlPopup";
@@ -17,6 +17,7 @@ import { agGridCustomTheme } from "@/styles/agGridCustomTheme";
 import { Dialog } from "@kobalte/core/dialog";
 import { FiX } from "solid-icons/fi";
 import { usePendingEdits } from "../hooks/usePendingEdits";
+import { fetchRelatedDynamicModels, isTechnicalType, openElementsTable } from "../dynamicModelLinks";
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -47,13 +48,22 @@ export const SingleElementPopup: Component<SingleElementPopupProps> = (props) =>
 
   const {
     mode, schema, allRows, isMappingLoading,
-    dynamicKinds, isControllable,
+    dynamicKinds, isControllable, controllability,
   } = useElementData(
     () => props.componentType,
     applyBatchUpdate,
     () => [props.elementId],
   );
   const { pendingEdits, committedEdits, addEdit, commitEdit, clearEdits, hasEdits } = usePendingEdits();
+
+  // Its Dynawo dynamic models, and the ones connected to it (e.g. its OmegaRef), each opened in the table of its library
+  // (the technical ones, e.g. the updatable parameters, hidden)
+  const [relatedModels] = createResource(() => props.elementId, (id) =>
+    fetchRelatedDynamicModels(id).then((models) => models.filter((m) => !isTechnicalType(m.lib))).catch(() => []));
+  const openModel = (model: string, lib: string) => {
+    props.onClose();
+    openElementsTable(lib, [model], `${model} — ${lib}`);
+  };
 
   // Show AG Grid loading overlay when ressources are being loaded
   createEffect(() => {
@@ -99,7 +109,7 @@ export const SingleElementPopup: Component<SingleElementPopupProps> = (props) =>
     return [...(idRow ? [idRow] : []), ...dynRows, ...otherRows];
   });
 
-  const dslCommands = createMemo(() => editsToCommands(pendingEdits(), props.componentType));
+  const dslCommands = createMemo(() => editsToCommands(pendingEdits(), props.componentType, schema()?.dynamic_model ?? false));
 
   const handleCommit = () => {
     if (mode() === Mode.Scada) {
@@ -208,9 +218,10 @@ export const SingleElementPopup: Component<SingleElementPopupProps> = (props) =>
     gridApi.refreshCells({ force: true });  // Force cellclass recompute once controllability is loaded
   });
 
-  // Refresh cell styles when edits change
+  // Refresh cell styles when edits change, or once the controllability is known
   createEffect(() => {
     pendingEdits();
+    controllability();
     gridApi?.refreshCells({ force: true });
   });
 
@@ -252,8 +263,27 @@ export const SingleElementPopup: Component<SingleElementPopupProps> = (props) =>
 
               <div
                 ref={containerRef}
-                class="flex-1 w-full"
+                class="flex-1 w-full overflow-y-auto"
               />
+
+              <Show when={(relatedModels() ?? []).length > 0}>
+                <div class="px-4 py-2 border-t border-[var(--border)] shrink-0">
+                  <div class="text-[10px] font-semibold uppercase tracking-wide opacity-60 mb-1">Dynamic models</div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <For each={relatedModels()}>
+                      {(m) => (
+                        <button
+                          onClick={() => openModel(m.model, m.lib)}
+                          class="max-w-full truncate px-2 py-1 text-xs font-mono text-left rounded border border-[var(--border)] hover:bg-[var(--theme-hover)] hover:text-[var(--links)] transition-colors"
+                          title={`${m.model} (${m.lib}): ${m.own ? "dynamic model of" : "connected to"} ${props.elementId}`}
+                        >
+                          {m.model} <span class="opacity-50">{m.lib}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              </Show>
             </Dialog.Content>
           </div>
         </Dialog.Portal>

@@ -134,6 +134,20 @@ public class ConfigCommon implements Runnable {
         return materializeFromClickHouse(relPath);
     }
 
+    public Path jobFilePath() {
+        return getPathFromConfig("job_file");
+    }
+
+    // Resolve a path referenced by an input file (e.g. a .dyd referenced by the jobs file), so relative to that file
+    public Path resolveReferencedFile(String referencingFile, String relPath) {
+        String referencingPath = config().getString("input_files." + referencingFile);
+        if (referencingPath == null) {
+            throw new IllegalStateException("Missing 'input_files." + referencingFile + "' in config");
+        }
+        Path parent = Paths.get(referencingPath).getParent();
+        return resolveInputFile(parent == null ? relPath : parent.resolve(relPath).toString());
+    }
+
     public Optional<Path> cycosimConfigPath() {
         try {
             return Optional.of(getPathFromConfig("cycosim_integration_file"));

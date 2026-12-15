@@ -10,6 +10,15 @@ co-simulation of power systems.
   background-color: var(--warning-bg) !important;
 }
 
+/* An input: tinted, with a mark on its left edge */
 .ag-cell-editable-custom {
-  background-color: color-mix(in srgb, var(--links) 8%, transparent) !important;
+  background-color: color-mix(in srgb, var(--links) 12%, transparent) !important;
+  box-shadow: inset 2px 0 0 var(--links);
+}
+
+/* Opens other elements on double-click (e.g. the elements connected to a dynamic model) */
+.ag-cell-link {
+  color: var(--links);
+  text-decoration: underline dotted;
+  cursor: pointer;
 }

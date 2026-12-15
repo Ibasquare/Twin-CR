@@ -10,7 +10,9 @@
 # Rules for generating variables list for the generation of configuration files (dynawo_output, dynawo curves, ...)
 # -----
 #  Rules can be read as a dictionary (iidm_class, dynawo model) : {mapping: pattern, factor: float}
-#    with an optional 'publish_on_change: true' (TS): the game master output is only published when its value changes
+#    with an optional 'publish_on_change: true' (TS): the game master output is only published when its value changes,
+#    and an optional 'value_type' (bool, int or double) overriding the valueType of the variable in the model .desc.xml
+#    (e.g. a boolean stored as a double by a C++ model), written in the game master outputs for display
 #  Dynawo models can be defined:
 #    1. in the IIDM, and not redefined in DYD file -> default Component model in Model NETWORK
 #    2. in the IIDM, and be redefined in DYD (through static_id)

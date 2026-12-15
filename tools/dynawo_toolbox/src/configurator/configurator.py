@@ -273,7 +273,7 @@ class Configurator:
             self._generate_variables()
 
         keep_keys = ["equipmentId", "model_lib", "kind", "side", "id", "dynawo_id", "topic", "factor", "substation", "voltage_level",
-                     "publish_on_change"]
+                     "publish_on_change", "value_type"]
         filtered_outputs = []
         for item in self._outputs_variables:
             dynawo_output = {k: v for k, v in item.items() if k in keep_keys}
@@ -498,6 +498,10 @@ class Configurator:
                                 "is_parameter": is_parameter}
                     if var_type is not None:  # Type only included for extvars, not all variables
                         variable["type"] = var_type
+                    if in_or_out == InOrOut.OUT:
+                        desc_type = next((v.get("valueType") for v in model_data_variables if v["name"] == var_name), None)
+                        if desc_type is not None:
+                            variable["value_type"] = desc_type.lower()  # bool, int or double
 
             # Inference of kind and side
             if variable is not None:
@@ -532,6 +536,8 @@ class Configurator:
                 variable["factor"] = factor
                 if in_or_out == InOrOut.OUT and rule.get("publish_on_change", False) == True:
                     variable["publish_on_change"] = True
+                if in_or_out == InOrOut.OUT and "value_type" in rule:  # e.g. a boolean stored as a double by a C++ model
+                    variable["value_type"] = rule["value_type"]
                 model_variables.append(variable)
         # Check duplication errors
         non_uniques = [k for (k, v) in Counter([v["id"] for v in model_variables]).items() if v > 1]

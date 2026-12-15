@@ -36,5 +36,5 @@ export function useControllability() {
   const isControllable = (equipmentId: string, column: string): boolean =>
     controllability()[equipmentId]?.includes(column) ?? false;
 
-  return { checkControllability, isControllable };
+  return { checkControllability, isControllable, controllability };
 }

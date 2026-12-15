@@ -46,6 +46,11 @@
         "type": "number",
         "description": "Initial last published value for publish_on_change (the first value is published if it differs). If absent, the first value is always published"
       },
+      "value_type": {
+        "type": "string",
+        "enum": ["bool", "int", "double"],
+        "description": "Type of the value, for display (e.g. a boolean shown as such rather than as 0/1). Unknown if absent"
+      },
       "simulator": {
         "type": "string",
         "enum": ["dynawo", "asset_simulator"],

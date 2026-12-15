@@ -1,6 +1,7 @@
 [
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g01",
         "kind": "P",
         "voltage_level": "BG01__15",
@@ -14,6 +15,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g01",
         "kind": "PmPu",
         "voltage_level": "BG01__15",
@@ -27,6 +29,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g01",
         "kind": "Q",
         "voltage_level": "BG01__15",
@@ -40,6 +43,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g02",
         "kind": "P",
         "voltage_level": "BG02__15",
@@ -53,6 +57,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g02",
         "kind": "PmPu",
         "voltage_level": "BG02__15",
@@ -66,6 +71,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g02",
         "kind": "Q",
         "voltage_level": "BG02__15",
@@ -79,6 +85,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g03",
         "kind": "P",
         "voltage_level": "BG03__15",
@@ -92,6 +99,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g03",
         "kind": "PmPu",
         "voltage_level": "BG03__15",
@@ -105,6 +113,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g03",
         "kind": "Q",
         "voltage_level": "BG03__15",
@@ -118,6 +127,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g04",
         "kind": "P",
         "voltage_level": "BG04__15",
@@ -131,6 +141,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g04",
         "kind": "PmPu",
         "voltage_level": "BG04__15",
@@ -144,6 +155,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g04",
         "kind": "Q",
         "voltage_level": "BG04__15",
@@ -157,6 +169,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g05",
         "kind": "P",
         "voltage_level": "BG05__15",
@@ -170,6 +183,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g05",
         "kind": "PmPu",
         "voltage_level": "BG05__15",
@@ -183,6 +197,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g05",
         "kind": "Q",
         "voltage_level": "BG05__15",
@@ -196,6 +211,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g06",
         "kind": "P",
         "voltage_level": "BG06__15",
@@ -209,6 +225,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g06",
         "kind": "PmPu",
         "voltage_level": "BG06__15",
@@ -222,6 +239,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g06",
         "kind": "Q",
         "voltage_level": "BG06__15",
@@ -235,6 +253,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g07",
         "kind": "P",
         "voltage_level": "BG07__15",
@@ -248,6 +267,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g07",
         "kind": "PmPu",
         "voltage_level": "BG07__15",
@@ -261,6 +281,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g07",
         "kind": "Q",
         "voltage_level": "BG07__15",
@@ -274,6 +295,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g08",
         "kind": "P",
         "voltage_level": "BG08__15",
@@ -287,6 +309,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g08",
         "kind": "PmPu",
         "voltage_level": "BG08__15",
@@ -300,6 +323,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g08",
         "kind": "Q",
         "voltage_level": "BG08__15",
@@ -313,6 +337,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g09",
         "kind": "P",
         "voltage_level": "BG09__15",
@@ -326,6 +351,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g09",
         "kind": "PmPu",
         "voltage_level": "BG09__15",
@@ -339,6 +365,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g09",
         "kind": "Q",
         "voltage_level": "BG09__15",
@@ -352,6 +379,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g10",
         "kind": "P",
         "voltage_level": "BG10__15",
@@ -365,6 +393,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g10",
         "kind": "PmPu",
         "voltage_level": "BG10__15",
@@ -378,6 +407,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g10",
         "kind": "Q",
         "voltage_level": "BG10__15",
@@ -391,6 +421,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g11",
         "kind": "P",
         "voltage_level": "BG11__15",
@@ -404,6 +435,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g11",
         "kind": "PmPu",
         "voltage_level": "BG11__15",
@@ -417,6 +449,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g11",
         "kind": "Q",
         "voltage_level": "BG11__15",
@@ -430,6 +463,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g12",
         "kind": "P",
         "voltage_level": "BG12__15",
@@ -443,6 +477,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g12",
         "kind": "PmPu",
         "voltage_level": "BG12__15",
@@ -456,6 +491,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g12",
         "kind": "Q",
         "voltage_level": "BG12__15",
@@ -469,6 +505,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g13",
         "kind": "P",
         "voltage_level": "BG13__15",
@@ -482,6 +519,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g13",
         "kind": "PmPu",
         "voltage_level": "BG13__15",
@@ -495,6 +533,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g13",
         "kind": "Q",
         "voltage_level": "BG13__15",
@@ -508,6 +547,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g14",
         "kind": "P",
         "voltage_level": "BG14__15",
@@ -521,6 +561,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g14",
         "kind": "PmPu",
         "voltage_level": "BG14__15",
@@ -534,6 +575,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g14",
         "kind": "Q",
         "voltage_level": "BG14__15",
@@ -547,6 +589,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g15",
         "kind": "P",
         "voltage_level": "BG15__15",
@@ -560,6 +603,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g15",
         "kind": "PmPu",
         "voltage_level": "BG15__15",
@@ -573,6 +617,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g15",
         "kind": "Q",
         "voltage_level": "BG15__15",
@@ -586,6 +631,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g16",
         "kind": "P",
         "voltage_level": "BG16__15",
@@ -599,6 +645,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g16",
         "kind": "PmPu",
         "voltage_level": "BG16__15",
@@ -612,6 +659,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g16",
         "kind": "Q",
         "voltage_level": "BG16__15",
@@ -625,6 +673,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g17",
         "kind": "P",
         "voltage_level": "BG17__15",
@@ -638,6 +687,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g17",
         "kind": "PmPu",
         "voltage_level": "BG17__15",
@@ -651,6 +701,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g17",
         "kind": "Q",
         "voltage_level": "BG17__15",
@@ -664,6 +715,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g18",
         "kind": "P",
         "voltage_level": "BG18__15",
@@ -677,6 +729,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g18",
         "kind": "PmPu",
         "voltage_level": "BG18__15",
@@ -690,6 +743,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousFourWindingsPmConstVRNordic",
+        "value_type": "double",
         "equipmentId": "g18",
         "kind": "Q",
         "voltage_level": "BG18__15",
@@ -703,6 +757,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g19",
         "kind": "P",
         "voltage_level": "BG19__15",
@@ -716,6 +771,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g19",
         "kind": "PmPu",
         "voltage_level": "BG19__15",
@@ -729,6 +785,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g19",
         "kind": "Q",
         "voltage_level": "BG19__15",
@@ -742,6 +799,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g20",
         "kind": "P",
         "voltage_level": "BG20__15",
@@ -755,6 +813,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g20",
         "kind": "PmPu",
         "voltage_level": "BG20__15",
@@ -768,6 +827,7 @@
     },
     {
         "model_lib": "GeneratorSynchronousThreeWindingsGoverNordicVRNordic",
+        "value_type": "double",
         "equipmentId": "g20",
         "kind": "Q",
         "voltage_level": "BG20__15",
@@ -781,6 +841,7 @@
     },
     {
         "model_lib": "DYNModelOmegaRef",
+        "value_type": "double",
         "equipmentId": null,
         "kind": "OmegaRef",
         "topic": "DYNModelOmegaRef",

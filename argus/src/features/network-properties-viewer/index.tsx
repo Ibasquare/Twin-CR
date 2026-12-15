@@ -64,6 +64,7 @@ class MfNetworkPropertiesViewer extends HTMLElement {
         <NetworkPropertiesViewer
           componentType={current.componentType}
           config={current.config}
+          elementIds={current.elementIds}
         />
       );
     }, this);

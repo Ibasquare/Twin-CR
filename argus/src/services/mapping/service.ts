@@ -84,7 +84,11 @@ export const MappingServiceLive = Layer.scoped(
 
         if (Either.isRight(result)) {
           yield* Ref.set(stateRef, {
-            data: (result.right as any[]).map((item) => ({ ...item, side: item.side ?? null })),  // Enforce side=null if undefined
+            data: (result.right as any[]).map((item) => ({
+              ...item,
+              equipmentId: item.equipmentId ?? item.model,  // A purely dynamic model (e.g. DYNModelOmegaRef) is its own element
+              side: item.side ?? null,  // Enforce side=null if undefined
+            })),
             isLoading: false,
             error: null,
             activeMode: currentMode,
