@@ -214,7 +214,8 @@ A link of the model is the path of the information between two nodes, not one li
 carry it. The loss of one of them is therefore a contingency of the link, and its effect depends on what remains under
 the link. With no other path, every message is lost (`failure`). With another path, the messages are lost during the
 switchover, then arrive later: a `failure` limited to the switchover, sent together with a `latency` for the whole
-contingency.
+contingency. When the other path has less capacity, `degraded_capacity` replaces `latency`: the rate of the queue is
+multiplied by `factor`, so the delay grows with the traffic and messages are lost once the buffer is full.
 
 ```json
 {"command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_2", "to": "SCADA"}],
@@ -226,10 +227,11 @@ A link has one direction: the command above is repeated for the link from `SCADA
 
 In Argus, the Game Master applies these patterns from the IFL viewer: select a node or a link, choose an entry of the
 **Contingency** list, fill in its parameters and press **Apply**. On a link, the list offers the router outage with
-traffic rerouted and with no backup path, applied to both directions unless **Both directions** is unticked; on a
-node, the outage of the node with and without a backup. **Clear all**, in the bar of the viewer, sends
-`clear_network_contingencies` after a second press. The entries of that list (label, patterns, parameters and
-their bounds) are described in `argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
+traffic rerouted (with a capacity factor for the backup path: 1 keeps the capacity) and with no backup path, applied
+to both directions unless **Both directions** is unticked; on a node, the outage of the node with and without a
+backup. **Clear all**, in the bar of the viewer, sends `clear_network_contingencies` after a second press. The entries
+of that list (label, patterns, parameters and their bounds) are described in
+`argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
 
 ## 8. Generated networks
 

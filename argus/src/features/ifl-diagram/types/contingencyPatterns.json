@@ -21,17 +21,29 @@
         {
             "id": "router_outage_rerouted",
             "label": "Router outage (traffic rerouted)",
-            "help": "A router or a line under this link is down: messages are lost during the switchover, then take a longer path.",
+            "help": "A router or a line under this link is down: messages are lost during the switchover, then take a longer path. With a capacity factor below 1 that path is also slower, so the delay grows with the traffic.",
             "elementKinds": ["edge"],
             "requiresQueue": true,
             "bothDirections": true,
             "parameters": [
                 { "name": "switchover", "label": "Switchover (s)", "type": "double", "default": 5, "exclusiveMin": 0 },
-                { "name": "extra_delay", "label": "Added delay (s)", "type": "double", "default": 0.05, "min": 0 }
+                { "name": "extra_delay", "label": "Added delay (s)", "type": "double", "default": 0.05, "min": 0 },
+                { "name": "factor", "label": "Capacity factor", "type": "double", "default": 1, "exclusiveMin": 0, "max": 1 }
             ],
             "functions": [
                 { "functionKey": "drop_function", "pattern": "router_failure", "durationFrom": "switchover" },
-                { "functionKey": "delay_function", "pattern": "latency", "parameters": ["extra_delay"] }
+                {
+                    "functionKey": "delay_function",
+                    "pattern": "latency",
+                    "parameters": ["extra_delay"],
+                    "onlyWhen": { "parameter": "factor", "equals": 1 }
+                },
+                {
+                    "functionKey": "delay_function",
+                    "pattern": "degraded_capacity",
+                    "parameters": ["factor", "extra_delay"],
+                    "onlyWhen": { "parameter": "factor", "differsFrom": 1 }
+                }
             ]
         },
         {

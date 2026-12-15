@@ -42,6 +42,8 @@ export interface ContingencyFunctionSpec {
   parameters?: string[];
   /** Parameter whose value is the duration of this pattern, in place of the common duration. */
   durationFrom?: string;
+  /** The pattern is sent only when this parameter has the value (`equals`) or another one (`differsFrom`). */
+  onlyWhen?: { parameter: string; equals?: number; differsFrom?: number };
 }
 
 export interface ContingencyPatternSpec {

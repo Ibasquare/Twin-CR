@@ -212,6 +212,45 @@ describe("buildContingencyRequest", () => {
     });
   });
 
+  it("gives the backup path of a rerouted outage a lower capacity when the factor is below 1", () => {
+    const slower = buildContingencyRequest({
+      patternId: "router_outage_rerouted",
+      elementKind: "edge",
+      hasQueue: true,
+      values: { extra_delay: "0.1", factor: "0.5" },
+      duration: "60",
+    });
+    expect(slower).toEqual({
+      ok: true,
+      body: {
+        drop_function: { type: "pattern", pattern: "router_failure", duration: 5 },
+        delay_function: { type: "pattern", pattern: "degraded_capacity", factor: 0.5, extra_delay: 0.1, duration: 60 },
+      },
+      confirmation: "Applied: Router outage (traffic rerouted), 60 s",
+    });
+
+    // A factor of 1 keeps the capacity: only the delay is added
+    const sameCapacity = buildContingencyRequest({
+      patternId: "router_outage_rerouted",
+      elementKind: "edge",
+      hasQueue: true,
+      values: { factor: "1" },
+    });
+    expect(sameCapacity.ok && sameCapacity.body.delay_function).toEqual({
+      type: "pattern",
+      pattern: "latency",
+      extra_delay: 0.05,
+    });
+
+    const tooHigh = buildContingencyRequest({
+      patternId: "router_outage_rerouted",
+      elementKind: "edge",
+      hasQueue: true,
+      values: { factor: "1.5" },
+    });
+    expect(tooHigh).toEqual({ ok: false, errors: { factor: "Must be in (0, 1]" } });
+  });
+
   it("refuses a rerouted outage without a queue or with a switchover longer than the whole", () => {
     const noQueue = buildContingencyRequest({ patternId: "node_outage_backup", elementKind: "node", hasQueue: false });
     expect(noQueue).toEqual({ ok: false, errors: { pattern: "needs a queue on this element" } });

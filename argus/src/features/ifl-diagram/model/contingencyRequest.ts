@@ -133,6 +133,11 @@ export function buildContingencyRequest(input: ContingencyRequestInput): Conting
   ];
   const body: Record<string, unknown> = {};
   for (const spec of functions) {
+    if (spec.onlyWhen) {
+      const value = parameters[spec.onlyWhen.parameter];
+      if (spec.onlyWhen.equals !== undefined && value !== spec.onlyWhen.equals) continue;
+      if (spec.onlyWhen.differsFrom !== undefined && value === spec.onlyWhen.differsFrom) continue;
+    }
     const fn: Record<string, unknown> = { type: "pattern", pattern: spec.pattern };
     for (const name of spec.parameters ?? []) {
       if (name in parameters) fn[name] = parameters[name];
