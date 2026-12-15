@@ -1252,3 +1252,120 @@ TEST(SteadyStateQueue, DumpAcrossAChangeOfMode) {
     EXPECT_EQ(q->state(59.0), restored->state(59.0));
     EXPECT_EQ(q->state(59.0).at("mode"), "steady_state");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Arrivals spread over the coupling step: the simulated queue starts from the steady state, not from the batch delay
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+const json kSpreadLink = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"coupling_step", 1.0}};
+const json kSpreadExponential = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"coupling_step", 1.0}};
+
+json without(json description, const char* key) {
+    description.erase(key);
+    return description;
+}
+
+}  // namespace
+
+TEST(SpreadArrivals, ExponentialServiceStartsFromTheSteadyState) {
+    auto q = makeQueue(kSpreadExponential);
+    EXPECT_EQ(q->state(0.0).at("mode"), "simulated");
+    auto stats = feedBatches(*q, 70, 0, 2000);
+    EXPECT_EQ(stats.lost, 0u);
+    // About 8 % below the M/M/1 sojourn at this load: a step brings a fixed number of messages, so the spread arrivals
+    // are more regular than a Poisson stream
+    EXPECT_NEAR(stats.mean(), 0.01 / 0.3, 0.12 * 0.01 / 0.3);
+    EXPECT_LT(stats.mean(), 0.01 / 0.3);
+    // the same queue fed the same batches at one instant shows the delay of the batch instead
+    auto batch = makeQueue(without(kSpreadExponential, "coupling_step"));
+    EXPECT_GT(feedBatches(*batch, 70, 0, 2000).mean(), 0.2);
+}
+
+TEST(SpreadArrivals, LinkRateStartsFromTheSteadyState) {
+    auto q = makeQueue(kSpreadLink);
+    auto stats = feedBatches(*q, 70, 0, 2000);
+    // About 9 % above the M/D/1 sojourn at this load: the messages of a step are scheduled out of order, and a constant
+    // service is the case where the order of service matters most
+    EXPECT_NEAR(stats.mean(), kLinkSojourn, 0.12 * kLinkSojourn);
+}
+
+TEST(SpreadArrivals, IsCausal) {
+    auto q = makeQueue(kSpreadLink);
+    auto stats = feedBatches(*q, 70, 0, 200);
+    for (double delay : stats.delays) ASSERT_GE(delay, 0.01 - 1e-12);  // never less than its own service
+}
+
+TEST(SpreadArrivals, LossRuleHoldsInSpreadTime) {
+    json description = kSpreadLink;
+    description["max_backlog_seconds"] = 0.71;
+    auto q = makeQueue(description);
+    EXPECT_EQ(feedBatches(*q, 70, 0, 10).lost, 0u);
+    sendCommand(*q, description, kFlood20, 10.0);
+    auto flooded = feedBatches(*q, 70, 10, 30);
+    EXPECT_GT(flooded.lost, 0u);
+    EXPECT_LE(flooded.largest, 0.71 + 1e-9);      // an accepted message never waits more than the buffer holds
+    auto after = feedBatches(*q, 70, 40, 140);
+    EXPECT_EQ(after.lost, 0u);
+    EXPECT_NEAR(after.mean(), kLinkSojourn, 0.15 * kLinkSojourn);
+}
+
+TEST(SpreadArrivals, HistoryStaysBounded) {
+    // The queue and the load of QueueHistory.OnlyWhatAFutureMessageCanSeeIsKept: one more step of history is kept
+    auto q = makeQueue(json{{"type", "queue"}, {"link_rate_bps", 1e6}, {"message_size_bytes", 60}, {"max_queue_messages", 500}, {"coupling_step", 1.0}});
+    size_t largest = 0;
+    for (int step = 0; step < 100; step++) {
+        for (int i = 0; i < 1000; i++) {
+            TestInfo info(static_cast<double>(step) + 0.0005 * (i % 7), static_cast<double>(step));
+            q->applyWithLoss(info);
+        }
+        largest = std::max(largest, q->historySize());
+    }
+    EXPECT_LE(largest, 5000u);
+    EXPECT_EQ(q->served() + q->dropped(), 100000u);
+}
+
+TEST(SpreadArrivals, AStepThatIsNotThePeriod) {
+    json description = kSpreadLink;
+    description["coupling_step"] = 0.5;           // the batches still come every second
+    description["max_backlog_seconds"] = 0.71;
+    auto q = makeQueue(description);
+    auto stats = feedBatches(*q, 70, 0, 2000);
+    EXPECT_EQ(stats.lost, 0u);
+    for (double delay : stats.delays) ASSERT_GE(delay, 0.01 - 1e-12);
+    auto batch = makeQueue(without(description, "coupling_step"));
+    EXPECT_GT(stats.mean(), kLinkSojourn);
+    EXPECT_LT(stats.mean(), feedBatches(*batch, 70, 0, 2000).mean());
+}
+
+TEST(SpreadArrivals, PromotedSteadyStateElementKeepsItsDelay) {
+    json description = kSteadyLink;
+    description["coupling_step"] = 1.0;
+    auto q = makeQueue(description);
+    EXPECT_EQ(q->state(0.0).at("mode"), "steady_state");
+    auto before = feedBatches(*q, 70, 0, 100);
+    // The same capacity, declared through a pattern: the element is simulated and its delays stay where they were
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 1.0}, {"duration", 200}}, 100.0);
+    auto promoted = feedBatches(*q, 70, 100, 300);
+    EXPECT_EQ(q->state(299.0).at("mode"), "simulated");
+    EXPECT_NEAR(promoted.mean(), before.mean(), 0.15 * kLinkSojourn);
+    EXPECT_NEAR(promoted.mean(), kLinkSojourn, 0.15 * kLinkSojourn);
+    EXPECT_LT(promoted.largest, 0.6);             // the tail of a queue at this load, not the 0.7 s of a batch at one instant
+}
+
+TEST(SpreadArrivals, DumpAndRestore) {
+    auto q = makeQueue(kSpreadExponential, 41);
+    feedBatches(*q, 70, 0, 50);
+    std::shared_ptr<DelayFunction> base = q;
+    auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    auto x = feedBatches(*q, 70, 50, 100), y = feedBatches(*restored, 70, 50, 100);
+    ASSERT_EQ(x.delays.size(), y.delays.size());
+    for (size_t i = 0; i < x.delays.size(); i++) ASSERT_DOUBLE_EQ(x.delays[i], y.delays[i]) << i;
+}
+
+TEST(SpreadArrivals, RejectsANonPositiveStep) {
+    json description = kSpreadLink;
+    description["coupling_step"] = 0;
+    EXPECT_THROW(makeQueue(description), std::invalid_argument);
+}

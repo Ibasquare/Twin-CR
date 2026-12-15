@@ -196,6 +196,11 @@
               "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form",
               "exclusiveMinimum": 0
             },
+            "coupling_step": {
+              "type": "number",
+              "description": "Coupling step of the orchestrator (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that the queue starts from the delays of its steady state",
+              "exclusiveMinimum": 0
+            },
             "reset": {
               "type": "boolean",
               "description": "Start from an empty queue, instead of keeping the messages of the queue the element has",
@@ -332,6 +337,11 @@
             "offered_messages_per_second": {
               "type": "number",
               "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form",
+              "exclusiveMinimum": 0
+            },
+            "coupling_step": {
+              "type": "number",
+              "description": "Coupling step of the orchestrator (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that the queue starts from the delays of its steady state",
               "exclusiveMinimum": 0
             },
             "reset": {
@@ -573,6 +583,14 @@
                 "null"
               ],
               "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form; null removes it",
+              "exclusiveMinimum": 0
+            },
+            "coupling_step": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Coupling step of the orchestrator (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that the queue starts from the delays of its steady state; null removes it",
               "exclusiveMinimum": 0
             },
             "relative_times": {

@@ -52,7 +52,8 @@ co-simulation of power systems.
  *    "max_queue_bytes": 16000,                              // optional: the same buffer in bytes (constant link rate)
  *    "background_load": {"type": "ramp", "start": 40, "end": 50, "from": 0, "to": 1.5},  // optional, single server
  *    "fluid_step": 0.01, "history_window": 60,
- *    "offered_messages_per_second": 84}                     // optional: declared load, see "Steady state" below
+ *    "offered_messages_per_second": 84,                     // optional: declared load, see "Steady state" below
+ *    "coupling_step": 1.0}                                  // optional: see "Spread arrivals" below
  *
  * A message is lost (applyWithLoss returns true) when it finds 'max_queue_messages' messages in the element or when
  * the work ahead of it plus its own service exceeds the buffer ('max_backlog_seconds', 'max_queue_bytes').
@@ -68,6 +69,13 @@ co-simulation of power systems.
  * by message as described above; it goes back to the steady state when the pattern has ended, by a "clear" or by its
  * own duration, and what it left in the queue has drained. A change of the propagation delay alone ("latency") keeps
  * the element in its steady state.
+ *
+ * Spread arrivals. The orchestrator emits the messages of a coupling step at one instant, so a simulated queue first
+ * shows the delay of that batch: at 70 % of its capacity an element receives 0.7 s of work at once. With
+ * 'coupling_step' (the length of the step, in seconds) each message is scheduled at an instant drawn uniformly in the
+ * step that ends at its arrival, and the time it spends in the element there is added to its real arrival. The queue
+ * then starts from the delays of its steady state, to which a contingency adds its effect. The buffers and the loss
+ * rule apply in that time. 'coupling_step' can be given with or without 'offered_messages_per_second'.
  *
  * Message sizes. 'message_sizes_bytes' gives a size per class of message; a class is a TASE.2 signalisation type
  * ("TS", "TC", "TVC", "TM", "CG") or a kind ("measurement", "control"). A message takes the size of its signalisation
@@ -112,15 +120,20 @@ class QueueDelay: public DelayFunction {
             // send times carry no information.
             const double sent = std::min(info.time_sent, arrival);
             if (sent > now_) now_ = sent;
-            const double horizon = std::max(now_, latest_arrival_ - p_.history_window);
+            // With spread arrivals a message is scheduled up to one coupling step before its arrival: one more step is kept
+            const double horizon = std::max(now_, latest_arrival_ - p_.history_window) - p_.coupling_step;
             if (horizon > pruned_until_) {
                 pruned_until_ = horizon;
                 forgetBefore(horizon);
             }
 
-            const double backlog = background_ ? background_->at(arrival) : 0.0;
-            const double ready = arrival + backlog;
-            const double service = serviceTime(info, arrival);
+            // The orchestrator emits the messages of a coupling step at one instant. With 'coupling_step' the queue is
+            // simulated in a time where they are spread over that step: the message is scheduled at 'instant', and the
+            // time it spends in the element there is added to its real arrival.
+            const double instant = p_.coupling_step > 0 ? arrival - std::uniform_real_distribution<double>(0.0, 1.0)(rng_) * p_.coupling_step : arrival;
+            const double backlog = background_ ? background_->at(instant) : 0.0;
+            const double ready = instant + backlog;
+            const double service = serviceTime(info, instant);
 
             size_t best = 0;
             double departure = std::numeric_limits<double>::infinity();
@@ -133,24 +146,25 @@ class QueueDelay: public DelayFunction {
                 }
             }
 
-            if (p_.max_queue_messages > 0 && inSystem(arrival) >= static_cast<uint64_t>(p_.max_queue_messages)) {
+            if (p_.max_queue_messages > 0 && inSystem(instant) >= static_cast<uint64_t>(p_.max_queue_messages)) {
                 dropped_++;
                 return true;
             }
-            if (departure - arrival > p_.max_backlog_seconds) {  // work ahead plus own service exceeds the buffer
+            if (departure - instant > p_.max_backlog_seconds) {  // work ahead plus own service exceeds the buffer
                 dropped_++;
                 return true;
             }
 
             schedules_[best].commit(best_fragments_);
             if (p_.max_queue_messages > 0) {
-                arrivals_.insert(arrival);
+                arrivals_.insert(instant);
                 departures_.insert(departure);
             }
             served_++;
             busy_time_ += service;
             last_backlog_ = backlog;
-            info.time_received = departure + p_.propagation(departure);
+            const double leaves = p_.coupling_step > 0 ? arrival + (departure - instant) : departure;
+            info.time_received = leaves + p_.propagation(leaves);
             return false;
         }
 
@@ -245,7 +259,7 @@ class QueueDelay: public DelayFunction {
             };
             if (background_) s["background_backlog_seconds"] = last_backlog_;
             if (reconfigurations_ > 0) s["live_changes"] = reconfigurations_;
-            if (p_.offered_rate > 0) s["mode"] = p_.steady && now >= p_.simulate_until && !draining_ ? "steady_state" : "simulated";
+            if (p_.offered_rate > 0 || p_.coupling_step > 0) s["mode"] = p_.steady && now >= p_.simulate_until && !draining_ ? "steady_state" : "simulated";
             return s;
         }
 
@@ -286,6 +300,7 @@ class QueueDelay: public DelayFunction {
             std::optional<TimeFunction> background;
             double fluid_step = 0.01;
             double offered_rate = 0.0;      // 'offered_messages_per_second': declared load, 0 when not given
+            double coupling_step = 0.0;     // length over which the arrivals are spread when simulated, 0 for none
             bool steady = false;            // the nominal description has a closed-form wait (see steadyState)
             double wait_probability = 0.0;  // of the closed form: probability that a message waits
             double conditional_wait = 0.0;  // and its mean wait when it does
@@ -358,6 +373,10 @@ class QueueDelay: public DelayFunction {
                     if (p.background->minValue() < 0) throw std::invalid_argument("Background load must be non-negative");
                     if (p.fluid_step <= 0) throw std::invalid_argument("Background load: 'fluid_step' must be positive");
                 }
+                if (j.contains("coupling_step")) {
+                    p.coupling_step = j.at("coupling_step").get<double>();
+                    if (!(p.coupling_step > 0)) throw std::invalid_argument("Delay function 'queue': 'coupling_step' must be positive");
+                }
                 // A flood, or a capacity changed by a pattern, ends when its time function has settled back on the
                 // nominal value: never, when it settles on another one
                 const double never = std::numeric_limits<double>::infinity();
@@ -411,7 +430,7 @@ class QueueDelay: public DelayFunction {
             void serialize(Archive& ar) {
                 ar(link_rate_bps, size_bytes, service_seconds, uniform_size, constant_rate, service_time, servers, propagation,
                    max_queue_messages, max_backlog_seconds, history_window, background, fluid_step,
-                   offered_rate, steady, wait_probability, conditional_wait, simulate_until);
+                   offered_rate, steady, wait_probability, conditional_wait, simulate_until, coupling_step);
             }
         };
 
