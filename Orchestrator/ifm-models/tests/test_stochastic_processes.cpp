@@ -15,6 +15,7 @@ co-simulation of power systems.
 #include <ser20/archives/binary.hpp>
 
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <vector>
@@ -100,6 +101,22 @@ TEST(TimeFunction, ConstantStepRampHoldLinear) {
     EXPECT_DOUBLE_EQ(linear(0.5), 0.5);
     EXPECT_DOUBLE_EQ(linear(2.0), 0.5);
     EXPECT_DOUBLE_EQ(linear(-5.0), 0.0);
+}
+
+TEST(TimeFunction, SettledAfterAndFinalValue) {
+    const double inf = std::numeric_limits<double>::infinity();
+    EXPECT_EQ(TimeFunction(2.0).settledAfter(), -inf);
+    EXPECT_EQ(TimeFunction(2.0).finalValue(), 2.0);
+    auto window = TimeFunction::hold({10, 30}, {1.0, 0.5, 1.0});
+    EXPECT_EQ(window.settledAfter(), 30.0);
+    EXPECT_EQ(window.finalValue(), 1.0);
+    auto open = TimeFunction::step(10, 1.0, 0.5);
+    EXPECT_EQ(open.settledAfter(), 10.0);
+    EXPECT_EQ(open.finalValue(), 0.5);
+    auto flood = TimeFunction::linear({10, 15, 29, 30}, {0.0, 1.5, 1.5, 0.0});
+    EXPECT_EQ(flood.settledAfter(), 30.0);
+    EXPECT_EQ(flood.finalValue(), 0.0);
+    EXPECT_EQ(TimeFunction::step(10, 1.0, 0.5).makePeriodic(60).settledAfter(), inf);
 }
 
 TEST(TimeFunction, PeriodicRepeatsPattern) {
@@ -216,6 +233,16 @@ TEST(ShiftedDistribution, DegenerateParametersGiveTheConstant) {
         EXPECT_DOUBLE_EQ(uniform.sample(rng, 0.0), 0.3);
         EXPECT_DOUBLE_EQ(fading.sample(rng, 20.0), 0.2);
     }    EXPECT_THROW(ShiftedDistribution::fromJson(json{{"type", "uniform"}, {"min", 0.3}, {"max", 0.2}}), std::invalid_argument);
+}
+
+TEST(ShiftedDistribution, PlainExponentialMean) {
+    auto plain = ShiftedDistribution::fromJson(json{{"type", "exponential"}, {"mean", 0.004}}).plainExponentialMean();
+    ASSERT_TRUE(plain);
+    EXPECT_DOUBLE_EQ(*plain, 0.004);
+    EXPECT_FALSE(ShiftedDistribution::fromJson(json{{"type", "exponential"}, {"mean", 0.004}, {"shift", 0.001}}).plainExponentialMean());
+    json ramp = {{"type", "ramp"}, {"start", 0}, {"end", 10}, {"from", 0.004}, {"to", 0.008}};
+    EXPECT_FALSE(ShiftedDistribution::fromJson(json{{"type", "exponential"}, {"mean", ramp}}).plainExponentialMean());
+    EXPECT_FALSE(ShiftedDistribution::fromJson(json{{"type", "gamma"}, {"mean", 0.004}, {"stddev", 0.002}}).plainExponentialMean());
 }
 
 TEST(ShiftedDistribution, ParametersFollowTime) {

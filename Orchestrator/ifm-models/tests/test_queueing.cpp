@@ -10,6 +10,7 @@ co-simulation of power systems.
 // deterministic flood scenarios. Fixed seeds, sample sizes and tolerances chosen so that the tests never flake.
 
 #include "QueueDelayFunction.h"
+#include "QueueSteadyState.h"
 #include "RelativeTimes.h"
 
 #include <gtest/gtest.h>
@@ -322,6 +323,31 @@ TEST(RankedInstants, SmallAndLargeCollectionsFollowEachOther) {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Closed-form wait
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(SteadyStateWait, OneServer) {
+    auto mm1 = steady::waitOf(0.01, 1.0, 1, 70.0);
+    ASSERT_TRUE(mm1);
+    EXPECT_NEAR(mm1->probability, 0.7, 1e-12);
+    EXPECT_NEAR(mm1->mean, 0.7 * 0.01 / 0.3, 1e-12);
+    auto md1 = steady::waitOf(0.01, 0.0, 1, 70.0);
+    ASSERT_TRUE(md1);
+    EXPECT_NEAR(md1->probability, 0.7, 1e-12);
+    EXPECT_NEAR(md1->mean, 0.7 * 0.01 / 0.6, 1e-12);
+    EXPECT_FALSE(steady::waitOf(0.01, 1.0, 1, 100.0));  // utilisation 1: no steady state
+    EXPECT_FALSE(steady::waitOf(0.01, 1.0, 1, 0.0));
+}
+
+TEST(SteadyStateWait, SeveralServersIsErlangC) {
+    auto w = steady::waitOf(0.01, 1.0, 3, 210.0);
+    ASSERT_TRUE(w);
+    EXPECT_NEAR(w->probability, 0.492344, 1e-6);
+    EXPECT_NEAR(w->mean, w->probability * 0.01 / (3 * 0.3), 1e-12);
+    EXPECT_FALSE(steady::waitOf(0.01, 1.0, 3, 300.0));
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Queueing theory

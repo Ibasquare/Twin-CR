@@ -199,6 +199,15 @@ class TimeFunction {
         double maxValue() const { return *std::max_element(values_.begin(), values_.end()); }
         double minValue() const { return *std::min_element(values_.begin(), values_.end()); }
 
+        /** Instant after which the function no longer changes (never, for a periodic one). */
+        double settledAfter() const {
+            if (kind_ == Kind::Constant || times_.empty()) return -std::numeric_limits<double>::infinity();
+            if (period_ > 0) return std::numeric_limits<double>::infinity();
+            return times_.back();
+        }
+        /** Its value from settledAfter() on. */
+        double finalValue() const { return values_.back(); }
+
         template<class Archive>
         void serialize(Archive& ar) {
             int32_t kind = static_cast<int32_t>(kind_);
@@ -344,6 +353,11 @@ class ShiftedDistribution {
 
         Kind kind() const { return kind_; }
         bool isDeterministic() const { return kind_ == Kind::Fixed; }
+        /** The mean, when this is an exponential distribution with a constant mean and no shift. */
+        std::optional<double> plainExponentialMean() const {
+            if (kind_ != Kind::Exponential || !a_.isConstant() || !shift_.isConstant() || shift_(0.0) != 0.0) return std::nullopt;
+            return a_(0.0);
+        }
 
         /** Draw a duration at simulation time t. Never returns a value below shift/min (or below 0 for uniform). */
         template <class Engine>

@@ -13,6 +13,7 @@ co-simulation of power systems.
 #include "FunctionRegistry.h"
 #include "NetworkGenerator.h"
 #include "QueueDelayFunction.h"
+#include "QueueSteadyState.h"
 #include "RelativeTimes.h"
 
 #include <gtest/gtest.h>
@@ -321,6 +322,26 @@ TEST(Generator, CapacityFollowsTheOfferedLoad) {
     const auto& sized = *entryOf(network.config, "ARP_1", "SCADA");
     EXPECT_GE(sized.at("delay_function").at("link_rate_bps").get<double>(), 5000 * 300 * 8 / 0.6);
     EXPECT_GT(network.report.at("summary").at("slowest_path_one_step_of_batches_seconds").get<double>(), network.report.at("summary").at("slowest_path_mean_seconds").get<double>());
+}
+
+TEST(Generator, AnalysisAgreesWithTheClosedFormWait) {
+    // The mean time in an element reported by the generator is the service plus the closed-form wait of the queue
+    for (int servers : {1, 2, 4}) {
+        for (double scv : {0.0, 1.0}) {
+            for (double utilisation : {0.1, 0.5, 0.9}) {
+                generator::Service s;
+                s.known = true;
+                s.mean = 0.004;
+                s.scv = scv;
+                s.servers = servers;
+                const double rate = utilisation * servers / s.mean;
+                auto wait = ifm::steady::waitOf(s.mean, scv, servers, rate);
+                ASSERT_TRUE(wait);
+                const double reported = generator::meanSojourn(s, rate);
+                EXPECT_NEAR(s.mean + wait->mean, reported, 1e-12 * reported) << servers << " servers, scv " << scv << ", load " << utilisation;
+            }
+        }
+    }
 }
 
 TEST(Generator, BuffersHoldTheBatchOfOneCouplingStep) {
