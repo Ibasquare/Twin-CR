@@ -44,7 +44,8 @@ co-simulation of power systems.
  *     "default_link_profile": "wan_iec104",                     // optional, for links without a hint
  *     "default_node_profile": "router",                         // optional
  *     "profiles": {"my_radio": {"extends": "radio_narrowband", "delay_function": {"propagation_delay": 0.02}}},
- *     "traffic": {"sink": "SCADA", "messages_per_second": {"RTU": 83}, "max_utilisation": 0.7, "coupling_step": 1.0}
+ *     "traffic": {"sink": "SCADA", "messages_per_second": {"RTU": 83}, "max_utilisation": 0.7, "coupling_step": 1.0,
+ *                 "steady_state": false}
  *   }
  *
  * A link may also carry its own hint: {"from": "S1", "fromtype": "RTU", "to": "A1", "totype": "ARP",
@@ -66,6 +67,13 @@ co-simulation of power systems.
  * 'max_queue_bytes') that could not hold the messages of one step arriving at once, and the report gives the time for
  * an element to serve the batches of one step, which bounds the delay added by the bursts. Every change is listed in
  * the report under "adjusted_for_load", with the value that was drawn.
+ *
+ * With "steady_state": true in "traffic" (and a "coupling_step"), every loaded generated queue is written with
+ * 'coupling_step', and with its load as 'offered_messages_per_second' when the queue has a closed-form wait for it:
+ * such an element draws its delays from the steady state of the report and is simulated, with arrivals spread over the
+ * step, only while a flood or a reduced capacity acts on it (QueueDelayFunction.h). The other loaded generated queues
+ * are simulated with spread arrivals. The report counts both ("steady_state_elements", "simulated_elements" in the
+ * summary) and lists under "left_as_given" the loaded elements described in the input, which are not touched.
  */
 namespace ifm {
 
@@ -362,12 +370,15 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
     // Offered load: every source sends to the sink along the unique route of the tree
     std::map<std::string, std::vector<size_t>> routes;   // source -> elements crossed, in order
     double max_utilisation = 0.7, coupling_step = 0.0, default_size = 64.0;
+    bool steady_state = false;
+    size_t steady_elements = 0, simulated_elements = 0;
+    json left_as_given = json::array();
     const bool with_traffic = gen.contains("traffic");
     if (with_traffic) {
         const json& traffic = gen.at("traffic");
         for (const auto& [key, value] : traffic.items()) {
             (void) value;
-            static const std::set<std::string> known = {"sink", "sink_type", "messages_per_second", "messages_per_second_by_node", "max_utilisation", "coupling_step", "message_size_bytes"};
+            static const std::set<std::string> known = {"sink", "sink_type", "messages_per_second", "messages_per_second_by_node", "max_utilisation", "coupling_step", "message_size_bytes", "steady_state"};
             if (!known.contains(key)) throw std::invalid_argument("Generator traffic: unknown key '" + key + "'");
         }
         max_utilisation = traffic.value("max_utilisation", 0.7);
@@ -376,6 +387,8 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
         default_size = traffic.value("message_size_bytes", 64.0);
         if (!(coupling_step >= 0)) throw std::invalid_argument("Generator traffic: 'coupling_step' must be non-negative");
         if (!(default_size > 0)) throw std::invalid_argument("Generator traffic: 'message_size_bytes' must be positive");
+        steady_state = traffic.value("steady_state", false);
+        if (steady_state && !(coupling_step > 0)) throw std::invalid_argument("Generator traffic: 'steady_state' needs 'coupling_step'");
         std::string sink = traffic.value("sink", std::string());
         if (sink.empty()) {
             const std::string sink_type = traffic.value("sink_type", std::string("SCADA"));
@@ -483,6 +496,33 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
             }
             if (change.size() > unchanged) adjustments.push_back(change);
         }
+
+        // Steady state: every loaded generated queue is told the coupling step, so that it is simulated with spread
+        // arrivals when it has to be, and its load when the queue has a closed-form wait for it (QueueDelayFunction.h):
+        // an exponential service without shift, or a constant link rate with one message size on one server
+        if (steady_state) {
+            for (auto& element : elements) {
+                if (!(element.load > 0)) continue;
+                if (!element.generated) {
+                    left_as_given.push_back(element.is_link ? element.a + " -> " + element.b : element.a);
+                    continue;
+                }
+                if (!element.functions.contains("delay_function")) continue;
+                json& queue = element.functions["delay_function"];
+                if (!queue.is_object() || queue.value("type", std::string()) != "queue") continue;
+                queue["coupling_step"] = coupling_step;
+                const generator::Service s = generator::serviceOf(queue, default_size);
+                const bool exponential = !s.by_rate && s.scv == 1.0 && queue.contains("service_time") &&
+                                         queue.at("service_time").value("type", std::string()) == "exponential" && !queue.contains("service_rate_factor");
+                const bool constant_rate = s.by_rate && s.servers == 1 && !queue.contains("message_sizes_bytes");
+                if (s.known && (exponential || constant_rate) && !queue.contains("background_load") && element.load * s.mean / s.servers < 1) {
+                    queue["offered_messages_per_second"] = element.load;
+                    steady_elements++;
+                } else {
+                    simulated_elements++;
+                }
+            }
+        }
     }
 
     // Output configuration
@@ -571,6 +611,11 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
             report["summary"]["slowest_path_mean_seconds"] = worst;
         }
         if (coupling_step > 0 && analysed_paths == routes.size()) report["summary"]["slowest_path_one_step_of_batches_seconds"] = worst_burst;
+        if (steady_state) {
+            report["summary"]["steady_state_elements"] = steady_elements;
+            report["summary"]["simulated_elements"] = simulated_elements;
+            report["left_as_given"] = left_as_given;
+        }
     }
     return {config, report};
 }

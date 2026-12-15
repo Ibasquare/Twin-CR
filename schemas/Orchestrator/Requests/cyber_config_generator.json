@@ -55,6 +55,7 @@
             },
             "max_utilisation": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
             "coupling_step": {"type": "number", "minimum": 0},
+            "steady_state": {"type": "boolean"},
             "message_size_bytes": {"type": "number", "exclusiveMinimum": 0}
           },
           "additionalProperties": false

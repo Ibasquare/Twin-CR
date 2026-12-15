@@ -451,6 +451,126 @@ TEST(Generator, ReportMatchesTheSimulatedJacksonNetwork) {
     EXPECT_GT(network.report.at("summary").at("highest_utilisation").get<double>(), 0.4);   // the queues do wait
 }
 
+namespace {
+
+const json kJacksonLink = {{"delay_function", {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", {{"draw", "log_uniform"}, {"min", 0.002}, {"max", 0.006}}}}},
+                                               {"propagation_delay", {{"draw", "uniform"}, {"min", 0.001}, {"max", 0.01}}}}}};
+const json kJacksonNode = {{"delay_function", {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", {{"draw", "log_uniform"}, {"min", 0.0005}, {"max", 0.002}}}}}}}};
+
+json jacksonGenerator(bool steady_state) {
+    json traffic = {{"messages_per_second", {{"RTU", 40}}}, {"max_utilisation", 0.7}, {"coupling_step", 1.0}};
+    if (steady_state) traffic["steady_state"] = true;
+    return {{"default_link_profile", "jackson_link"}, {"default_node_profile", "jackson_node"},
+            {"profiles", {{"jackson_link", kJacksonLink}, {"jackson_node", kJacksonNode}}}, {"traffic", traffic}};
+}
+
+}  // namespace
+
+TEST(Generator, SteadyStateWritesTheLoadOnAnalysableElements) {
+    const auto network = generateNetwork(withGenerator(treeGraph(2, 3), jacksonGenerator(true)));
+    std::map<std::string, double> load;
+    for (const auto& row : network.report.at("elements")) load[row.at("element").get<std::string>()] = row.at("offered_messages_per_second").get<double>();
+    size_t written = 0;
+    for (const auto& c : network.config.at("links_characteristics")) {
+        const std::string name = c.at("from").get<std::string>() + " -> " + c.at("to").get<std::string>();
+        const json& queue = c.at("delay_function");
+        if (!load.contains(name)) {  // the direction away from the sink carries no declared traffic
+            EXPECT_FALSE(queue.contains("offered_messages_per_second")) << name;
+            EXPECT_FALSE(queue.contains("coupling_step")) << name;
+            continue;
+        }
+        EXPECT_EQ(queue.at("offered_messages_per_second").get<double>(), load.at(name)) << name;
+        EXPECT_EQ(queue.at("coupling_step").get<double>(), 1.0) << name;
+        EXPECT_EQ(makeQueue(queue)->state(0.0).at("mode"), "steady_state") << name;
+        written++;
+    }
+    for (const auto& c : network.config.at("nodes_characteristics")) {
+        const std::string name = c.at("node");
+        EXPECT_EQ(c.at("delay_function").at("offered_messages_per_second").get<double>(), load.at(name)) << name;
+        EXPECT_EQ(makeQueue(c.at("delay_function"))->state(0.0).at("mode"), "steady_state") << name;
+        written++;
+    }
+    EXPECT_EQ(written, 6u + 6u + 2u + 2u + 1u);
+    EXPECT_EQ(network.report.at("summary").at("steady_state_elements"), 17);
+    EXPECT_EQ(network.report.at("summary").at("simulated_elements"), 0);
+    EXPECT_TRUE(network.report.at("left_as_given").empty());
+}
+
+TEST(Generator, SteadyStateLeavesOtherServicesSimulated) {
+    json generator = jacksonGenerator(true);
+    // a service that is not exponential on the nodes, sizes per class of message on the links
+    generator["profiles"]["jackson_node"] = {{"delay_function", {{"type", "queue"}, {"service_time", {{"type", "gamma"}, {"mean", 0.001}, {"stddev", 0.0005}}}}}};
+    generator["profiles"]["jackson_link"] = {{"delay_function", {{"type", "queue"}, {"link_rate_bps", 256000}, {"message_size_bytes", 60}, {"message_sizes_bytes", {{"TS", 30}}}}}};
+    const auto network = generateNetwork(withGenerator(treeGraph(2, 3), generator));
+    for (const json* entry : {entryOf(network.config, "S1_1"), entryOf(network.config, "S1_1", "ARP_1"), entryOf(network.config, "SCADA")}) {
+        const json& queue = entry->at("delay_function");
+        EXPECT_EQ(queue.at("coupling_step").get<double>(), 1.0);
+        EXPECT_FALSE(queue.contains("offered_messages_per_second"));
+        EXPECT_EQ(makeQueue(queue)->state(0.0).at("mode"), "simulated");
+    }
+    EXPECT_EQ(network.report.at("summary").at("steady_state_elements"), 0);
+    EXPECT_EQ(network.report.at("summary").at("simulated_elements"), 17);
+}
+
+TEST(Generator, SteadyStateNeedsACouplingStep) {
+    json generator = jacksonGenerator(true);
+    generator["traffic"].erase("coupling_step");
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(2, 3), generator)), std::invalid_argument);
+}
+
+TEST(Generator, SteadyStateOffChangesNothing) {
+    json off = jacksonGenerator(false);
+    const auto absent = generateNetwork(withGenerator(treeGraph(2, 3), off));
+    off["traffic"]["steady_state"] = false;
+    auto explicit_off = generateNetwork(withGenerator(treeGraph(2, 3), off));
+    EXPECT_EQ(absent.report, explicit_off.report);
+    explicit_off.config["_generated"]["generator"]["traffic"].erase("steady_state");  // the input is recorded as given
+    EXPECT_EQ(absent.config, explicit_off.config);
+    EXPECT_FALSE(absent.report.contains("left_as_given"));
+    EXPECT_FALSE(absent.report.at("summary").contains("steady_state_elements"));
+    EXPECT_FALSE(entryOf(absent.config, "SCADA")->at("delay_function").contains("coupling_step"));
+}
+
+TEST(Generator, GivenElementsAreListed) {
+    json graph = treeGraph(2, 3);
+    const json given = {{"type", "queue"}, {"link_rate_bps", 1000000}, {"message_size_bytes", 60}};
+    graph["links_characteristics"] = json::array({{{"from", "ARP_1"}, {"to", "SCADA"}, {"delay_function", given}}});
+    const auto network = generateNetwork(withGenerator(graph, jacksonGenerator(true)));
+    EXPECT_EQ(entryOf(network.config, "ARP_1", "SCADA")->at("delay_function"), given);
+    EXPECT_EQ(network.report.at("left_as_given"), json::array({"ARP_1 -> SCADA"}));
+    EXPECT_EQ(network.report.at("summary").at("steady_state_elements"), 16);
+}
+
+TEST(Generator, ARunInSteadyStateReproducesTheReport) {
+    // Every element receives the messages of a step at one instant, as in a run, and still shows the mean of the report
+    const auto network = generateNetwork(withGenerator(treeGraph(2, 3), jacksonGenerator(true)), 5);
+    std::map<std::string, std::shared_ptr<DelayFunction>> functions;   // "A>B" or "@N"
+    uint64_t seed = 500;
+    for (const auto& c : network.config.at("links_characteristics"))
+        functions[c.at("from").get<std::string>() + ">" + c.at("to").get<std::string>()] = makeQueue(c.at("delay_function"), ++seed);
+    for (const auto& c : network.config.at("nodes_characteristics")) functions["@" + c.at("node").get<std::string>()] = makeQueue(c.at("delay_function"), ++seed);
+    const std::vector<std::pair<std::string, std::string>> sources = {{"S1_1", "ARP_1"}, {"S1_2", "ARP_1"}, {"S1_3", "ARP_1"}, {"S2_1", "ARP_2"}, {"S2_2", "ARP_2"}, {"S2_3", "ARP_2"}};
+    std::vector<double> sum(6, 0.0);
+    const int steps = 600, per_step = 40;
+    for (int step = 0; step < steps; step++) {
+        for (size_t s = 0; s < 6; s++) {
+            for (int i = 0; i < per_step; i++) {
+                TestInfo info(static_cast<double>(step));
+                for (const std::string& element : {"@" + sources[s].first, sources[s].first + ">" + sources[s].second, "@" + sources[s].second,
+                                                   sources[s].second + ">SCADA", std::string("@SCADA")})
+                    ASSERT_FALSE(functions.at(element)->applyWithLoss(info)) << element;
+                sum[s] += info.time_received - step;
+            }
+        }
+    }
+    for (const auto& path : network.report.at("paths")) {
+        const std::string source = path.at("source");
+        const auto s = static_cast<size_t>(std::find_if(sources.begin(), sources.end(), [&source](const auto& p) { return p.first == source; }) - sources.begin());
+        const double simulated = sum[s] / (steps * per_step), predicted = path.at("mean_seconds").get<double>();
+        EXPECT_NEAR(simulated, predicted, 0.02 * predicted) << source << " simulated " << simulated << " predicted " << predicted;
+    }
+}
+
 TEST(Generator, RefusesAGraphThatIsNotATreeOrHasNoSource) {
     json graph = treeGraph();
     graph["links"].push_back({{"from", "ARP_1"}, {"fromtype", "ARP"}, {"to", "ARP_2"}, {"totype", "ARP"}});

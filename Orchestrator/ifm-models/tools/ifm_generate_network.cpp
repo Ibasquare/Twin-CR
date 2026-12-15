@@ -78,6 +78,10 @@ int main(int argc, char** argv) {
                          summary.at("sources").get<size_t>(), summary.at("highest_utilisation").get<double>(), more_capacity);
             if (larger_buffer > 0)
                 std::fprintf(stderr, "%zu elements given a larger buffer for the batches of a coupling step\n", larger_buffer);
+            if (summary.contains("steady_state_elements"))
+                std::fprintf(stderr, "%zu elements in steady state, %zu simulated with spread arrivals, %zu given elements left as they are\n",
+                             summary.at("steady_state_elements").get<size_t>(), summary.at("simulated_elements").get<size_t>(),
+                             report.at("left_as_given").size());
             if (!summary.at("unstable_elements").empty())
                 std::fprintf(stderr, "WARNING: %zu elements cannot carry their load: %s\n", summary.at("unstable_elements").size(),
                              summary.at("unstable_elements").dump().c_str());
