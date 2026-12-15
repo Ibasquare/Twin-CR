@@ -1,0 +1,113 @@
+{
+    "queueHint": "needs a queue on this element",
+    "timing": {
+        "delay": {
+            "name": "delay",
+            "label": "Start in (s)",
+            "type": "double",
+            "default": 0,
+            "min": 0,
+            "omitDefault": true
+        },
+        "duration": {
+            "name": "duration",
+            "label": "Duration (s)",
+            "type": "double",
+            "optional": true,
+            "exclusiveMin": 0
+        }
+    },
+    "patterns": [
+        {
+            "id": "router_outage",
+            "label": "Router outage",
+            "help": "Every message through this node is lost.",
+            "pattern": "major_router_failure",
+            "functionKey": "drop_function",
+            "elementKinds": ["node"],
+            "parameters": []
+        },
+        {
+            "id": "link_outage",
+            "label": "Link outage",
+            "help": "Every message on this link is lost.",
+            "pattern": "link_failure",
+            "functionKey": "drop_function",
+            "elementKinds": ["edge"],
+            "parameters": []
+        },
+        {
+            "id": "flapping",
+            "label": "Unstable equipment (flapping)",
+            "help": "The element alternates between working and losing every message.",
+            "pattern": "flapping",
+            "functionKey": "drop_function",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "mean_up", "type": "double", "default": 20, "exclusiveMin": 0 },
+                { "name": "mean_down", "type": "double", "default": 5, "exclusiveMin": 0 }
+            ]
+        },
+        {
+            "id": "packet_loss",
+            "label": "Packet loss",
+            "help": "A share of the messages is lost, possibly in bursts.",
+            "pattern": "packet_loss",
+            "functionKey": "drop_function",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "rate", "type": "double", "exclusiveMin": 0, "max": 1 },
+                { "name": "mean_burst", "type": "double", "optional": true, "exclusiveMin": 0 }
+            ]
+        },
+        {
+            "id": "ddos",
+            "label": "DDoS / flood",
+            "help": "Extra traffic fills the queue: delay grows, then messages are lost.",
+            "pattern": "ddos",
+            "functionKey": "delay_function",
+            "elementKinds": ["node", "edge"],
+            "requiresQueue": true,
+            "parameters": [
+                { "name": "intensity", "type": "double", "default": 1.5, "exclusiveMin": 0 },
+                { "name": "ramp", "type": "double", "default": 5, "min": 0 }
+            ]
+        },
+        {
+            "id": "degraded_capacity",
+            "label": "Degraded capacity",
+            "help": "The element forwards more slowly.",
+            "pattern": "degraded_capacity",
+            "functionKey": "delay_function",
+            "elementKinds": ["node", "edge"],
+            "requiresQueue": true,
+            "parameters": [
+                { "name": "factor", "type": "double", "exclusiveMin": 0 },
+                { "name": "extra_delay", "type": "double", "optional": true, "min": 0 }
+            ]
+        },
+        {
+            "id": "latency",
+            "label": "Added latency",
+            "help": "Every message takes longer.",
+            "pattern": "latency",
+            "functionKey": "delay_function",
+            "elementKinds": ["node", "edge"],
+            "requiresQueue": true,
+            "parameters": [
+                { "name": "extra_delay", "type": "double", "min": 0 }
+            ]
+        },
+        {
+            "id": "clear",
+            "label": "Clear contingencies",
+            "help": "Ends every contingency on this element.",
+            "pattern": "clear",
+            "functionKey": "drop_function",
+            "timing": false,
+            "alsoDelayWhenQueue": true,
+            "elementKinds": ["node", "edge"],
+            "parameters": []
+        }
+    ]
+}

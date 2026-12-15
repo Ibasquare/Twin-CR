@@ -198,6 +198,10 @@ the queue of the element and is refused on an element without a queue.
 
 Details: [ifm_network_generator.md](ifm_network_generator.md#game-master-contingency-patterns).
 
+In Argus, the Game Master applies these patterns from the IFL viewer: select a node or a link, choose an entry of the
+**Contingency** list, fill in its parameters and press **Apply**. The entries of that list (label, pattern, parameters
+and their bounds) are described in `argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
+
 ## 8. Generated networks
 
 `ifm_generate_network <input.json> -o cyber_config.json [--report report.json] [--seed N]` writes an ordinary cyber

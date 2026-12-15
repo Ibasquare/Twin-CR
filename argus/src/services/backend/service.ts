@@ -7,11 +7,12 @@ co-simulation of power systems.
 */
 
 import { Context, Effect, Layer } from "effect";
-import { Exit, Cause } from "effect";
+import { Exit } from "effect";
 import { GmClient } from "@/services/game-master/service";
 import { ScadaClient } from "@/services/scada/service";
 import { AppMode, Mode } from "@/services/app-mode/service";
 import { systemRuntime } from "@/config/runtime";
+import { failureText } from "./failureText";
 
 export interface BackendService {
   readonly get: <T = any>(endpoint: string) => Effect.Effect<T>;
@@ -56,7 +57,7 @@ function runBackend<T>(effect: Effect.Effect<T, any, Backend>): Promise<T> {
     systemRuntime.runCallback(effect, {
       onExit: (exit) => {
         if (Exit.isSuccess(exit)) resolve(exit.value as T);
-        else reject(new Error(Cause.pretty(exit.cause)));
+        else reject(new Error(failureText(exit.cause)));
       },
     });
   });

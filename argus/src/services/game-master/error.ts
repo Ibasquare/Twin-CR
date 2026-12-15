@@ -35,6 +35,23 @@ export type GmError =
   | InvalidState
   | Error;
 
+/** Text of a non-200 Game Master reply. The orchestrator puts its reason in `status`. */
+export function replyErrorMessage(
+  fields: { message?: unknown; body?: unknown },
+  content: unknown,
+): string {
+  const body = fields.body;
+  if (body && typeof body === "object" && "status" in body) {
+    const status = (body as { status?: unknown }).status;
+    if (typeof status === "string" && status.length > 0 && status !== "OK") return status;
+  }
+  if (typeof fields.message === "string" && fields.message) return fields.message;
+  if (typeof content === "string" && content) return content;
+  if (typeof body === "string" && body) return body;
+  if (body !== undefined && body !== null) return JSON.stringify(body);
+  return "Request failed";
+}
+
 // Every Rust error enum here uses #[serde(tag = "_tag", content = "message")] (adjacent tagging):
 // a struct variant serializes as {_tag, message: {..named fields}}, a tuple variant (e.g. a single
 // String, or a transparent #[from] wrapper around another tagged error) as {_tag, message: <that
@@ -79,10 +96,7 @@ export const parseGmError = (raw: any): GmError => {
       return new HttpError({
         status: fields.status || 500,
         endpoint: fields.endpoint,
-        message:
-          (typeof fields.message === "string" && fields.message) ||
-          (typeof content === "string" && content) ||
-          "Request failed",
+        message: replyErrorMessage(fields, content),
       });
 
     case "NetworkFailure":

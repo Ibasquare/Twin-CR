@@ -6,12 +6,19 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { Component, createSignal, For, Show } from "solid-js";
+import { Component, createSignal, For, onMount, Show } from "solid-js";
 import { FunctionEditor } from "./FunctionEditor";
+import { ContingencySection } from "./ContingencySection";
 import { PickInfo } from "../types";
 import { backendGet, backendPost } from "@/services/backend";
+import {
+  characteristicsSaveBody,
+  type CharacteristicsState,
+} from "../model/characteristicsEdit";
 
 const REQUESTER = "argus";
+const RELOAD_ATTEMPTS = 6;
+const RELOAD_PAUSE_MS = 500;
 
 interface Characteristics {
   delay_function?: Record<string, unknown>;
@@ -24,16 +31,122 @@ interface Props {
   readOnly: boolean;
 }
 
+function nonEmpty(value?: Record<string, unknown> | null): Record<string, unknown> | null {
+  return value && Object.keys(value).length > 0 ? value : null;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : String(error);
+}
+
+const emptyState = (): CharacteristicsState => ({
+  delay_function: null,
+  drop_function: null,
+  corruption_functions: [],
+});
+
+/** Editors mounted from one loaded snapshot. A new revision builds a fresh group, so local edits are not reset. */
+const Editors: Component<{
+  revision: number;
+  delay: Record<string, unknown> | null;
+  drop: Record<string, unknown> | null;
+  corruption: Record<string, unknown>[];
+  readOnly: boolean;
+  onDelay: (params: Record<string, unknown> | null, valid: boolean) => void;
+  onDrop: (params: Record<string, unknown> | null, valid: boolean) => void;
+  onCorruption: (items: Record<string, unknown>[], valid: boolean[]) => void;
+}> = (props) => {
+  const delayInit = props.delay;
+  const dropInit = props.drop;
+  const [items, setItems] = createSignal(props.corruption.slice());
+  const [itemValid, setItemValid] = createSignal(props.corruption.map(() => true));
+
+  function publish(next: Record<string, unknown>[], valid: boolean[]) {
+    setItems(next);
+    setItemValid(valid);
+    props.onCorruption(next, valid);
+  }
+
+  return (
+    <div data-revision={props.revision} class="space-y-3">
+      <FunctionEditor
+        functionClass="delay_function"
+        initParams={delayInit ?? undefined}
+        readOnly={props.readOnly}
+        onChange={props.onDelay}
+      />
+      <FunctionEditor
+        functionClass="drop_function"
+        initParams={dropInit ?? undefined}
+        readOnly={props.readOnly}
+        onChange={props.onDrop}
+      />
+      <div class="space-y-2">
+        <span class="text-xs text-text-muted">Corruption functions</span>
+        <For each={items()}>
+          {(cp, index) => (
+            <div class="pl-2 border-l border-border">
+              <FunctionEditor
+                functionClass="corruption_function"
+                initParams={cp}
+                readOnly={props.readOnly}
+                onChange={(params, valid) => {
+                  if (!params) {
+                    publish(items().filter((_, j) => j !== index()), itemValid().filter((_, j) => j !== index()));
+                    return;
+                  }
+                  publish(
+                    items().map((item, j) => j === index() ? params : item),
+                    itemValid().map((flag, j) => j === index() ? valid : flag),
+                  );
+                }}
+              />
+              <Show when={!props.readOnly}>
+                <button
+                  class="text-xs text-red-400 hover:text-red-600 mt-1"
+                  onClick={() => publish(
+                    items().filter((_, j) => j !== index()),
+                    itemValid().filter((_, j) => j !== index()),
+                  )}
+                >
+                  Remove
+                </button>
+              </Show>
+            </div>
+          )}
+        </For>
+        <Show when={!props.readOnly}>
+          <button
+            class="text-xs text-accent hover:text-accent-hover"
+            onClick={() => publish([...items(), {}], [...itemValid(), true])}
+          >
+            + Add corruption
+          </button>
+        </Show>
+      </div>
+    </div>
+  );
+};
+
 export const IflCharacteristics: Component<Props> = (props) => {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
+  const [revision, setRevision] = createSignal(0);
+  let snapshot: CharacteristicsState = emptyState();
+  let lastRead = "";
 
-  // Editable state
+  const [loaded, setLoaded] = createSignal<CharacteristicsState>({
+    delay_function: null,
+    drop_function: null,
+    corruption_functions: [],
+  });
   const [delayParams, setDelayParams] = createSignal<Record<string, unknown> | null>(null);
   const [dropParams, setDropParams] = createSignal<Record<string, unknown> | null>(null);
   const [corruptionParams, setCorruptionParams] = createSignal<Record<string, unknown>[]>([]);
-  const [valid, setValid] = createSignal(true);
+  const [delayValid, setDelayValid] = createSignal(true);
+  const [dropValid, setDropValid] = createSignal(true);
+  const [corruptionValid, setCorruptionValid] = createSignal<boolean[]>([]);
 
   const getUrl = () => {
     const sel = props.selected;
@@ -49,43 +162,79 @@ export const IflCharacteristics: Component<Props> = (props) => {
     return `/set-link-characteristics?from=${encodeURIComponent(sel.from)}&to=${encodeURIComponent(sel.to)}&requester=${REQUESTER}`;
   };
 
-  (async () => {
+  const edited = (): CharacteristicsState => ({
+    delay_function: delayParams(),
+    drop_function: dropParams(),
+    corruption_functions: corruptionParams(),
+  });
+
+  const saveBody = () => characteristicsSaveBody(loaded(), edited());
+  const canSave = () =>
+    Object.keys(saveBody()).length > 0 && delayValid() && dropValid() && corruptionValid().every(Boolean) && !saving();
+
+  function applyLoaded(data: Characteristics) {
+    const delay = nonEmpty(data.delay_function);
+    const drop = nonEmpty(data.drop_function);
+    const corruption = (data.corruption_functions ?? []).filter((item) => item && Object.keys(item).length > 0);
+    const state: CharacteristicsState = {
+      delay_function: delay,
+      drop_function: drop,
+      corruption_functions: corruption,
+    };
+    snapshot = state;
+    setLoaded(state);
+    setDelayParams(delay);
+    setDropParams(drop);
+    setCorruptionParams(corruption);
+    setDelayValid(true);
+    setDropValid(true);
+    setCorruptionValid(corruption.map(() => true));
+    setRevision((value) => value + 1);
+  }
+
+  async function load() {
     try {
-      const data = await backendGet<Characteristics>(getUrl()).catch((e) => {
-        throw new Error(`Failed to fetch characteristics: ${e}`);
-      });
-      const nonEmpty = (o?: Record<string, unknown>) =>
-        o && Object.keys(o).length > 0 ? o : null;
-      setDelayParams(nonEmpty(data.delay_function));
-      setDropParams(nonEmpty(data.drop_function));
-      setCorruptionParams(
-        (data.corruption_functions ?? []).filter((c) => Object.keys(c).length > 0)
-      );
-    } catch (e) {
-      setError(String(e));
+      const data = await backendGet<Characteristics>(getUrl());
+      lastRead = JSON.stringify(data);
+      applyLoaded(data);
+      setError(null);
+    } catch (cause) {
+      setError(`Failed to fetch characteristics: ${errorMessage(cause)}`);
     } finally {
       setLoading(false);
     }
-  })();
+  }
+
+  onMount(() => { void load(); });
 
   async function save() {
+    const current = edited();
+    const body = characteristicsSaveBody(loaded(), current);
+    if (Object.keys(body).length === 0) return;
     setSaving(true);
     setError(null);
     try {
-      const body = {
-        delay_function: delayParams() ?? {},
-        drop_function: dropParams() ?? {},
-        corruption_functions: corruptionParams(),
-      };
-
-      await backendPost(setUrl(), body).catch((e) => {
-        throw new Error(`Failed to save characteristics: ${e}`);
-      });
-    } catch (e) {
-      setError(String(e));
+      await backendPost(setUrl(), body);
+      setLoaded(current);
+    } catch (cause) {
+      setError(errorMessage(cause));
     } finally {
       setSaving(false);
     }
+  }
+
+  // The orchestrator answers a live command once it is validated and applies it at its next simulation event:
+  // the element is read again until the change shows, for a few seconds at most.
+  async function applyContingency(body: Record<string, unknown>) {
+    const before = lastRead;
+    await backendPost(setUrl(), body);
+    let data = await backendGet<Characteristics>(getUrl());
+    for (let attempt = 0; attempt < RELOAD_ATTEMPTS && JSON.stringify(data) === before; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, RELOAD_PAUSE_MS));
+      data = await backendGet<Characteristics>(getUrl());
+    }
+    lastRead = JSON.stringify(data);
+    applyLoaded(data);
   }
 
   return (
@@ -94,66 +243,37 @@ export const IflCharacteristics: Component<Props> = (props) => {
         <p class="text-xs text-text-muted">Loading characteristics…</p>
       </Show>
       <Show when={error()}>
-        <p class="text-xs text-red-500">{error()}</p>
+        {(message) => <p class="text-xs text-red-500">{message()}</p>}
       </Show>
-      <Show when={!loading()}>
-        <FunctionEditor
-          functionClass="delay_function"
-          initParams={delayParams() ?? undefined}
-          readOnly={props.readOnly}
-          onChange={(p, v) => { setDelayParams(p); setValid(v); }}
-        />
-        <FunctionEditor
-          functionClass="drop_function"
-          initParams={dropParams() ?? undefined}
-          readOnly={props.readOnly}
-          onChange={(p, v) => { setDropParams(p); setValid(v); }}
-        />
-
-        <div class="space-y-2">
-          <span class="text-xs text-text-muted">Corruption functions</span>
-          <For each={corruptionParams()}>
-            {(cp, i) => (
-              <div class="pl-2 border-l border-border">
-                <FunctionEditor
-                  functionClass="corruption_function"
-                  initParams={cp}
-                  readOnly={props.readOnly}
-                  onChange={(p) =>
-                    setCorruptionParams((prev) =>
-                      prev.map((x, j) => j === i() ? p : x).filter(Boolean) as Record<string, unknown>[]
-                    )
-                  }
-                />
-                <Show when={!props.readOnly}>
-                  <button
-                    class="text-xs text-red-400 hover:text-red-600 mt-1"
-                    onClick={() => setCorruptionParams((prev) => prev.filter((_, j) => j !== i()))}
-                  >
-                    Remove
-                  </button>
-                </Show>
-              </div>
-            )}
-          </For>
-          <Show when={!props.readOnly}>
-            <button
-              class="text-xs text-accent hover:text-accent-hover"
-              onClick={() => setCorruptionParams((prev) => [...prev, {}])}
-            >
-              + Add corruption
-            </button>
-          </Show>
-        </div>
+      <Show when={!loading() && revision()}>
+        <Show when={revision()} keyed>
+          {(rev) => (
+            <Editors
+              revision={rev}
+              delay={snapshot.delay_function}
+              drop={snapshot.drop_function}
+              corruption={snapshot.corruption_functions}
+              readOnly={props.readOnly}
+              onDelay={(params, valid) => { setDelayParams(params); setDelayValid(valid); }}
+              onDrop={(params, valid) => { setDropParams(params); setDropValid(valid); }}
+              onCorruption={(items, valid) => { setCorruptionParams(items); setCorruptionValid(valid); }}
+            />
+          )}
+        </Show>
 
         <Show when={!props.readOnly}>
           <button
-            class="w-full text-xs bg-accent text-text-on-accent rounded px-3 py-1.5 hover:bg-accent-hover disabled:opacity-50"
-            disabled={!valid() || saving()}
-            onClick={save}
+            class="w-full text-xs bg-links text-white rounded px-3 py-1.5 hover:opacity-90 disabled:opacity-50"
+            disabled={!canSave()}
+            onClick={() => void save()}
           >
             {saving() ? "Saving…" : "Save"}
           </button>
+          <ContingencySection
+            elementKind={props.selected.elementType}
+            hasQueue={loaded().delay_function?.type === "queue"}
+            post={applyContingency}
+          />
         </Show>
       </Show>
     </div>

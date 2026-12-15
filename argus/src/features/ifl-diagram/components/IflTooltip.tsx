@@ -15,14 +15,14 @@ import { Mode } from "@/services/app-mode";
 export const IflTooltip: Component = () => {
   const ctx = useIflContext();
   const [mode] = useAppMode();
-  const [flipped, setFlipped] = createSignal(false);
 
   const readOnly = () => mode() === Mode.Scada;
 
   return (
-    <Show when={ctx.selected()}>
-      {(item) => {
-        const i = item();
+    <Show when={ctx.selected()} keyed>
+      {(i) => {
+        // Built again for each selected element: the card of a link never keeps the state of the node shown before
+        const [flipped, setFlipped] = createSignal(false);
         const isEdge = i.elementType === "edge";
         const displayFrom = () => isEdge ? (flipped() ? i.to : i.from) : null;
         const displayTo = () => isEdge ? (flipped() ? i.from : i.to) : null;
@@ -32,16 +32,15 @@ export const IflTooltip: Component = () => {
 
         // Derive the effective PickInfo respecting flip
         const effectiveSelected = () => {
-          const i = item();
           if (i.elementType === "node") return i;
           return { elementType: "edge" as const, from: displayFrom()!, to: displayTo()! };
         };
 
         return (
-          <div class="absolute bottom-6 right-6 w-100 bg-surface/95 backdrop-blur-md border border-border text-text p-4 z-40 rounded-lg shadow-popout animate-in slide-in-from-bottom-5 max-h-[70vh] overflow-y-auto">
+          <div class="absolute bottom-6 right-6 w-100 bg-popover-bg border border-border text-text p-4 z-40 rounded-lg shadow-popout animate-in slide-in-from-bottom-5 max-h-[88vh] overflow-y-auto">
             <div class="flex justify-between items-start mb-2">
               <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded">
-                {item().elementType}
+                {i.elementType}
               </span>
               <button
                 onClick={() => ctx.setSelected(null)}
