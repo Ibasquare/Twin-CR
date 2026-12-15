@@ -64,8 +64,8 @@ co-simulation of power systems.
  * exponential service with a constant mean and no shift, or a constant link rate with one message size on one
  * server, at a utilisation below 1) does not schedule its messages: each one waits with the probability of the
  * closed form, for an exponential time, then takes its own service and the propagation (QueueSteadyState.h). This is
- * the sojourn of an M/M/1 or M/M/c queue, and for a constant service it has the exact mean and probability of
- * waiting. No message is lost by the buffer in this mode. An element without a closed form is simulated as if the
+ * the sojourn of an M/M/1 or M/M/c queue (for one exponential server it is itself exponential and drawn at once), and
+ * for a constant service it has the exact mean and probability of waiting. No message is lost by the buffer in this mode. An element without a closed form is simulated as if the
  * key were absent.
  * While a flood ('background_load') or a capacity changed by a pattern acts on the element, it is simulated message
  * by message as described above; it goes back to the steady state when the pattern has ended, by a "clear" or by its
@@ -308,6 +308,8 @@ class QueueDelay: public DelayFunction {
             bool steady = false;            // the nominal description has a closed-form wait (see steadyState)
             double wait_probability = 0.0;  // of the closed form: probability that a message waits
             double conditional_wait = 0.0;  // and its mean wait when it does
+            double sojourn_mean = 0.0;      // one exponential server: the whole time in the element is exponential
+            double mean_service = 0.0;      // of the closed form
             double simulate_until = -std::numeric_limits<double>::infinity();
 
             static Parameters parse(const nlohmann::json& j) {
@@ -432,6 +434,8 @@ class QueueDelay: public DelayFunction {
                 steady = true;
                 wait_probability = wait->probability;
                 conditional_wait = wait->probability > 0 ? wait->mean / wait->probability : 0.0;
+                mean_service = mean;
+                if (service_time && servers == 1) sojourn_mean = mean + wait->mean;  // M/M/1: 1 / (mu - lambda)
             }
 
             /** Value of 'key' when no pattern acts on the queue (a pattern records it under "_nominal"); none if it varies in time. */
@@ -445,7 +449,8 @@ class QueueDelay: public DelayFunction {
             void serialize(Archive& ar) {
                 ar(link_rate_bps, size_bytes, service_seconds, uniform_size, constant_rate, service_time, servers, propagation,
                    max_queue_messages, max_backlog_seconds, history_window, background, fluid_step,
-                   offered_rate, steady, wait_probability, conditional_wait, simulate_until, coupling_step, service_rate_factor, scaled_service);
+                   offered_rate, steady, wait_probability, conditional_wait, simulate_until, coupling_step, service_rate_factor, scaled_service,
+                   sojourn_mean, mean_service);
             }
         };
 
@@ -499,11 +504,18 @@ class QueueDelay: public DelayFunction {
             do {
                 u = std::uniform_real_distribution<double>(0.0, 1.0)(rng_);
             } while (u <= 0.0);
-            const double wait = u < p_.wait_probability ? -p_.conditional_wait * std::log(u / p_.wait_probability) : 0.0;
-            const double service = serviceTime(info, arrival);
             served_++;
-            busy_time_ += service;
-            const double departure = arrival + wait + service;
+            double departure;
+            if (p_.sojourn_mean > 0) {
+                // One exponential server: waiting and service together are exponential, one draw gives both
+                busy_time_ += p_.mean_service;
+                departure = arrival - p_.sojourn_mean * std::log(u);
+            } else {
+                const double wait = u < p_.wait_probability ? -p_.conditional_wait * std::log(u / p_.wait_probability) : 0.0;
+                const double service = serviceTime(info, arrival);
+                busy_time_ += service;
+                departure = arrival + wait + service;
+            }
             info.time_received = departure + p_.propagation(departure);
             return false;
         }

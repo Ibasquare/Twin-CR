@@ -1034,6 +1034,18 @@ TEST(SteadyStateQueue, ExponentialServiceIsTheMM1Sojourn) {
     EXPECT_NEAR(stats.mean(), 0.01 / 0.3, 0.02 * 0.01 / 0.3);
 }
 
+TEST(SteadyStateQueue, MM1SojournIsExponential) {
+    // The time in an M/M/1 queue is exponential of mean 1 / (mu - lambda): checked at three points of its distribution
+    auto q = makeQueue(kSteadyExponential, 17);
+    auto stats = feedBatches(*q, 70, 0, 2858);
+    const double mean = 0.01 / 0.3;
+    for (double multiple : {0.5, 1.0, 3.0}) {
+        const auto longer = std::count_if(stats.delays.begin(), stats.delays.end(), [&](double d) { return d > multiple * mean; });
+        EXPECT_NEAR(static_cast<double>(longer) / static_cast<double>(stats.sent), std::exp(-multiple), 0.005) << multiple;
+    }
+    EXPECT_NEAR(q->state(2858.0).at("utilisation").get<double>(), 0.7, 0.01);
+}
+
 TEST(SteadyStateQueue, SeveralServers) {
     json config = kSteadyExponential;
     config["servers"] = 3;
