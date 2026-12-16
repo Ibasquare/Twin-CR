@@ -654,22 +654,27 @@ class RankedTimes {
  * A pause is a window [start, end) of simulation time during which no server works. The element then follows the
  * clock of its servers, which stops during a pause: before(t) is the time that clock has lost at t. The busy periods
  * of the servers are kept in that clock, so a message that arrives during a pause stands, with every other one that
- * does, at the instant the pause started, behind the work that was left there; the work ahead of a message is what
- * its departure minus its arrival gives in that clock, without the wait for the end of the pause; and after(t, work)
- * gives back the simulation time at which the servers have done 'work' seconds from t on.
+ * does, at the instant the pause started (serverTime()), behind the work that was left there; the work ahead of a
+ * message is what its departure minus its arrival gives in that clock, without the wait for the end of the pause;
+ * and after(t, work) gives back the simulation time at which the servers have done 'work' seconds from t on.
  *
  * A few windows at most are kept, sorted and apart: one that no message can meet any more is taken out by its owner,
- * which sets the clock of its servers forward by its length (ServerSchedule::shift).
+ * which sets the schedule of its servers forward by the time their clock lost in it (ServerSchedule::shift).
  */
 class ServerPauses {
     public:
         struct Window {
             double start;
             double end;
+            // Where the schedule of the servers stood, counted from the instant at which a message meets the pause,
+            // for the first message that met it and for the first one that came after it (serverTime()). Zero unless
+            // the arrivals are spread over the coupling step; not a number until that message has come.
+            double met = std::numeric_limits<double>::quiet_NaN();
+            double left = std::numeric_limits<double>::quiet_NaN();
 
             template<class Archive>
             void serialize(Archive& ar) {
-                ar(start, end);
+                ar(start, end, met, left);
             }
         };
 
@@ -681,6 +686,44 @@ class ServerPauses {
             double paused = 0.0;
             for (const auto& w : windows_) paused += std::clamp(t - w.start, 0.0, w.end - w.start);
             return paused;
+        }
+
+        /**
+         * Instant, in the clock of the servers, of a message scheduled at 'instant' that meets the pauses at 'seen'.
+         * The two are one instant unless the arrivals are spread over the coupling step: the schedule then follows a
+         * stream of instants that runs a fraction of a step ahead of or behind the instants at which the messages
+         * meet a contingency, further behind for messages delayed upstream. A pause therefore starts, in the schedule,
+         * where the schedule stood for the first message that met it, and ends where it stood for the first message
+         * that came after it. A message that meets a pause stands where the clock stopped, whatever its own instant:
+         * what the element holds is then counted from one instant, behind the work that was left there. After a pause
+         * a message stands no earlier than that, so it never goes ahead of what was held.
+         */
+        double serverTime(double instant, double seen) {
+            double lost = 0.0, stopped_at = -std::numeric_limits<double>::infinity();
+            for (auto& w : windows_) {
+                if (seen < w.start) break;
+                if (std::isnan(w.met)) w.met = instant - seen;
+                stopped_at = std::max(stopped_at, w.start + w.met - lost);
+                if (seen < w.end) return stopped_at;
+                if (std::isnan(w.left)) w.left = std::max(instant - seen, w.met - (w.end - w.start));
+                lost += (w.end + w.left) - (w.start + w.met);
+            }
+            return std::max(instant - lost, stopped_at);
+        }
+
+        /**
+         * Instant of the clock of the servers before which no message scheduled at 'instant' or later stands: their
+         * history before it is not needed any more. It stays where the clock stopped until a message has come after
+         * the pause.
+         */
+        double serverTimeFrom(double instant) const {
+            double lost = 0.0;
+            for (const auto& w : windows_) {
+                const double from = w.start + (std::isnan(w.met) ? 0.0 : w.met);
+                if (instant <= from) break;
+                lost += std::isnan(w.left) ? instant - from : std::min(instant, w.end + w.left) - from;
+            }
+            return instant - lost;
         }
 
         /**
@@ -720,28 +763,41 @@ class ServerPauses {
         /** A pause on [start, end). It joins the windows it touches. */
         void add(double start, double end) {
             if (!(end > start)) return;
+            Window joined{start, end};
             auto it = windows_.begin();
             while (it != windows_.end() && it->end < start) ++it;
             while (it != windows_.end() && it->start <= end) {
-                start = std::min(start, it->start);
-                end = std::max(end, it->end);
+                if (it->start <= joined.start) {
+                    joined.start = it->start;
+                    joined.met = it->met;
+                }
+                joined.end = std::max(joined.end, it->end);
                 it = windows_.erase(it);
             }
-            windows_.insert(it, Window{start, end});
+            windows_.insert(it, joined);
         }
 
         /** The pauses end at t: what they had left after it is given up. */
         void endAt(double t) {
-            for (auto& w : windows_) w.end = std::min(w.end, t);
+            for (auto& w : windows_) {
+                if (w.end <= t) continue;
+                w.end = t;
+                w.left = std::numeric_limits<double>::quiet_NaN();
+            }
             windows_.erase(std::remove_if(windows_.begin(), windows_.end(), [](const Window& w) { return !(w.end > w.start); }), windows_.end());
         }
 
-        /** Take out the first window when it ended at or before t; returns its length, 0 when it stays. */
-        double takeOutBefore(double t) {
-            if (windows_.empty() || windows_.front().end > t) return 0.0;
-            const double length = windows_.front().end - windows_.front().start;
+        /**
+         * Takes out the first window when no message can meet it any more (it ended at or before t, the earliest
+         * instant at which a message will meet anything) and a message has come after it. 'length' is then the time
+         * the clock of the servers lost in it: their schedule is to be set forward by as much (ServerSchedule::shift).
+         */
+        bool takeOutBefore(double t, double& length) {
+            if (windows_.empty() || windows_.front().end > t || std::isnan(windows_.front().left)) return false;
+            const Window& w = windows_.front();
+            length = (w.end + w.left) - (w.start + w.met);
             windows_.erase(windows_.begin());
-            return length;
+            return true;
         }
 
         void clear() { windows_.clear(); }

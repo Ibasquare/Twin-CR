@@ -2419,9 +2419,14 @@ TEST(ServerPauses, TheClockOfTheServersStopsDuringAPause) {
     ASSERT_NE(pauses.at(10.0), nullptr);
     EXPECT_DOUBLE_EQ(pauses.at(26.0)->end, 30.0);
     EXPECT_EQ(pauses.at(20.0), nullptr);
-    // A pause that is over for every message is taken out; one ended early gives up what it had left
-    EXPECT_DOUBLE_EQ(pauses.takeOutBefore(19.0), 0.0);
-    EXPECT_DOUBLE_EQ(pauses.takeOutBefore(20.0), 10.0);
+    // A pause that is over for every message is taken out once a message has come after it; one ended early gives
+    // up what it had left
+    double lost = 0.0;
+    EXPECT_FALSE(pauses.takeOutBefore(20.0, lost));
+    EXPECT_DOUBLE_EQ(pauses.serverTime(21.0, 21.0), 11.0);
+    EXPECT_FALSE(pauses.takeOutBefore(19.0, lost));
+    EXPECT_TRUE(pauses.takeOutBefore(20.0, lost));
+    EXPECT_DOUBLE_EQ(lost, 10.0);
     EXPECT_DOUBLE_EQ(pauses.before(40.0), 5.0);
     pauses.endAt(27.0);
     EXPECT_DOUBLE_EQ(pauses.before(40.0), 2.0);
@@ -2429,6 +2434,40 @@ TEST(ServerPauses, TheClockOfTheServersStopsDuringAPause) {
     EXPECT_EQ(pauses.windows().size(), 1u);
     EXPECT_DOUBLE_EQ(pauses.before(40.0), 3.0);
     pauses.endAt(20.0);       // before it started: nothing left
+    EXPECT_TRUE(pauses.empty());
+    // Where a message stands in the clock of the servers: at its own instant less the pauses, where the clock stopped
+    // for one that meets a pause, and never before that for one that comes after
+    pauses.add(10.0, 20.0);
+    pauses.add(25.0, 30.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(8.0, 8.0), 8.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(13.0, 13.0), 10.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(10.0, 10.0), 10.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(22.0, 22.0), 12.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(9.0, 9.0), 9.0);      // out of order: before the pause
+    EXPECT_DOUBLE_EQ(pauses.serverTime(27.0, 27.0), 15.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(31.0, 31.0), 16.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTimeFrom(8.0), 8.0);       // the history of the servers needed from there on
+    EXPECT_DOUBLE_EQ(pauses.serverTimeFrom(18.0), 10.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTimeFrom(40.0), 25.0);
+    pauses.endAt(0.0);
+    // With arrivals spread over the step the schedule runs ahead of or behind the instants at which the messages
+    // meet the pause: the pause starts in it where it stood for the first message that met the pause (0.3 s ahead),
+    // and ends where it stood for the first one that came after (0.1 s ahead)
+    pauses.add(10.0, 20.0);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(9.9, 9.7), 9.9);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(10.4, 10.1), 10.3);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(15.0, 15.5), 10.3);   // every message that meets the pause, whatever its own instant
+    EXPECT_DOUBLE_EQ(pauses.serverTimeFrom(19.0), 10.3);
+    EXPECT_DOUBLE_EQ(pauses.serverTimeFrom(50.0), 10.3);     // until a message has come after the pause
+    double length = 0.0;
+    EXPECT_FALSE(pauses.takeOutBefore(25.0, length));
+    EXPECT_DOUBLE_EQ(pauses.serverTime(20.6, 20.5), 10.3 + 0.5);
+    EXPECT_NEAR(pauses.serverTime(20.4, 20.7), 10.6, 1e-12);
+    EXPECT_DOUBLE_EQ(pauses.serverTime(20.0, 20.7), 10.3);   // not ahead of what was held
+    EXPECT_NEAR(pauses.serverTimeFrom(50.0), 50.0 - 9.8, 1e-12);
+    EXPECT_FALSE(pauses.takeOutBefore(19.0, length));
+    EXPECT_TRUE(pauses.takeOutBefore(20.0, length));
+    EXPECT_NEAR(length, 9.8, 1e-12);                         // what the clock of the servers lost
     EXPECT_TRUE(pauses.empty());
     // Survives the archive
     pauses.add(3.0, 4.5);
@@ -2802,6 +2841,101 @@ TEST(QueuePause, DumpAndRestoreInTheMiddleContinuesIdentically) {
     }
     EXPECT_GT(q->dropped(), 0u);   // 300 messages arrive during the pause, the buffer keeps 150
     EXPECT_EQ(q->state(60.0), restored->state(60.0));
+}
+
+TEST(QueuePause, WithSpreadArrivalsItIsMetWhereTheMessageMeetsAContingency) {
+    // The 4-bus link with arrivals spread over the step, paused from t = 100 to t = 110. The messages sent at t stand
+    // for the step that ends at t, each at its own instant of that step: those sent at t = 100 pass, those sent from
+    // t = 101 on are held until 0.71 s of work is there, which takes 3.1 s, the others are lost, and so is the first
+    // one that comes after the end. Whatever the place of a message in the stream of the element.
+    for (uint64_t seed = 1; seed <= 20; seed++) {
+        json description = kBusLink;
+        description["coupling_step"] = 1.0;
+        description["max_backlog_seconds"] = 0.71;
+        auto q = makeQueue(description, seed);
+        EXPECT_EQ(feedBatches(*q, 54, 0, 100).lost, 0u);
+        json command = {{"type", "queue"}, {"update", true}, {"pause", {{"start", 100.0}, {"end", 110.0}}}};
+        ASSERT_TRUE(q->reconfigure(command, description, 100.0, true));
+        const auto passing = feedBatches(*q, 54, 100, 101);
+        EXPECT_EQ(passing.lost, 0u) << seed;
+        EXPECT_LT(passing.largest, 0.1) << seed;
+        const auto held = feedBatches(*q, 54, 101, 104);
+        EXPECT_EQ(held.lost, 0u) << seed;
+        const auto filling = feedBatches(*q, 54, 104, 105);
+        EXPECT_NEAR(static_cast<double>(filling.sent - filling.lost), 6.0, 2.0) << seed;   // 168 with the three steps before
+        const auto full = feedBatches(*q, 54, 105, 111);
+        EXPECT_EQ(full.lost, full.sent) << seed;
+        // A held message waits for the end from the instant at which it met the pause, then for the work ahead of it
+        for (size_t i = 0; i < held.delays.size(); i++) {
+            const double sent = 101.0 + static_cast<double>(i / 54), met = sent - 1.0 + static_cast<double>(i % 54) / 54.0;
+            ASSERT_NEAR(sent + held.delays[i], sent + (110.0 - met) + static_cast<double>(i + 1) * kBusService, 3 * kBusService) << seed << " " << i;
+            ASSERT_GE(sent + held.delays[i], 110.0) << seed << " " << i;
+        }
+        const auto resuming = feedBatches(*q, 54, 111, 112);
+        EXPECT_LE(resuming.lost, 2u) << seed;
+        EXPECT_LE(resuming.largest, 0.71 + 1e-9) << seed;
+        const auto after = feedBatches(*q, 54, 112, 200);
+        EXPECT_EQ(after.lost, 0u) << seed;
+        EXPECT_LT(after.mean(), 2 * kBusService) << seed;
+        EXPECT_FALSE(q->state(199.0).contains("paused_until"));
+    }
+}
+
+TEST(QueuePause, ASteadyStateElementIsSimulatedUntilWhatWasHeldHasLeft) {
+    // 54 messages per second declared on the 4-bus link, in batches and with arrivals spread over the step
+    for (const bool spread : {false, true}) {
+        json description = kBusLink;
+        description["offered_messages_per_second"] = 54;
+        description["max_backlog_seconds"] = 0.71;
+        if (spread) description["coupling_step"] = 1.0;
+        auto q = makeQueue(description, 3);
+        const auto before = feedBatches(*q, 54, 0, 100);
+        EXPECT_EQ(q->state(99.0).at("mode"), "steady_state");
+        // Sent at t = 95 for t = 100: simulated from the command on
+        auto r = makeQueue(description, 3);
+        json later = {{"type", "queue"}, {"update", true}, {"pause", {{"start", 100.0}, {"end", 110.0}}}};
+        ASSERT_TRUE(r->reconfigure(later, description, 95.0, true));
+        EXPECT_EQ(r->state(95.0).at("mode"), "simulated");
+
+        json command = {{"type", "queue"}, {"update", true}, {"pause", {{"start", 100.0}, {"end", 110.0}}}};
+        ASSERT_TRUE(q->reconfigure(command, description, 100.0, true));
+        EXPECT_EQ(q->state(100.0).at("mode"), "simulated");
+        const auto during = feedBatches(*q, 54, spread ? 101 : 100, spread ? 111 : 110);
+        EXPECT_NEAR(static_cast<double>(during.sent - during.lost), 168.0, 2.0) << spread;
+        for (double delay : during.delays) ASSERT_GT(delay, 6.0) << spread;   // held from the first 3.1 s to the end
+        EXPECT_EQ(q->state(110.5).at("mode"), "simulated");                   // what was held is leaving
+        feedBatches(*q, 54, spread ? 111 : 110, 113);
+        const auto after = feedBatches(*q, 54, 113, 213);
+        EXPECT_EQ(q->state(212.0).at("mode"), "steady_state") << spread;
+        EXPECT_EQ(after.lost, 0u);
+        EXPECT_NEAR(after.mean(), before.mean(), 0.05 * before.mean()) << spread;
+        EXPECT_EQ(q->historySize(), 0u) << spread;                            // nothing is kept in steady state
+        EXPECT_FALSE(q->state(212.0).contains("background_backlog_seconds"));
+    }
+}
+
+TEST(QueuePause, DumpAndRestoreWithSpreadArrivals) {
+    // Dumped in the middle of a step and of a pause, on an element that came from its steady state
+    json description = kBusLink;
+    description["offered_messages_per_second"] = 54;
+    description["max_backlog_seconds"] = 0.71;
+    description["coupling_step"] = 1.0;
+    auto q = makeQueue(description, 8);
+    feedBatches(*q, 54, 0, 50);
+    json command = {{"type", "queue"}, {"update", true}, {"pause", {{"start", 50.0}, {"end", 56.0}}}};
+    ASSERT_TRUE(q->reconfigure(command, description, 50.0, true));
+    feedBatches(*q, 54, 50, 52);
+    feedBatches(*q, 20, 52, 53);
+    std::shared_ptr<DelayFunction> base = q;
+    auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    const auto rest_x = feedBatches(*q, 34, 52, 53), rest_y = feedBatches(*restored, 34, 52, 53);
+    const auto x = feedBatches(*q, 54, 53, 120), y = feedBatches(*restored, 54, 53, 120);
+    EXPECT_GT(x.lost, 0u);
+    EXPECT_EQ(rest_x.lost, rest_y.lost);
+    EXPECT_EQ(x.lost, y.lost);
+    ASSERT_EQ(rest_x.delays, rest_y.delays);
+    ASSERT_EQ(x.delays, y.delays);
+    EXPECT_EQ(q->state(119.0), restored->state(119.0));
 }
 
 TEST(QueuePause, InvalidPausesAreRefusedWithWhatToWrite) {
