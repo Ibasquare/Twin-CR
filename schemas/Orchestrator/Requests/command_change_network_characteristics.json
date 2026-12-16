@@ -21,6 +21,12 @@
           "description": "List of communication nodes",
           "items": {"$ref": "node.json"}
         },
+        "stagger": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0,
+          "description": "Time between two elements of the command (in seconds): the first element (the nodes in the order written, then the links) gets the functions at the time of the command, each following one this much later. 0 or absent: all at the time of the command. clear_network_contingencies stops a staggered change in progress"
+        },
         "delay_function": {"$ref": "delay_function.json"},
         "drop_function": {"$ref": "drop_function.json"},
         "corruption_functions": {

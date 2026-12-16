@@ -12,9 +12,17 @@ co-simulation of power systems.
 #include "Broker.h"
 #include "InformationFlowModel.h"
 #include "DynawoInterface.h"
+#include "ScenarioFileCheck.h"
 #include "../utils/ScenarioHandlerInterface.h"
 
 #include <nlohmann/json.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 
 /**
@@ -72,9 +80,57 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         /** The power system simulator; throws std::invalid_argument in a session without one. */
         DynawoInterface& dynawoInterface() const;
 
+        /**
+         * A change_network_characteristics with a "stagger" that still has elements to change. Its element of rank k
+         * gets the functions at t_start + k * stagger, by an event scheduled when the command is executed.
+         */
+        struct StaggeredChange {
+            std::vector<scenario_file::Element> elements;
+            std::shared_ptr<const nlohmann::json> functions;
+            size_t applied = 0;  // elements that got the change, those of before the start of the session included
+        };
+
+        /** The functions of a command go to one element, or with Mode::Validate are checked for it. */
+        void changeElement(const scenario_file::Element& element, const nlohmann::json& functions, Mode mode);
+
+        /**
+         * Execution of a change with a stagger: the elements whose time has come get the functions now, the others
+         * at their times. Those whose time is before the start of the session got them before the dump the session
+         * was restarted from.
+         */
+        void startStaggeredChange(const nlohmann::json& scenario, const nlohmann::json& functions, double t_start, double stagger);
+
+        /** The element of rank 'rank' of a staggered change gets its functions, unless the change was stopped. */
+        void applyStaggeredElement(uint64_t id, size_t rank);
+
+        /**
+         * Stops the staggered changes in progress (those with an element that got the change): their other elements
+         * will not get it. A change whose first element has not come is left to start.
+         */
+        void stopStaggeredChanges();
+
+        /** stopStaggeredChanges at the time of a clear_network_contingencies: now, or scheduled. */
+        void stopStaggeredChangesAt(double time);
+
+        /**
+         * True for a staggered change that started before the session and still has elements to change in it: a
+         * session restarted from a dump reads the scenario file again, and the command must not be skipped.
+         */
+        bool staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start) const;
+
+        /**
+         * True for a staggered change of the scenario file that started before the session and that a
+         * clear_network_contingencies of the file stopped before the session too: nothing of it is left to apply.
+         */
+        bool stoppedBeforeTheSession(const nlohmann::json& scenarios, size_t index, const nlohmann::json& scenario) const;
+
         InformationFlowModel& information_flow_model_;
         DynawoInterface* dynawo_interface_;
         double start_time_;
+
+        std::mutex staggered_mutex_;  // commands arrive on another thread than the one that applies the changes
+        std::unordered_map<uint64_t, StaggeredChange> staggered_;
+        uint64_t next_staggered_id_ = 0;
 };
 
 #endif // SCENARIO_HANDLER_H

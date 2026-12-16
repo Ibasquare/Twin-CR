@@ -23,6 +23,7 @@ co-simulation of power systems.
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -699,6 +700,397 @@ TEST(LiveCommands, ARemovalSentForLaterWaitsForItsTime) {
     EXPECT_EQ(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").at("type"), "queue");
     session.run(25);
     EXPECT_TRUE(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").empty());
+}
+
+// --- Staggered application -----------------------------------------------------------------------------------------------
+
+namespace {
+
+/** A failure of 3 s on ARP_1, ARP_2 and the link from substation_1 to ARP_1, in that order. */
+json staggeredFailure(double stagger) {
+    return {{"command", "change_network_characteristics"},
+            {"nodes", json::array({"ARP_1", "ARP_2"})},
+            {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+            {"stagger", stagger},
+            {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 3}}}};
+}
+
+/** Start of the failure that an element got (the window of its pattern), or -1 if it got none. */
+double failureStart(Session& session, const std::string& node) {
+    const json state = session.model().getNodeState(node);
+    return state.contains("drop_function") ? state.at("drop_function").value("from", -1.0) : -1.0;
+}
+
+double linkFailureStart(Session& session, const std::string& from, const std::string& to) {
+    const json state = session.model().getLinkState(from, to);
+    return state.contains("drop_function") ? state.at("drop_function").value("from", -1.0) : -1.0;
+}
+
+}  // namespace
+
+TEST(Stagger, EachElementGetsTheChangeOneStaggerAfterThePreviousNodesThenLinks) {
+    SessionDirectory directory;
+    SessionOptions options;
+    json command = staggeredFailure(5);
+    command["t_start"] = 10;
+    options.scenario_text = json::array({command}).dump();
+    Session session(directory, options);
+
+    session.run(11);
+    EXPECT_FALSE(session.model().getNodeState("ARP_1").at("available"));
+    EXPECT_TRUE(session.model().getNodeState("ARP_2").at("available"));
+    EXPECT_EQ(failureStart(session, "ARP_2"), -1.0);
+    session.run(16);
+    EXPECT_TRUE(session.model().getNodeState("ARP_1").at("available"));   // its 3 s are over
+    EXPECT_FALSE(session.model().getNodeState("ARP_2").at("available"));
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), -1.0);
+    session.run(21);
+    EXPECT_FALSE(session.model().getLinkState("substation_1", "ARP_1").at("available"));
+    session.run(40);
+    // The times of the pattern count from the instant at which each element got it
+    EXPECT_EQ(failureStart(session, "ARP_1"), 10.0);
+    EXPECT_EQ(session.model().getNodeState("ARP_1").at("drop_function").at("to"), 13.0);
+    EXPECT_EQ(failureStart(session, "ARP_2"), 15.0);
+    EXPECT_EQ(session.model().getNodeState("ARP_2").at("drop_function").at("to"), 18.0);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), 20.0);
+    EXPECT_EQ(session.model().getLinkState("substation_1", "ARP_1").at("drop_function").at("to"), 23.0);
+}
+
+TEST(Stagger, ALiveCommandStartsAtItsTimeOrNow) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(3);
+    double sent = session.now();  // the simulation time when the command arrives
+    json later = staggeredFailure(4);
+    later["t_start_from_now"] = 2;
+    ASSERT_EQ(session.sendLive(later).at("status"), "OK");
+    EXPECT_EQ(failureStart(session, "ARP_1"), -1.0);
+    session.run(sent + 20);
+    EXPECT_EQ(failureStart(session, "ARP_1"), sent + 2);
+    EXPECT_EQ(failureStart(session, "ARP_2"), sent + 6);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), sent + 10);
+
+    // Without a start time, the first element gets the change when the command arrives
+    sent = session.now();
+    ASSERT_EQ(session.sendLive(staggeredFailure(2.5)).at("status"), "OK");
+    session.run(sent + 1);
+    EXPECT_EQ(failureStart(session, "ARP_1"), sent);
+    EXPECT_LT(failureStart(session, "ARP_2"), sent);  // still its first failure
+    session.run(sent + 10);
+    EXPECT_EQ(failureStart(session, "ARP_2"), sent + 2.5);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), sent + 5);
+}
+
+TEST(Stagger, TheTimeOfAnElementIsItsRankTimesTheStagger) {
+    // Not a sum of staggers, which would drift: the eleventh element of a stagger of 0.1 s is 1 s after the first
+    SessionDirectory directory;
+    SessionOptions options;
+    options.cyber_config = nationalNetwork(11, 2, false);
+    json nodes = json::array();
+    for (int s = 0; s < 11; s++) nodes.push_back("substation_" + std::to_string(s));
+    options.scenario_text = json::array({{{"t_start", 10}, {"command", "change_network_characteristics"}, {"nodes", nodes}, {"links", json::array()},
+                                          {"stagger", 0.1}, {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 3}}}}}).dump();
+    Session session(directory, options);
+    session.run(20);
+    EXPECT_EQ(failureStart(session, "substation_3"), 10.0 + 3 * 0.1);
+    EXPECT_EQ(failureStart(session, "substation_10"), 11.0);
+}
+
+TEST(Stagger, AStaggerOfZeroIsTheCommandWithoutStagger) {
+    auto run = [](std::optional<double> stagger) {
+        SessionDirectory directory;
+        SessionOptions options;
+        json command = staggeredFailure(0);
+        command["t_start"] = 10;
+        command["drop_function"] = {{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.4}, {"duration", 20}};
+        if (stagger) command["stagger"] = *stagger;
+        else command.erase("stagger");
+        options.scenario_text = json::array({command}).dump();
+        Session session(directory, options);
+        for (const char* source : {"substation_1", "substation_2", "substation_3"}) session.sendMeasurements(source, 0.1, 40, 0.1);
+        session.run(50);
+        return std::make_pair(session.receptions(), session.model().getNodeState("ARP_2"));
+    };
+    const auto without = run(std::nullopt);
+    const auto zero = run(0.0);
+    EXPECT_LT(without.first.size(), 1150u);  // the losses acted (1197 sent)
+    EXPECT_EQ(zero.first, without.first);
+    EXPECT_EQ(zero.second, without.second);
+    EXPECT_EQ(without.second.at("drop_function").at("from"), 10.0);
+}
+
+TEST(Stagger, AWrongStaggerIsRefusedWithWhatToWrite) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    for (const json& wrong : {json(-1), json("2 s"), json(true), json::array({1, 2})}) {
+        json command = staggeredFailure(0);
+        command["stagger"] = wrong;
+        const json reply = session.sendLive(command);
+        EXPECT_EQ(reply.at("status"), "'stagger' is the time between two elements of the command, in seconds: a number, 0 or more") << wrong.dump();
+    }
+    EXPECT_EQ(failureStart(session, "ARP_1"), -1.0);
+
+    // In a scenario file, at load
+    json command = staggeredFailure(0);
+    command["stagger"] = -2;
+    command["t_start"] = 30;
+    EXPECT_EQ(refusalAtLoad(json::array({command}).dump()),
+              "Scenario file <file>: command 1 of 1 (\"change_network_characteristics\", t_start 30) is refused: "
+              "'stagger' is the time between two elements of the command, in seconds: a number, 0 or more");
+}
+
+TEST(Stagger, AnElementThatDoesNotExistIsRefusedBeforeAnyElementIsChanged) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    json command = staggeredFailure(5);
+    command["nodes"] = json::array({"ARP_1", "ARP_7"});
+    const json reply = session.sendLive(command);
+    EXPECT_EQ(reply.at("status"), "ARP_7 does not exist");
+    session.run(30);
+    EXPECT_EQ(failureStart(session, "ARP_1"), -1.0);
+}
+
+TEST(Stagger, AClearCancelsWhatHasNotBeenAppliedYet) {
+    SessionDirectory directory;
+    SessionOptions options;
+    json first = staggeredFailure(5);   // 10, 15, 20
+    first["t_start"] = 10;
+    // A second command that has not started when the clear comes: it is not a contingency in progress, and stays
+    json second = {{"t_start", 30}, {"command", "change_network_characteristics"}, {"nodes", json::array({"substation_3", "substation_4"})},
+                   {"links", json::array()}, {"stagger", 5}, {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 3}}}};
+    options.scenario_text = json::array({first, second, {{"t_start", 12}, {"command", "clear_network_contingencies"}}}).dump();
+    Session session(directory, options);
+    session.run(11);
+    EXPECT_FALSE(session.model().getNodeState("ARP_1").at("available"));
+    session.run(12.5);
+    EXPECT_TRUE(session.model().getNodeState("ARP_1").at("available"));   // cleared
+    session.run(50);
+    EXPECT_EQ(failureStart(session, "ARP_2"), -1.0);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), -1.0);
+    EXPECT_EQ(failureStart(session, "substation_3"), 30.0);
+    EXPECT_EQ(failureStart(session, "substation_4"), 35.0);
+}
+
+TEST(Stagger, AClearAtTheTimeOfACommandActsInTheOrderWritten) {
+    auto run = [](bool clear_first) {
+        SessionDirectory directory;
+        SessionOptions options;
+        json command = staggeredFailure(5);
+        command["t_start"] = 10;
+        const json clear = {{"t_start", 10}, {"command", "clear_network_contingencies"}};
+        options.scenario_text = (clear_first ? json::array({clear, command}) : json::array({command, clear})).dump();
+        Session session(directory, options);
+        session.run(40);
+        return std::vector<double>{failureStart(session, "ARP_1"), failureStart(session, "ARP_2"), linkFailureStart(session, "substation_1", "ARP_1")};
+    };
+    // Cleared, then started: the command runs in full
+    EXPECT_EQ(run(true), (std::vector<double>{10.0, 15.0, 20.0}));
+    // Started, then cleared: the first element lost its pattern, the others never got it
+    EXPECT_EQ(run(false), (std::vector<double>{-1.0, -1.0, -1.0}));
+}
+
+TEST(Stagger, ALiveClearCancelsACommandOfTheFile) {
+    SessionDirectory directory;
+    SessionOptions options;
+    json command = staggeredFailure(5);
+    command["t_start"] = 10;
+    options.scenario_text = json::array({command}).dump();
+    Session session(directory, options);
+    session.run(16);
+    EXPECT_EQ(failureStart(session, "ARP_2"), 15.0);
+    ASSERT_EQ(session.sendLive({{"command", "clear_network_contingencies"}}).at("status"), "OK");
+    session.run(40);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), -1.0);
+}
+
+TEST(Stagger, TheFileCheckTakesEachElementAtItsOwnTime) {
+    // substation_1 has no queue until t = 20. The staggered pattern reaches it at t = 25: the file is valid. With the
+    // elements in the other order it reaches it at t = 10, before its queue.
+    const std::string queue = R"({"t_start": 20, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "delay_function": {"type": "queue", "service_time": {"type": "fixed", "value": 0.001}}})";
+    auto pattern = [](const char* nodes) {
+        return std::string(R"({"t_start": 10, "command": "change_network_characteristics", "stagger": 15, "links": [], "nodes": )") + nodes +
+               R"(, "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.2, "duration": 20}})";
+    };
+    json network = smallNetwork();
+    network["nodes_characteristics"] = json::array({{{"node", "substation_2"}, {"delay_function", {{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", 0.001}}}}}}});
+    EXPECT_EQ(refusalAtLoad(fileOf({pattern(R"(["substation_2", "substation_1"])"), queue}), network), "");
+    EXPECT_EQ(refusalAtLoad(fileOf({pattern(R"(["substation_1", "substation_2"])"), queue}), network),
+              "Scenario file <file>: command 1 of 2 (\"change_network_characteristics\", t_start 10) is refused for node 'substation_1': "
+              "Pattern 'latency' needs an element with a \"queue\" delay function");
+}
+
+TEST(Stagger, ALiveCommandGivesAtOnceWhatItsTimeHasComeFor) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.sendMeasurements("substation_3", 0.5, 20, 0.5);  // the clock follows the events
+    session.run(20);
+    const double sent = session.now();
+    ASSERT_GT(sent, 15.0);
+    json command = staggeredFailure(5);
+    command["t_start"] = sent - 7;  // ranks at sent - 7, sent - 2 and sent + 3
+    ASSERT_EQ(session.sendLive(command).at("status"), "OK");
+    session.run(sent + 1);
+    EXPECT_EQ(failureStart(session, "ARP_1"), sent);
+    EXPECT_EQ(failureStart(session, "ARP_2"), sent);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), -1.0);
+    session.run(sent + 10);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), sent + 3);
+}
+
+namespace {
+
+const std::vector<std::string> kStaggeredNodes = {"substation_1", "substation_2", "substation_3", "substation_4"};
+
+/** A failure of 40 s on the four substations, at 10, 25, 40 and 55 s. */
+json staggeredOverARestart() {
+    return {{"t_start", 10}, {"command", "change_network_characteristics"}, {"nodes", kStaggeredNodes}, {"links", json::array()},
+            {"stagger", 15}, {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 40}}}};
+}
+
+json statesOfTheStaggeredNodes(Session& session) {
+    json all = json::array();
+    for (const auto& node : kStaggeredNodes) all.push_back(session.model().getNodeState(node));
+    return all;
+}
+
+/**
+ * The states of the four substations at 60 s in a session that ran without interruption, and in one restarted at 30 s
+ * from the dump of a first run, with the same scenario file.
+ */
+std::pair<json, json> withoutAndWithARestart(const json& file) {
+    forgetDumps();
+    SessionOptions options;
+    options.scenario_text = file.dump();
+    options.dump_period = 30;
+    SessionDirectory directory;
+    std::pair<json, json> states;
+    {
+        Session session(directory, options);
+        session.run(60);
+        states.first = statesOfTheStaggeredNodes(session);
+    }
+    {
+        Session restarted(directory, options, 30.0);
+        restarted.run(60);
+        states.second = statesOfTheStaggeredNodes(restarted);
+    }
+    forgetDumps();
+    return states;
+}
+
+std::vector<double> failureStarts(const json& states) {
+    std::vector<double> starts;
+    for (const auto& state : states) starts.push_back(state.contains("drop_function") ? state.at("drop_function").value("from", -1.0) : -1.0);
+    return starts;
+}
+
+}  // namespace
+
+TEST(Stagger, ACommandOfTheFileGoesOnInASessionRestartedFromADump) {
+    // The scenario handler is not part of a dump: a restarted session reads the scenario file again. The elements
+    // that got the change before the restart keep what the dump holds, the others get it at their times.
+    const auto states = withoutAndWithARestart(json::array({staggeredOverARestart()}));
+    EXPECT_EQ(failureStarts(states.first), (std::vector<double>{10.0, 25.0, 40.0, 55.0}));
+    EXPECT_EQ(states.second, states.first);
+}
+
+TEST(Stagger, AClearOfTheFileBeforeTheRestartHasStoppedTheCommand) {
+    const json clear_at_27 = {{"t_start", 27}, {"command", "clear_network_contingencies"}};
+    auto states = withoutAndWithARestart(json::array({staggeredOverARestart(), clear_at_27}));
+    EXPECT_EQ(failureStarts(states.first), (std::vector<double>{-1.0, -1.0, -1.0, -1.0}));
+    EXPECT_EQ(states.second, states.first);
+
+    // A clear at the time of the command and written before it stops nothing, with or without a restart
+    const json clear_at_10 = {{"t_start", 10}, {"command", "clear_network_contingencies"}};
+    states = withoutAndWithARestart(json::array({clear_at_10, staggeredOverARestart()}));
+    EXPECT_EQ(failureStarts(states.first), (std::vector<double>{10.0, 25.0, 40.0, 55.0}));
+    EXPECT_EQ(states.second, states.first);
+    // Written after it, it stops it
+    states = withoutAndWithARestart(json::array({staggeredOverARestart(), clear_at_10}));
+    EXPECT_EQ(failureStarts(states.first), (std::vector<double>{-1.0, -1.0, -1.0, -1.0}));
+    EXPECT_EQ(states.second, states.first);
+}
+
+TEST(Stagger, AClearAfterTheRestartStopsACommandThatStartedBeforeIt) {
+    forgetDumps();
+    SessionOptions options;
+    options.scenario_text = json::array({staggeredOverARestart()}).dump();
+    options.dump_period = 30;
+    SessionDirectory directory;
+    {
+        Session session(directory, options);
+        session.run(35);
+    }
+    Session restarted(directory, options, 30.0);
+    restarted.run(45);
+    EXPECT_EQ(failureStart(restarted, "substation_3"), 40.0);
+    ASSERT_EQ(restarted.sendLive({{"command", "clear_network_contingencies"}}).at("status"), "OK");
+    restarted.run(70);
+    EXPECT_EQ(failureStart(restarted, "substation_4"), -1.0);
+    forgetDumps();
+}
+
+TEST(Stagger, AClearJustAfterTheRestartStopsACommandWhoseElementsOfTheSessionHaveNotCome) {
+    // The elements of before the restart count: the command is in progress
+    forgetDumps();
+    SessionOptions options;
+    options.scenario_text = json::array({staggeredOverARestart()}).dump();
+    options.dump_period = 30;
+    SessionDirectory directory;
+    {
+        Session session(directory, options);
+        session.run(35);
+    }
+    Session restarted(directory, options, 30.0);
+    restarted.run(33);
+    ASSERT_EQ(restarted.sendLive({{"command", "clear_network_contingencies"}}).at("status"), "OK");
+    restarted.run(70);
+    EXPECT_EQ(failureStart(restarted, "substation_3"), -1.0);
+    EXPECT_EQ(failureStart(restarted, "substation_4"), -1.0);
+    forgetDumps();
+}
+
+TEST(Stagger, WhatWasSentLiveIsNotKnownToASessionRestartedFromADump) {
+    // The limits of a handler that is not part of the dump. A staggered change sent live does not go on:
+    forgetDumps();
+    SessionOptions options;
+    options.dump_period = 30;
+    {
+        SessionDirectory directory;
+        double sent = 0;
+        {
+            Session session(directory, options);
+            session.sendMeasurements("substation_1", 0.5, 8, 0.5);
+            session.run(8);
+            sent = session.now();
+            json live = staggeredOverARestart();  // at sent, sent + 15, sent + 30 and sent + 45
+            live.erase("t_start");
+            ASSERT_EQ(session.sendLive(live).at("status"), "OK");
+            session.run(35);
+            EXPECT_EQ(failureStart(session, "substation_2"), sent + 15);
+        }
+        Session restarted(directory, options, 30.0);
+        restarted.run(70);
+        EXPECT_EQ(failureStart(restarted, "substation_2"), sent + 15);  // from the dump
+        EXPECT_EQ(failureStart(restarted, "substation_3"), -1.0);
+        EXPECT_EQ(failureStart(restarted, "substation_4"), -1.0);
+    }
+    // And a change of the file that a live clear stopped before the dump goes on:
+    forgetDumps();
+    options.scenario_text = json::array({staggeredOverARestart()}).dump();
+    SessionDirectory directory;
+    {
+        Session session(directory, options);
+        session.run(27);
+        ASSERT_EQ(session.sendLive({{"command", "clear_network_contingencies"}}).at("status"), "OK");
+        session.run(45);
+        EXPECT_EQ(failureStart(session, "substation_3"), -1.0);  // stopped
+    }
+    Session restarted(directory, options, 30.0);
+    restarted.run(45);
+    EXPECT_EQ(failureStart(restarted, "substation_3"), 40.0);
+    forgetDumps();
 }
 
 // --- Reply of the Game Master interface --------------------------------------------------------------------------------

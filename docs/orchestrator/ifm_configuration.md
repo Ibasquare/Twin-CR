@@ -325,7 +325,8 @@ Details: [ifm_stochastic_processes.md, section 2.2](ifm_stochastic_processes.md#
 
 In the scenario file (with `t_start`) or sent by the Game Master. `links` and `nodes` select the elements;
 `delay_function`, `drop_function` and `corruption_functions` take the same objects as the cyber configuration file and
-are given at the top level of the command.
+are given at the top level of the command. `stagger` spreads the change over the elements, one after the other
+(section 7.2).
 
 ```json
 {"t_start": 30, "command": "change_network_characteristics",
@@ -377,7 +378,7 @@ that description again.
 
 `clear` acts on the elements listed in the command. To end the patterns of the whole network, send
 `clear_network_contingencies`: every node and every link gets its own functions back, and an element without a pattern
-is left as it is.
+is left as it is. It also stops the staggered changes in progress (below).
 
 ```json
 {"command": "clear_network_contingencies"}
@@ -438,16 +439,35 @@ multiplied by `factor`, so the delay grows with the traffic and messages are los
 
 A link has one direction: the command above is repeated for the link from `SCADA` to `ARP_2` to act on both.
 
-A command applies its functions to all its elements at the same instant. A contingency that moves from one element to
-the next (a failure that spreads, a maintenance along a corridor) is sent as one command per element, each with a later
-start: its `t_start`, or the `delay` of the pattern.
+A command applies its functions to all its elements at the same instant, unless it has a `stagger`: a time in seconds
+between two elements. The first element gets the functions at the time of the command, each following one `stagger`
+later, the nodes in the order written and then the links. It is how a contingency moves from one element to the next
+(a failure that spreads, a maintenance along a corridor). The times of a pattern (`delay`, `duration`) and those of a
+function with `"relative_times": true` count from the instant at which its element gets it.
 
 ```json
-{"command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+{"t_start": 30, "command": "change_network_characteristics", "stagger": 20,
+ "nodes": ["ARP_1", "ARP_2"], "links": [{"from": "substation_1", "to": "ARP_1"}],
  "drop_function": {"type": "pattern", "pattern": "failure", "duration": 60}}
-{"command": "change_network_characteristics", "nodes": ["ARP_2"], "links": [],
- "drop_function": {"type": "pattern", "pattern": "failure", "delay": 20, "duration": 60}}
 ```
+
+Here `ARP_1` is out of service from 30 s to 90 s, `ARP_2` from 50 s to 110 s and the link from 70 s to 130 s. The element
+of rank k gets the functions at `t_start` + k × `stagger`. A `stagger` of 0 is the command without it; a negative one
+is refused. A command that arrives after its `t_start` gives the functions at once to the elements whose time has
+come, and to the others at their times.
+
+`clear_network_contingencies` stops a staggered change in progress: the elements it has not reached will not get the
+functions, whatever these are. A change is in progress once its first element got the functions; a staggered change
+that has not started is left to start. Commands of the same instant act in the order in which they were written in
+the scenario file or received.
+
+A session restarted from a dump reads the scenario file again (the commands are not part of a dump). A staggered change
+of the file that started before the dump goes on: its elements of before the restart keep what the dump holds, the
+others get the functions at their times, unless a `clear_network_contingencies` of the file stopped the change before
+the restart. What was sent live is not in the file: a staggered change sent live does not go on after a restart, and
+a change of the file that a live `clear_network_contingencies` stopped before the dump goes on.
+
+The elements that a staggered change has not reached are not shown by the state commands (section 7.3).
 
 In Argus, the Game Master applies these patterns from the IFL viewer: select a node or a link, choose an entry of the
 **Contingency** list, fill in its parameters and press **Apply**. On a link, the list offers the router outage with

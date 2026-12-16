@@ -20,8 +20,8 @@ co-simulation of power systems.
  *
  * Scenario file. For files whose commands change every link of the network, it prints the time the handler takes to
  * load the file (check every command, then apply or schedule it), the time to apply or schedule the same commands
- * without the check (the difference is the check), and the memory that the scheduled commands hold. With "file" as
- * third argument, this part alone.
+ * without the check (the difference is the check), and the memory that the scheduled commands hold; then the same
+ * with a stagger. With "file" as third argument, this part alone.
  */
 
 #include "ScenarioHandlerHarness.h"
@@ -145,8 +145,11 @@ void measure(const char* label, int substations, int concentrators, bool loaded)
                 commands, total_build * 1e3, worst_build * 1e3, total_write * 1e3, total_bytes, worst_bytes);
 }
 
-/** A scenario file of 'commands' commands that together give every link towards the SCADA a pattern on each function. */
-void measureFile(int substations, int concentrators, int commands) {
+/**
+ * A scenario file of 'commands' commands that together give every link towards the SCADA a pattern on each function;
+ * with a 'stagger', each command gives it to its links one after the other.
+ */
+void measureFile(int substations, int concentrators, int commands, double stagger = 0) {
     std::vector<json> links;
     for (int c = 0; c < concentrators; c++) links.push_back({{"from", "ARP_" + std::to_string(c)}, {"to", "SCADA"}});
     for (int s = 0; s < substations; s++) {
@@ -163,6 +166,7 @@ void measureFile(int substations, int concentrators, int commands) {
                         {"delay_function", {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 2}, {"duration", 30}}},
                         {"drop_function", {{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.1}, {"duration", 30}}},
                         {"corruption_functions", json::array({{{"type", "drift"}, {"rate", 0.002}, {"signals", json::array({"*_U_value"})}, {"duration", 30}}})}});
+        if (stagger > 0) file.back()["stagger"] = stagger;
     }
     SessionDirectory directory;
     SessionOptions options;
@@ -179,9 +183,9 @@ void measureFile(int substations, int concentrators, int commands) {
     start = std::chrono::steady_clock::now();
     for (const auto& command : file) session.handler().applyScenario(command, Mode::Execute);
     const double apply = secondsSince(start);
-    std::printf("  %4zu commands, %zu links in all, %zu bytes: loaded in %.1f ms, of which %.1f ms to schedule the commands; "
+    std::printf("  %4zu commands%s, %zu links in all, %zu bytes: loaded in %.1f ms, of which %.1f ms to schedule the commands; "
                 "the scheduled commands hold %.1f MB\n",
-                file.size(), links.size(), options.scenario_text->size(), load * 1e3, apply * 1e3, held);
+                file.size(), stagger > 0 ? " with a stagger" : "", links.size(), options.scenario_text->size(), load * 1e3, apply * 1e3, held);
     std::fflush(stdout);
 }
 
@@ -198,5 +202,6 @@ int main(int argc, char** argv) {
     }
     std::printf("scenario file on %d substations and %d concentrators (queues)\n", substations, concentrators);
     for (int commands : {1, 13, 100, 1000}) measureFile(substations, concentrators, commands);
+    for (int commands : {1, 13}) measureFile(substations, concentrators, commands, 0.01);
     return 0;
 }

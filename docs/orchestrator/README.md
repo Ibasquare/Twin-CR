@@ -350,6 +350,8 @@ Change the properties of a list of communication links and nodes, the example be
 }
 ```
 
+With `"stagger": 20`, the elements get the change one after the other, 20 seconds apart: the nodes in the order written, then the links. `clear_network_contingencies` ends the contingency patterns of the whole network and stops a staggered change in progress. Both are described in [ifm_configuration.md](ifm_configuration.md#72-patterns).
+
 The functions accepted by this command are listed in [ifm_configuration.md](ifm_configuration.md#7-commands). A `queue` delay function given a new `queue` description keeps its backlog, and `"update": true` changes only the listed parameters, so a flood can be started on a link without restating it, see [ifm_queueing.md](ifm_queueing.md#14-live-changes). For a command sent live by a trainer, `"relative_times": true` inside a delay or drop function counts its instants (steps, ramps, `first_transition_at`, ...) from the moment the command takes effect instead of from the start of the simulation, see [ifm_stochastic_processes.md](ifm_stochastic_processes.md#22-time-varying-parameters).
 
 ### 4.3.6 Get communication network properties

@@ -18,7 +18,7 @@ namespace scenario_file {
 
 namespace {
 
-const std::array<const char*, 8> kChangeKeys = {"command", "t_start", "t_start_from_now", "nodes", "links",
+const std::array<const char*, 9> kChangeKeys = {"command", "t_start", "t_start_from_now", "nodes", "links", "stagger",
                                                 "delay_function", "drop_function", "corruption_functions"};
 
 bool isLink(const nlohmann::json& link) {
