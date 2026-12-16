@@ -17,6 +17,26 @@
             "exclusiveMin": 0
         }
     },
+    "parameterSets": {
+        "selection": [
+            { "name": "signals", "label": "Signals", "type": "list", "optional": true, "placeholder": "all; a comma between two, * for any text" },
+            { "name": "kinds", "label": "Kinds", "type": "list", "optional": true, "choices": ["analogue", "status", "control"], "placeholder": "those of the effect" },
+            { "name": "share", "label": "Share of the signals", "type": "double", "optional": true, "exclusiveMin": 0, "max": 1, "placeholder": "all" }
+        ],
+        "credibility": [
+            { "name": "credibility", "label": "Credibility", "type": "choice", "optional": true, "choices": ["", "credible", "non_credible"], "choiceLabels": ["as configured", "credible", "non-credible"] }
+        ],
+        "credibleOnly": [
+            { "name": "credibility", "label": "Credibility", "type": "choice", "optional": true, "choices": ["", "credible"], "choiceLabels": ["as configured", "credible"] }
+        ],
+        "plausibility": [
+            { "name": "abs_tolerance", "label": "Check: tolerance", "type": "double", "optional": true, "min": 0, "group": "plausibility" },
+            { "name": "rel_tolerance", "label": "Check: relative tolerance", "type": "double", "optional": true, "min": 0, "group": "plausibility" },
+            { "name": "max_rate", "label": "Check: rate (per s)", "type": "double", "optional": true, "min": 0, "group": "plausibility" },
+            { "name": "min", "label": "Check: lowest value", "type": "double", "optional": true, "group": "plausibility" },
+            { "name": "max", "label": "Check: highest value", "type": "double", "optional": true, "group": "plausibility" }
+        ]
+    },
     "patterns": [
         {
             "id": "router_outage_rerouted",
@@ -186,15 +206,140 @@
             ]
         },
         {
+            "id": "falsified_bias",
+            "label": "Falsified values (bias)",
+            "help": "A value is added to the selected signals; with Relative, a fraction of their magnitude. The functions of the element keep running under it.",
+            "pattern": "falsified_values",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "bias", "type": "double" },
+                { "name": "relative", "label": "Relative", "type": "boolean", "optional": true }
+            ],
+            "parameterSets": ["selection", "credibility", "plausibility"]
+        },
+        {
+            "id": "falsified_gain",
+            "label": "Falsified values (gain)",
+            "help": "The selected signals are multiplied by a factor.",
+            "pattern": "falsified_values",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "gain", "type": "double" }
+            ],
+            "parameterSets": ["selection", "credibility", "plausibility"]
+        },
+        {
+            "id": "falsified_value",
+            "label": "Falsified values (fixed value)",
+            "help": "The selected signals show one value.",
+            "pattern": "falsified_values",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "value", "type": "double" }
+            ],
+            "parameterSets": ["selection", "credibility", "plausibility"]
+        },
+        {
+            "id": "frozen_values",
+            "label": "Frozen values",
+            "help": "Each selected signal keeps the first value it shows once the contingency has started.",
+            "pattern": "frozen_values",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [],
+            "parameterSets": ["selection", "credibleOnly", "plausibility"]
+        },
+        {
+            "id": "replayed_values",
+            "label": "Replayed values",
+            "help": "The values of the first seconds are recorded, then played again in a loop.",
+            "pattern": "replayed_values",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "record", "label": "Recorded (s)", "type": "double", "default": 10, "exclusiveMin": 0 }
+            ],
+            "parameterSets": ["selection", "credibleOnly", "plausibility"]
+        },
+        {
+            "id": "sensor_drift",
+            "label": "Sensor drift",
+            "help": "A bias that grows at a rate per second, up to a cap; with Relative, both are fractions of the magnitude of the value.",
+            "pattern": "sensor_drift",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "rate", "label": "Rate (per s)", "type": "double" },
+                { "name": "cap", "type": "double", "optional": true, "exclusiveMin": 0, "placeholder": "none" },
+                { "name": "relative", "label": "Relative", "type": "boolean", "optional": true }
+            ],
+            "parameterSets": ["selection", "credibility", "plausibility"]
+        },
+        {
+            "id": "noisy_values",
+            "label": "Noisy values",
+            "help": "Gaussian noise is added to the selected signals; with Relative, its deviation is a fraction of the magnitude of the value.",
+            "pattern": "noisy_values",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "stddev", "label": "Deviation", "type": "double", "min": 0 },
+                { "name": "relative", "label": "Relative", "type": "boolean", "optional": true }
+            ],
+            "parameterSets": ["selection", "credibility", "plausibility"]
+        },
+        {
+            "id": "wrong_states",
+            "label": "Wrong states",
+            "help": "Each selected state shows another valid state. Where states travel as real numbers, give the kind analogue, the signals and both bounds of the positions (lowest and highest value of the check).",
+            "pattern": "wrong_states",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [],
+            "parameterSets": ["selection", "credibleOnly", "plausibility"]
+        },
+        {
+            "id": "invalid_states",
+            "label": "Invalid states",
+            "help": "Each selected state shows a position that does not exist: the one given, out of the valid positions, or the first one after them. Where states travel as real numbers, give the kind analogue and the signals.",
+            "pattern": "wrong_states",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "credibility", "label": "Credibility", "type": "choice", "default": "non_credible", "choices": ["non_credible"], "choiceLabels": ["non-credible"] },
+                { "name": "min", "label": "Lowest valid position", "type": "double", "group": "plausibility" },
+                { "name": "max", "label": "Highest valid position", "type": "double", "group": "plausibility" },
+                { "name": "value", "label": "Position shown", "type": "double", "optional": true, "placeholder": "first one after the valid ones" }
+            ],
+            "parameterSets": ["selection"]
+        },
+        {
+            "id": "bad_quality",
+            "label": "Bad quality",
+            "help": "The selected signals are flagged invalid or questionable; their values are not changed.",
+            "pattern": "bad_quality",
+            "functionKey": "corruption_functions",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "validity", "label": "Validity", "type": "choice", "default": "invalid", "choices": ["invalid", "questionable"] }
+            ],
+            "parameterSets": ["selection"]
+        },
+        {
             "id": "clear",
             "label": "Clear contingencies",
             "help": "Ends every contingency on this element.",
-            "pattern": "clear",
-            "functionKey": "drop_function",
             "timing": false,
             "alsoDelayWhenQueue": true,
             "elementKinds": ["node", "edge"],
-            "parameters": []
+            "parameters": [],
+            "functions": [
+                { "functionKey": "drop_function", "pattern": "clear" },
+                { "functionKey": "corruption_functions", "pattern": "clear" }
+            ]
         }
     ],
     "bothDirectionsLabel": "Both directions"

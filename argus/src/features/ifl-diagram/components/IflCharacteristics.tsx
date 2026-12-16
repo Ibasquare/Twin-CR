@@ -9,6 +9,7 @@ co-simulation of power systems.
 import { Component, createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { FunctionEditor } from "./FunctionEditor";
 import { ContingencySection } from "./ContingencySection";
+import { changesCharacteristics } from "../model/contingencyRequest";
 import { PickInfo } from "../types";
 import { backendGet, backendPost } from "@/services/backend";
 import { useIflContext } from "../hooks/useIflContext";
@@ -245,7 +246,8 @@ export const IflCharacteristics: Component<Props> = (props) => {
         throw new Error(`Applied in this direction only. ${errorMessage(cause)}`);
       }
     }
-    await reloadUntilChanged(before);
+    // An integrity contingency leaves the characteristics as they are: there is no change to wait for
+    if (changesCharacteristics(body)) await reloadUntilChanged(before);
   }
 
   async function reloadUntilChanged(before: string) {

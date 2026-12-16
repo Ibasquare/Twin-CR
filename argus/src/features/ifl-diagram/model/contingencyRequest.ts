@@ -9,6 +9,7 @@ co-simulation of power systems.
 import {
   catalog,
   type ContingencyFunctionSpec,
+  type ContingencyParamSpec,
   type ContingencyPatternSpec,
   type ElementKind,
   type NumberBound,
@@ -90,6 +91,50 @@ function resolveNumber(
   return { omit: false, value };
 }
 
+interface ResolvedField {
+  omit: boolean;
+  value?: number | boolean | string | string[];
+  error?: string;
+}
+
+function textOf(raw: unknown): string {
+  return raw === undefined || raw === null ? "" : String(raw).trim();
+}
+
+/** The value sent for a field, whether it is left out, or what is wrong with it. */
+function resolveField(spec: ContingencyParamSpec, raw: unknown): ResolvedField {
+  if (spec.type === "boolean") {
+    const ticked = raw === true || textOf(raw) === "true";
+    return ticked || !spec.optional ? { omit: false, value: ticked } : { omit: true };
+  }
+  if (spec.type === "choice") {
+    const choices = spec.choices ?? [];
+    const chosen = textOf(raw) === "" && typeof spec.default === "string" ? spec.default : textOf(raw);
+    if (!choices.includes(chosen)) {
+      const named = choices.filter((choice) => choice !== "").join(", ");
+      return { omit: false, error: `Must be one of ${named}${choices.includes("") ? ", or left empty" : ""}` };
+    }
+    return chosen === "" ? { omit: true } : { omit: false, value: chosen };
+  }
+  if (spec.type === "list") {
+    const items = (Array.isArray(raw) ? raw.map(textOf) : textOf(raw).split(",").map((item) => item.trim())).filter((item) => item !== "");
+    if (items.length === 0) return spec.optional ? { omit: true } : { omit: false, error: "Must name at least one" };
+    if (spec.choices && items.some((item) => !spec.choices!.includes(item))) {
+      return { omit: false, error: `Must be among ${spec.choices.join(", ")}` };
+    }
+    return { omit: false, value: items };
+  }
+  return resolveNumber({ ...spec, default: typeof spec.default === "number" ? spec.default : undefined }, raw);
+}
+
+/**
+ * Whether the characteristics the element returns change with this body: a delay or drop pattern shows there, an
+ * integrity contingency is laid over the corruption functions and leaves them as they are.
+ */
+export function changesCharacteristics(body: Record<string, unknown>): boolean {
+  return "delay_function" in body || "drop_function" in body;
+}
+
 function confirmationOf(label: string, duration: number | undefined): string {
   return duration === undefined ? `Applied: ${label}` : `Applied: ${label}, ${duration} s`;
 }
@@ -105,12 +150,17 @@ export function buildContingencyRequest(input: ContingencyRequestInput): Conting
   const errors: Record<string, string> = {};
   if (pattern.requiresQueue && !input.hasQueue) errors.pattern = catalog.queueHint;
 
-  const parameters: Record<string, number> = {};
+  const parameters: Record<string, number | boolean | string | string[]> = {};
   for (const spec of pattern.parameters) {
-    const resolved = resolveNumber(spec, input.values?.[spec.name]);
+    const resolved = resolveField(spec, input.values?.[spec.name]);
     if (resolved.error) errors[spec.name] = resolved.error;
     else if (!resolved.omit && resolved.value !== undefined) parameters[spec.name] = resolved.value;
   }
+  const numberOf = (name: string | undefined): number | undefined => {
+    const value = name === undefined ? undefined : parameters[name];
+    return typeof value === "number" ? value : undefined;
+  };
+  const groupOf = (name: string) => pattern.parameters.find((spec) => spec.name === name)?.group;
 
   // A pattern with timing disabled takes effect at once; delay and duration are ignored.
   const timed = pattern.timing !== false;
@@ -121,7 +171,7 @@ export function buildContingencyRequest(input: ContingencyRequestInput): Conting
   const sentDuration = duration && !duration.omit ? duration.value : undefined;
   // A part of the contingency with a duration of its own does not outlast it
   for (const spec of pattern.functions ?? []) {
-    const part = spec.durationFrom ? parameters[spec.durationFrom] : undefined;
+    const part = numberOf(spec.durationFrom);
     if (part !== undefined && sentDuration !== undefined && part > sentDuration && !errors[spec.durationFrom!]) {
       errors[spec.durationFrom!] = "Must not exceed the duration";
     }
@@ -134,17 +184,25 @@ export function buildContingencyRequest(input: ContingencyRequestInput): Conting
   const body: Record<string, unknown> = {};
   for (const spec of functions) {
     if (spec.onlyWhen) {
-      const value = parameters[spec.onlyWhen.parameter];
+      const value = numberOf(spec.onlyWhen.parameter);
       if (spec.onlyWhen.equals !== undefined && value !== spec.onlyWhen.equals) continue;
       if (spec.onlyWhen.differsFrom !== undefined && value === spec.onlyWhen.differsFrom) continue;
     }
     const fn: Record<string, unknown> = { type: "pattern", pattern: spec.pattern };
     for (const name of spec.parameters ?? []) {
-      if (name in parameters) fn[name] = parameters[name];
+      if (!(name in parameters)) continue;
+      const group = groupOf(name);
+      if (group === undefined) fn[name] = parameters[name];
+      else fn[group] = { ...(fn[group] as Record<string, unknown> | undefined), [name]: parameters[name] };
     }
     if (delay && !delay.omit && delay.value !== undefined) fn.delay = delay.value;
-    const own = spec.durationFrom ? parameters[spec.durationFrom] : sentDuration;
+    const own = spec.durationFrom ? numberOf(spec.durationFrom) : sentDuration;
     if (own !== undefined) fn.duration = own;
+    if (spec.functionKey === "corruption_functions") {
+      // An entry of the list: laid over the corruption functions of the element, which the list leaves as they are
+      body.corruption_functions = [...((body.corruption_functions as unknown[] | undefined) ?? []), fn];
+      continue;
+    }
     body[spec.functionKey] = fn;
     if (pattern.alsoDelayWhenQueue && input.hasQueue) body.delay_function = { ...fn };
   }

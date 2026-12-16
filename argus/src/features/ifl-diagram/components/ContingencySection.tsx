@@ -6,12 +6,13 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { Component, createEffect, createSignal, For, on, Show } from "solid-js";
+import { Component, createEffect, createSignal, For, Match, on, Show, Switch } from "solid-js";
 import { useIflContext } from "../hooks/useIflContext";
 import { buildContingencyRequest } from "../model/contingencyRequest";
 import {
   catalog,
   contingenciesFor,
+  type ContingencyParamSpec,
   type ContingencyPatternSpec,
   type ElementKind,
 } from "../types/contingencyPatterns";
@@ -34,6 +35,11 @@ function defaultsOf(pattern: ContingencyPatternSpec): Record<string, string> {
     values[param.name] = param.default !== undefined ? String(param.default) : "";
   }
   return values;
+}
+
+/** What the selector of a choice shows for one of its values. */
+function choiceLabel(param: ContingencyParamSpec, index: number): string {
+  return param.choiceLabels?.[index] ?? param.choices?.[index] ?? "";
 }
 
 export const ContingencySection: Component<Props> = (props) => {
@@ -143,12 +149,36 @@ export const ContingencySection: Component<Props> = (props) => {
               {(param) => (
                 <div class="flex items-center gap-2 pl-2">
                   <span class="w-1/3 text-xs text-text-muted">{param.label ?? fieldLabel(param.name)}</span>
-                  <input
-                    class={inputClass(param.name)}
-                    title={fieldError(param.name) ?? ""}
-                    value={values()[param.name] ?? ""}
-                    onInput={(event) => setField(param.name, event.currentTarget.value)}
-                  />
+                  <Switch>
+                    <Match when={param.type === "boolean"}>
+                      <input
+                        type="checkbox"
+                        checked={values()[param.name] === "true"}
+                        onChange={(event) => setField(param.name, String(event.currentTarget.checked))}
+                      />
+                    </Match>
+                    <Match when={param.type === "choice"}>
+                      <select
+                        class={inputClass(param.name)}
+                        title={fieldError(param.name) ?? ""}
+                        value={values()[param.name] ?? ""}
+                        onChange={(event) => setField(param.name, event.currentTarget.value)}
+                      >
+                        <For each={param.choices ?? []}>
+                          {(choice, index) => <option value={choice}>{choiceLabel(param, index())}</option>}
+                        </For>
+                      </select>
+                    </Match>
+                    <Match when={true}>
+                      <input
+                        class={inputClass(param.name)}
+                        title={fieldError(param.name) ?? ""}
+                        placeholder={param.placeholder ?? ""}
+                        value={values()[param.name] ?? ""}
+                        onInput={(event) => setField(param.name, event.currentTarget.value)}
+                      />
+                    </Match>
+                  </Switch>
                 </div>
               )}
             </For>

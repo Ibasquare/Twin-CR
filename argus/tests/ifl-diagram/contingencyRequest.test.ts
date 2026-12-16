@@ -94,13 +94,13 @@ describe("buildContingencyRequest", () => {
     });
   });
 
-  it("sends clear as a drop function, and also as a delay function when the element has a queue", () => {
+  it("sends clear as a drop function and in the corruption functions, and also as a delay function when the element has a queue", () => {
     expect(buildContingencyRequest({
       patternId: "clear", elementKind: "edge", hasQueue: false, delay: 0, duration: "",
     })).toEqual({
       ok: true,
       confirmation: "Applied: Clear contingencies",
-      body: { drop_function: { type: "pattern", pattern: "clear" } },
+      body: { drop_function: { type: "pattern", pattern: "clear" }, corruption_functions: [{ type: "pattern", pattern: "clear" }] },
     });
 
     const cleared = { type: "pattern", pattern: "clear" };
@@ -110,7 +110,7 @@ describe("buildContingencyRequest", () => {
     expect(withWindow).toEqual({
       ok: true,
       confirmation: "Applied: Clear contingencies",
-      body: { drop_function: cleared, delay_function: cleared },
+      body: { drop_function: cleared, delay_function: cleared, corruption_functions: [cleared] },
     });
     if (withWindow.ok) {
       expect(withWindow.body.drop_function).not.toHaveProperty("delay");

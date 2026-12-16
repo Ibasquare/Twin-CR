@@ -7,7 +7,8 @@ co-simulation of power systems.
 */
 
 export type ElementKind = "node" | "edge";
-export type CharacteristicKey = "delay_function" | "drop_function";
+/** A delay or drop pattern replaces the function sent under its key; an integrity pattern is an entry of a list. */
+export type CharacteristicKey = "delay_function" | "drop_function" | "corruption_functions";
 
 export interface NumberBound {
   min?: number;
@@ -16,13 +17,25 @@ export interface NumberBound {
   exclusiveMax?: number;
 }
 
+/**
+ * A field of a contingency. "double": a number within the bounds. "boolean": a tick box, sent when ticked.
+ * "choice": one of `choices`. "list": texts separated by commas, each one of `choices` when they are given.
+ */
 export interface ContingencyParamSpec extends NumberBound {
   name: string;
   /** Field label; the name with spaces when absent. */
   label?: string;
-  type: "double";
-  default?: number;
+  type: "double" | "boolean" | "choice" | "list";
+  default?: number | string;
   optional?: boolean;
+  /** Values of a choice ("" stands for a field left empty), or values allowed in a list. */
+  choices?: string[];
+  /** What the selector shows for each choice, in the same order. */
+  choiceLabels?: string[];
+  /** The value is sent inside this object of the pattern (the plausibility check), not at its top level. */
+  group?: string;
+  /** What an empty field stands for. */
+  placeholder?: string;
 }
 
 export interface TimingFieldSpec extends NumberBound {
@@ -63,19 +76,33 @@ export interface ContingencyPatternSpec {
   alsoDelayWhenQueue?: boolean;
   /** False when the pattern takes effect immediately and has no delay or duration. */
   timing?: boolean;
+  /** Its own fields, followed by those of its `parameterSets`. */
   parameters: ContingencyParamSpec[];
+  /** Names of the sets of fields, shared between contingencies, that follow its own. */
+  parameterSets?: string[];
 }
 
 export interface ContingencyCatalog {
   queueHint: string;
   bothDirectionsLabel: string;
   timing: { delay: TimingFieldSpec; duration: TimingFieldSpec };
+  /** Fields that several contingencies take: the selection of the signals, the credibility, the plausibility check. */
+  parameterSets: Record<string, ContingencyParamSpec[]>;
   patterns: ContingencyPatternSpec[];
 }
 
 import catalogJson from "./contingencyPatterns.json";
 
-export const catalog = catalogJson as ContingencyCatalog;
+const written = catalogJson as ContingencyCatalog;
+
+/** The catalog, each contingency with the fields of its sets after its own. */
+export const catalog: ContingencyCatalog = {
+  ...written,
+  patterns: written.patterns.map((pattern) => ({
+    ...pattern,
+    parameters: [...pattern.parameters, ...(pattern.parameterSets ?? []).flatMap((name) => written.parameterSets[name] ?? [])],
+  })),
+};
 
 export function contingenciesFor(kind: ElementKind): ContingencyPatternSpec[] {
   return catalog.patterns.filter((pattern) => pattern.elementKinds.includes(kind));
