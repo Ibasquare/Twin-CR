@@ -18,6 +18,7 @@ co-simulation of power systems.
 
 #include "ContingencyPatterns.h"
 #include "FunctionRegistry.h"
+#include "IntegrityFunctions.h"
 #include "RelativeTimes.h"
 #include "Seeding.h"
 #include "StochasticDelayFunctions.h"
@@ -154,6 +155,17 @@ IFM_REGISTER_DROP_FUNCTION("pattern", kProvider, [](const nlohmann::json& config
     auto overlay = ifm::DropFunctionRegistry::get().create(pattern.function, inner);
     return std::make_shared<ifm::WindowedDrop>(std::move(base), std::move(overlay), pattern.from, pattern.to, pattern.name, context.now);
 });
+
+// --- Corruption functions ----------------------------------------------------------------------------------------------
+
+// Integrity functions (IntegrityFunctions.h): one type per effect, all built from the same description
+#define IFM_REGISTER_INTEGRITY_FUNCTION(name) \
+    IFM_REGISTER_CORRUPTION_FUNCTION(name, kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> { \
+        return ifm::IntegrityFunction::fromJson(config, context.seed, context.now); \
+    })
+IFM_REGISTER_INTEGRITY_FUNCTION("bias");
+IFM_REGISTER_INTEGRITY_FUNCTION("gain");
+IFM_REGISTER_INTEGRITY_FUNCTION("constant");
 
 // --- Plugin identification -------------------------------------------------------------------------------------------
 

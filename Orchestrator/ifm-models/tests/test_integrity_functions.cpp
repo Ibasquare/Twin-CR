@@ -7,10 +7,12 @@ co-simulation of power systems.
 */
 
 // Tests of the corruption functions: the types of the core on a recorded sequence, through their classes and through
-// the registry; the plausibility check.
+// the registry; the plausibility check; the integrity functions of the models (selection of the signals, time window,
+// effects, credibility).
 
 #include "CorruptionFunctions.h"
 #include "FunctionRegistry.h"
+#include "IntegrityFunctions.h"
 #include "Plausibility.h"
 #include "Seeding.h"
 #include "../utils/JsonExtension.h"
@@ -20,6 +22,7 @@ co-simulation of power systems.
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -27,6 +30,7 @@ co-simulation of power systems.
 using json = nlohmann::json;
 using ifm::CorruptionFunctionRegistry;
 using ifm::FunctionContext;
+using ifm::IntegrityFunction;
 using ifm::Observation;
 using ifm::Plausibility;
 using ifm::checkPlausibility;
@@ -143,6 +147,49 @@ T loadFromString(const std::string& data) {
     T object;
     ar(object);
     return object;
+}
+
+// --- Helpers of the integrity function tests --------------------------------------------------------------------------
+
+tase2::Tase2Extension tagged(tase2::SignalisationType type, int validity = tase2::QUALITY_VALIDITY_GOOD) {
+    return tase2::Tase2Extension("tase2_id", type, tase2::getDefaultCause(type), validity, false);
+}
+
+const tase2::SignalisationType TM = tase2::SignalisationType::TM;
+const tase2::SignalisationType TS = tase2::SignalisationType::TS;
+
+std::shared_ptr<CorruptionFunction> make(const json& config, uint64_t seed = 42, double now = 0.0) {
+    return CorruptionFunctionRegistry::get().create(config, FunctionContext{seed, now});
+}
+
+// The value delivered for a measurement of 'value' at 'time'
+double through(CorruptionFunction& function, const std::string& id, Value value, double time, std::optional<tase2::Tase2Extension> tase2 = std::nullopt,
+               const std::string& topic = "topic") {
+    auto m = measurement(id, value, time, std::move(tase2), topic);
+    function.apply(m);
+    return m.value.to_double();
+}
+
+double throughControl(CorruptionFunction& function, const std::string& id, Value value, double time, std::optional<tase2::Tase2Extension> tase2 = std::nullopt) {
+    auto c = control(id, value, time, std::move(tase2));
+    function.apply(c);
+    return c.value.to_double();
+}
+
+// What the error message of a refused description says
+std::string refusal(const json& config) {
+    try {
+        make(config);
+    } catch (const std::invalid_argument& e) {
+        return e.what();
+    }
+    return "";
+}
+
+void expectRefused(const json& config, const std::string& must_say) {
+    const std::string what = refusal(config);
+    EXPECT_FALSE(what.empty()) << "accepted: " << config.dump();
+    EXPECT_NE(what.find(must_say), std::string::npos) << config.dump() << " refused with: " << what;
 }
 
 void expectSequence(const Sequence& actual, const Sequence& expected, const std::string& what) {
@@ -324,4 +371,269 @@ TEST(PlausibilityCheck, DescriptionIsValidatedAndGivenBack) {
 
     const auto copy = loadFromString<Plausibility>(saveToString(check));
     EXPECT_EQ(copy.toJson(), description);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Integrity functions: registration, simple effects, time window, selection of the signals
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(IntegrityFunction, TheModelsRegisterTheirTypesNextToThoseOfTheCore) {
+    auto& registry = CorruptionFunctionRegistry::get();
+    for (const char* type : {"bias", "gain", "constant"}) {
+        EXPECT_TRUE(registry.has(type)) << type;
+        EXPECT_EQ(registry.provider(type), "ifm-models") << type;
+    }
+    EXPECT_EQ(registry.provider("ShiftMeasurementCorruption"), "core");
+    EXPECT_NE(std::dynamic_pointer_cast<IntegrityFunction>(make({{"type", "bias"}, {"value", 1.0}})), nullptr);
+}
+
+TEST(IntegrityFunction, ABiasIsThereOnEveryMessageNotNowAndThen) {
+    auto bias = make({{"type", "bias"}, {"value", 0.5}});
+    for (int i = 0; i < 200; i++) EXPECT_DOUBLE_EQ(through(*bias, "TM_1", 100.0 + i, 0.1 * i), 100.5 + i) << i;
+    // Relative to the magnitude of the value: a positive bias raises the reading whatever its sign
+    auto relative = make({{"type", "bias"}, {"value", 0.1}, {"relative", true}});
+    EXPECT_DOUBLE_EQ(through(*relative, "TM_1", 200.0, 0.0), 220.0);
+    EXPECT_DOUBLE_EQ(through(*relative, "TM_1", -200.0, 1.0), -180.0);
+    EXPECT_DOUBLE_EQ(through(*relative, "TM_1", 0.0, 2.0), 0.0);
+    // An analogue value sent as an integer stays an integer: the result is rounded
+    auto m = measurement("TM_1", Value(225), 3.0, tagged(TM));
+    bias->apply(m);
+    EXPECT_TRUE(std::holds_alternative<int>(m.value.value));
+    EXPECT_EQ(m.value.to_double(), 226.0);
+}
+
+TEST(IntegrityFunction, GainAndConstant) {
+    auto gain = make({{"type", "gain"}, {"factor", 1.05}});
+    EXPECT_DOUBLE_EQ(through(*gain, "TM_1", 200.0, 0.0), 210.0);
+    EXPECT_DOUBLE_EQ(through(*gain, "TM_1", -40.0, 1.0), -42.0);
+    auto constant = make({{"type", "constant"}, {"value", 0.0}});
+    EXPECT_DOUBLE_EQ(through(*constant, "TM_1", 200.0, 0.0), 0.0);
+    EXPECT_DOUBLE_EQ(through(*constant, "TM_1", 201.0, 1.0), 0.0);
+}
+
+TEST(IntegrityFunction, ActsOnTheKindsOfSignalItIsToldTo) {
+    // By default a bias acts on analogue measurements only
+    auto bias = make({{"type", "bias"}, {"value", 1.0}});
+    EXPECT_EQ(through(*bias, "A", 10.0, 0.0), 11.0);                      // a number without a tag: analogue
+    EXPECT_EQ(through(*bias, "A", 10.0, 0.0, tagged(TM)), 11.0);          // a measurement (TM)
+    EXPECT_EQ(through(*bias, "S", Value(true), 0.0), 1.0);                // a boolean without a tag: a status
+    EXPECT_EQ(through(*bias, "S", Value(2), 0.0), 2.0);                   // an integer without a tag: a status
+    EXPECT_EQ(through(*bias, "S", 10.0, 0.0, tagged(TS)), 10.0);          // a signalisation (TS), whatever its type
+    EXPECT_EQ(throughControl(*bias, "C", 10.0, 0.0), 10.0);               // a control
+
+    // The inversion of the controls, as a gain
+    auto invert = make({{"type", "gain"}, {"factor", -1.0}, {"kinds", {"control"}}});
+    EXPECT_EQ(throughControl(*invert, "C", 50.0, 0.0), -50.0);
+    EXPECT_EQ(throughControl(*invert, "C", 50.0, 0.0, tagged(tase2::SignalisationType::TVC)), -50.0);
+    EXPECT_EQ(through(*invert, "A", 50.0, 0.0), 50.0);
+    // The general interrogation is not a signal: never touched
+    auto cg = control("CG", Value(7), 0.0, tagged(tase2::SignalisationType::CG));
+    invert->apply(cg);
+    EXPECT_EQ(cg.value.to_double(), 7.0);
+    // A boolean has no arithmetic: left as it is, and counted
+    EXPECT_EQ(throughControl(*invert, "C", Value(true), 0.0), 1.0);
+    EXPECT_EQ(invert->state(0.0)["left_unchanged"]["not_applicable"], 1);
+
+    // Several kinds
+    auto both = make({{"type", "constant"}, {"value", 1.0}, {"kinds", {"analogue", "status", "control"}}});
+    EXPECT_EQ(through(*both, "A", 10.0, 0.0), 1.0);
+    EXPECT_EQ(through(*both, "S", Value(false), 0.0), 1.0);
+    EXPECT_EQ(throughControl(*both, "C", 10.0, 0.0), 1.0);
+}
+
+TEST(IntegrityFunction, TimeWindow) {
+    // Simulation times by default; the start belongs to the window, the end does not. The time of a message is the
+    // time at which it leaves the element.
+    auto absolute = make({{"type", "bias"}, {"value", 1.0}, {"start", 10.0}, {"duration", 5.0}}, 42, 3.0);
+    EXPECT_EQ(through(*absolute, "A", 0.0, 9.999), 0.0);
+    EXPECT_EQ(through(*absolute, "A", 0.0, 10.0), 1.0);
+    EXPECT_EQ(through(*absolute, "A", 0.0, 14.999), 1.0);
+    EXPECT_EQ(through(*absolute, "A", 0.0, 15.0), 0.0);
+    EXPECT_EQ(through(*absolute, "A", 0.0, 12.0), 1.0);  // a late message of the window, after one that followed it
+
+    // "in 5 s, for 10 s" from the moment the function takes effect (here t = 300)
+    auto relative = make({{"type", "bias"}, {"value", 1.0}, {"relative_times", true}, {"start", 5.0}, {"duration", 10.0}}, 42, 300.0);
+    EXPECT_EQ(through(*relative, "A", 0.0, 304.9), 0.0);
+    EXPECT_EQ(through(*relative, "A", 0.0, 305.0), 1.0);
+    EXPECT_EQ(through(*relative, "A", 0.0, 314.9), 1.0);
+    EXPECT_EQ(through(*relative, "A", 0.0, 315.0), 0.0);
+
+    // No start: from the moment the function takes effect; no duration: until it is replaced or ended
+    auto open = make({{"type", "bias"}, {"value", 1.0}}, 42, 50.0);
+    EXPECT_EQ(through(*open, "A", 0.0, 49.0), 0.0);
+    EXPECT_EQ(through(*open, "A", 0.0, 50.0), 1.0);
+    EXPECT_EQ(through(*open, "A", 0.0, 1e9), 1.0);
+    auto integrity = std::dynamic_pointer_cast<IntegrityFunction>(open);
+    ASSERT_NE(integrity, nullptr);
+    EXPECT_EQ(integrity->from(), 50.0);
+    EXPECT_FALSE(std::isfinite(integrity->to()));
+    integrity->endAt(80.0);  // what a live "clear" does
+    EXPECT_EQ(through(*open, "A", 0.0, 79.0), 1.0);
+    EXPECT_EQ(through(*open, "A", 0.0, 80.0), 0.0);
+    integrity->endAt(90.0);  // never extends
+    EXPECT_EQ(integrity->to(), 80.0);
+
+    const json state = absolute->state(12.0);
+    EXPECT_EQ(state["effect"], "bias");
+    EXPECT_EQ(state["from"], 10.0);
+    EXPECT_EQ(state["to"], 15.0);
+    EXPECT_EQ(state["active"], true);
+    EXPECT_EQ(state["corrupted"], 3);
+    EXPECT_EQ(absolute->state(20.0)["active"], false);
+    EXPECT_FALSE(open->state(60.0).contains("to") && !open->state(60.0)["to"].is_null() && open->state(60.0)["to"] != 80.0);
+}
+
+TEST(IntegrityFunction, SelectionByIdentifierAndTopic) {
+    auto listed = make({{"type", "bias"}, {"value", 1.0}, {"signals", {"SUB1_LINE_A_P", "SUB1_LINE_B_P"}}});
+    EXPECT_EQ(through(*listed, "SUB1_LINE_A_P", 0.0, 0.0), 1.0);
+    EXPECT_EQ(through(*listed, "SUB1_LINE_B_P", 0.0, 0.0), 1.0);
+    EXPECT_EQ(through(*listed, "SUB1_LINE_C_P", 0.0, 0.0), 0.0);
+    EXPECT_EQ(through(*listed, "SUB1_LINE_A_", 0.0, 0.0), 0.0);
+    EXPECT_EQ(through(*listed, "", 0.0, 0.0), 0.0);
+
+    // '*' stands for any text, anywhere and several times
+    struct Case { const char* pattern; std::vector<const char*> in; std::vector<const char*> out; };
+    const std::vector<Case> cases = {
+        {"SUB1_*", {"SUB1_", "SUB1_LINE_A_P"}, {"SUB2_LINE_A_P", "SUB1", "XSUB1_A"}},
+        {"*_P", {"_P", "SUB1_LINE_A_P"}, {"SUB1_LINE_A_Q", "SUB1_LINE_A_P_"}},
+        {"SUB1_*_P", {"SUB1__P", "SUB1_LINE_A_P"}, {"SUB1_P", "SUB1_LINE_A_Q", "SUB2_LINE_A_P"}},
+        {"*LINE*", {"LINE", "SUB1_LINE_A_P"}, {"SUB1_LIN_E", ""}},
+        {"SUB*_LINE_*_P*", {"SUB1_LINE_A_P", "SUB_LINE__P1"}, {"SUB1_LINE_P", "SUB1_BUS_A_P"}},
+        {"*A*A*", {"AA", "xAyAz"}, {"A", "xAy"}},
+        {"*", {"", "anything"}, {}},
+    };
+    for (const auto& c : cases) {
+        auto f = make({{"type", "bias"}, {"value", 1.0}, {"signals", {c.pattern}}});
+        for (const char* id : c.in) EXPECT_EQ(through(*f, id, 0.0, 0.0), 1.0) << c.pattern << " should select " << id;
+        for (const char* id : c.out) EXPECT_EQ(through(*f, id, 0.0, 0.0), 0.0) << c.pattern << " should not select " << id;
+    }
+
+    // By topic, and by both: a signal must then match one entry of each list
+    auto by_topic = make({{"type", "bias"}, {"value", 1.0}, {"topics", {"substation_1", "area_north_*"}}});
+    EXPECT_EQ(through(*by_topic, "X", 0.0, 0.0, std::nullopt, "substation_1"), 1.0);
+    EXPECT_EQ(through(*by_topic, "X", 0.0, 0.0, std::nullopt, "area_north_7"), 1.0);
+    EXPECT_EQ(through(*by_topic, "X", 0.0, 0.0, std::nullopt, "substation_10"), 0.0);
+    auto by_both = make({{"type", "bias"}, {"value", 1.0}, {"topics", {"substation_1"}}, {"signals", {"*_P"}}});
+    EXPECT_EQ(through(*by_both, "LINE_A_P", 0.0, 0.0, std::nullopt, "substation_1"), 1.0);
+    EXPECT_EQ(through(*by_both, "LINE_A_Q", 0.0, 0.0, std::nullopt, "substation_1"), 0.0);
+    EXPECT_EQ(through(*by_both, "LINE_A_P", 0.0, 0.0, std::nullopt, "substation_2"), 0.0);
+
+    // A long list of identifiers (looked up by hash) selects the same signals as a short one (compared one by one)
+    json many = json::array();
+    for (int i = 0; i < 100; i++) many.push_back("SUB" + std::to_string(i) + "_LINE_P");
+    auto long_list = make({{"type", "bias"}, {"value", 1.0}, {"signals", many}});
+    for (int i = 0; i < 200; i++) {
+        const std::string id = "SUB" + std::to_string(i) + "_LINE_P";
+        EXPECT_EQ(through(*long_list, id, 0.0, 0.0), i < 100 ? 1.0 : 0.0) << id;
+    }
+    EXPECT_EQ(through(*long_list, "SUB5_LINE_Q", 0.0, 0.0), 0.0);  // same length as a listed one
+    EXPECT_EQ(through(*long_list, "a much longer identifier than any of the listed ones, beyond the sixty-three characters", 0.0, 0.0), 0.0);
+}
+
+TEST(IntegrityFunction, AShareOfTheSignalsIsAStableChoicePerSignal) {
+    const int signals = 20000;
+    auto name = [](int i) { return "SUB" + std::to_string(i / 40) + "_BAY" + std::to_string(i % 40) + "_P_value"; };
+    auto chosen = [&](CorruptionFunction& f) {
+        std::set<int> set;
+        for (int i = 0; i < signals; i++)
+            if (through(f, name(i), 0.0, 1.0) != 0.0) set.insert(i);
+        return set;
+    };
+
+    auto fifth = make({{"type", "bias"}, {"value", 1.0}, {"share", 0.2}}, 1001);
+    const auto first = chosen(*fifth);
+    // The share is that of the signals: 20 % within three standard deviations of a binomial draw
+    const double sigma = std::sqrt(signals * 0.2 * 0.8);
+    EXPECT_NEAR(static_cast<double>(first.size()), signals * 0.2, 3 * sigma);
+    // The same signals at every message, whatever the order and the time
+    for (int round = 0; round < 3; round++) {
+        for (int i = signals - 1; i >= 0; i -= 7) {
+            const bool hit = through(*fifth, name(i), 5.0, 10.0 * round + i * 1e-3) != 5.0;
+            ASSERT_EQ(hit, first.count(i) == 1) << name(i);
+        }
+    }
+    // The same function on the same element in another run: the same signals
+    EXPECT_EQ(chosen(*make({{"type", "bias"}, {"value", 1.0}, {"share", 0.2}}, 1001)), first);
+    // Another element (another seed): other signals, overlapping as two independent choices do (4 %)
+    const auto other = chosen(*make({{"type", "bias"}, {"value", 1.0}, {"share", 0.2}}, 1002));
+    std::vector<int> common;
+    std::set_intersection(first.begin(), first.end(), other.begin(), other.end(), std::back_inserter(common));
+    EXPECT_NEAR(static_cast<double>(common.size()), signals * 0.04, 3 * std::sqrt(signals * 0.04 * 0.96));
+    // "selection_seed" names the choice: two functions that give the same one act on the same signals wherever they are
+    const auto pinned_a = chosen(*make({{"type", "bias"}, {"value", 1.0}, {"share", 0.2}, {"selection_seed", 7}}, 1));
+    const auto pinned_b = chosen(*make({{"type", "constant"}, {"value", 9.0}, {"share", 0.2}, {"selection_seed", 7}}, 2));
+    EXPECT_EQ(pinned_a, pinned_b);
+    EXPECT_NE(pinned_a, first);
+    EXPECT_NEAR(static_cast<double>(pinned_a.size()), signals * 0.2, 3 * sigma);
+    // The share applies to what the rest of the selection keeps; a larger share keeps the signals of a smaller one
+    auto half_of_sub1 = make({{"type", "bias"}, {"value", 1.0}, {"share", 0.5}, {"signals", {"SUB1_*"}}}, 1001);
+    int hits = 0;
+    for (int i = 0; i < signals; i++) {
+        const bool hit = through(*half_of_sub1, name(i), 0.0, 1.0) != 0.0;
+        if (hit) { hits++; EXPECT_EQ(i / 40, 1) << name(i); }
+    }
+    EXPECT_GT(hits, 8);
+    EXPECT_LT(hits, 32);
+    const auto half = chosen(*make({{"type", "bias"}, {"value", 1.0}, {"share", 0.5}}, 1001));
+    EXPECT_TRUE(std::includes(half.begin(), half.end(), first.begin(), first.end()));
+    // All of them
+    EXPECT_EQ(chosen(*make({{"type", "bias"}, {"value", 1.0}, {"share", 1.0}}, 1001)).size(), static_cast<size_t>(signals));
+}
+
+TEST(IntegrityFunction, TheHashOfAnIdentifierIsTheSameEverywhere) {
+    // Recorded values: the choice of a share of the signals must not depend on the platform or the library
+    EXPECT_EQ(ifm::integrity::hashIdentifier(""), 4654505885621677629ULL);
+    EXPECT_EQ(ifm::integrity::hashIdentifier("TM_1"), 809644578487941170ULL);
+    EXPECT_EQ(ifm::integrity::hashIdentifier("NETWORK_LINE_P1_value"), 6362209489422064644ULL);
+    EXPECT_NE(ifm::integrity::hashIdentifier("NETWORK_LINE_P1_value"), ifm::integrity::hashIdentifier("NETWORK_LINE_P2_value"));
+    EXPECT_NE(ifm::integrity::hashIdentifier("ab"), ifm::integrity::hashIdentifier("ba"));
+    EXPECT_NE(ifm::integrity::hashIdentifier(std::string("a\0", 2)), ifm::integrity::hashIdentifier("a"));
+}
+
+TEST(IntegrityFunction, AWrongDescriptionIsRefusedWithWhatToWrite) {
+    expectRefused({{"type", "bias"}}, "'value'");
+    expectRefused({{"type", "bias"}, {"value", "big"}}, "'value' must be a number");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"likelihood", 0.5}}, "unknown parameter 'likelihood'");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"likelihood", 0.5}}, "share");  // the list of what can be written
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"factor", 2.0}}, "unknown parameter 'factor'");
+    expectRefused({{"type", "gain"}}, "'factor'");
+    expectRefused({{"type", "constant"}}, "'value'");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"relative", 1}}, "'relative' must be true or false");
+    // Window
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"duration", 0.0}}, "'duration' must be positive");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"duration", -3.0}}, "'duration' must be positive");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"start", "now"}}, "'start' must be a number");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"relative_times", true}, {"start", -1.0}}, "'start' must be non-negative");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"relative_times", "yes"}}, "'relative_times' must be true or false");
+    // Selection
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"kinds", {"analog"}}}, "unknown kind 'analog' (analogue, status, control)");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"kinds", "analogue"}}, "'kinds' must be a list");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"kinds", json::array()}}, "'kinds' must not be empty");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"kinds", {"status"}}}, "does not act on kind 'status' (analogue, control)");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"share", 0.0}}, "'share' must be in ]0, 1]");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"share", 1.5}}, "'share' must be in ]0, 1]");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"signals", "SUB1_*"}}, "'signals' must be a list");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"signals", json::array()}}, "'signals' must not be empty");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"signals", {""}}}, "empty");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"signals", {3}}}, "'signals' must be a list of identifiers");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"topics", json::array()}}, "'topics' must not be empty");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"selection_seed", -1}}, "'selection_seed' must be a non-negative integer");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"max_signals", 0}}, "'max_signals'");
+    // A valid description, for contrast
+    EXPECT_EQ(refusal({{"type", "bias"}, {"value", 1.0}, {"relative", false}, {"signals", {"A*"}}, {"topics", {"t"}}, {"kinds", {"analogue", "control"}},
+                       {"share", 0.5}, {"selection_seed", 3}, {"start", 1.0}, {"duration", 2.0}, {"relative_times", true}, {"max_signals", 10}}), "");
+}
+
+TEST(IntegrityFunction, ADumpInTheMiddleChangesNothing) {
+    const json config = {{"type", "bias"}, {"value", 0.5}, {"share", 0.5}, {"signals", {"SUB*", "OTHER"}}, {"topics", {"topic"}}, {"start", 2.0}, {"duration", 10.0}};
+    auto original = make(config, 77);
+    for (int i = 0; i < 50; i++) through(*original, "SUB" + std::to_string(i % 10), 1.0, 0.1 * i);
+    auto restored = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(original));
+    ASSERT_NE(std::dynamic_pointer_cast<IntegrityFunction>(restored), nullptr);
+    EXPECT_EQ(restored->state(5.0), original->state(5.0));
+    for (int i = 50; i < 200; i++) {
+        const std::string id = i % 11 == 0 ? "OTHER" : "SUB" + std::to_string(i % 10);
+        ASSERT_EQ(through(*restored, id, 1.0, 0.1 * i), through(*original, id, 1.0, 0.1 * i)) << i;
+    }
+    EXPECT_EQ(restored->state(30.0), original->state(30.0));
 }

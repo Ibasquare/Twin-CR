@@ -32,6 +32,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
     add_library(ifm_models_headers INTERFACE)
     target_sources(ifm_models_headers INTERFACE FILE_SET HEADERS BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR} FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/ContingencyPatterns.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/IntegrityFunctions.h
         ${CMAKE_CURRENT_SOURCE_DIR}/NetworkGenerator.h
         ${CMAKE_CURRENT_SOURCE_DIR}/NetworkProfiles.h
         ${CMAKE_CURRENT_SOURCE_DIR}/Plausibility.h

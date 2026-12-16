@@ -81,8 +81,9 @@ target_compile_definitions(ifm_test_network_generator PRIVATE IFM_INSTALL_LIBDIR
 gtest_discover_tests(ifm_test_network_generator TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
 list(APPEND IFM_TEST_TARGETS ifm_test_network_generator)
 
-# 7. Corruption functions: the types of the core on a recorded sequence, through their classes and through the registry
-add_executable(ifm_test_integrity_functions test_integrity_functions.cpp ${IFM_DIR}/FunctionRegistry.cpp)
+# 7. Corruption functions: the types of the core on a recorded sequence, the plausibility check and the integrity
+#    functions of the models, with the registry and the models linked in
+add_executable(ifm_test_integrity_functions test_integrity_functions.cpp ${IFM_DIR}/FunctionRegistry.cpp ${MODELS_DIR}/Register.cpp)
 target_include_directories(ifm_test_integrity_functions PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_test_integrity_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
 target_compile_definitions(ifm_test_integrity_functions PRIVATE IFM_INSTALL_LIBDIR="lib")
