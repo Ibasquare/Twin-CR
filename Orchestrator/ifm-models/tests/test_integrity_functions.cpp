@@ -169,6 +169,26 @@ TEST(LegacyCorruption, TheRegistryBuildsTheSameFunctions) {
     }
 }
 
+TEST(LegacyCorruption, ADumpInTheMiddleKeepsTheSequence) {
+    for (const auto& c : recorded()) {
+        auto function = CorruptionFunctionRegistry::get().create(c.config, FunctionContext{kLegacySeed, 0.0});
+        Sequence s;
+        for (int i = 0; i < 12; i++) {
+            if (i == 5) function = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(function));
+            auto m = measurement("TM_1", (i % 4 == 3) ? Value(100 + i) : Value(100.0 + 0.25 * i), 1.0 * i);
+            function->apply(m);
+            s.measurements.push_back(m.value.to_double());
+        }
+        for (int i = 0; i < 12; i++) {
+            if (i == 5) function = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(function));
+            auto ctl = control("TC_1", (i % 4 == 3) ? Value(i % 8 == 3) : Value(50.0 - 0.5 * i), 1.0 * i);
+            function->apply(ctl);
+            s.controls.push_back(ctl.value.to_double());
+        }
+        expectSequence(s, c.expected, c.config.dump());
+    }
+}
+
 TEST(LegacyCorruption, AWrongDescriptionIsRefused) {
     auto& registry = CorruptionFunctionRegistry::get();
     const FunctionContext context{kLegacySeed, 0.0};

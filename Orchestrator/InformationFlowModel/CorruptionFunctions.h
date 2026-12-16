@@ -66,7 +66,7 @@ class MeasurementCorruptionFunction: public CorruptionFunction {
 
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(ser20::base_class<CorruptionFunction>(this));
+            ar(ser20::base_class<CorruptionFunction>(this));  // Also tells the archives how to reach the base class
         }
 };
 SER20_REGISTER_TYPE(MeasurementCorruptionFunction);  // Necessary for polymorphic types
@@ -86,7 +86,7 @@ class ControlCorruptionFunction: public CorruptionFunction {
 
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(ser20::base_class<CorruptionFunction>(this));
+            ar(ser20::base_class<CorruptionFunction>(this));  // Also tells the archives how to reach the base class
         }
 };
 SER20_REGISTER_TYPE(ControlCorruptionFunction);  // Necessary for polymorphic types
@@ -101,7 +101,7 @@ class NoCorruption: public CorruptionFunction {
 
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(ser20::base_class<CorruptionFunction>(this));
+            ar(ser20::base_class<CorruptionFunction>(this));  // Also tells the archives how to reach the base class
         }
 };
 SER20_REGISTER_TYPE(NoCorruption);  // Necessary for polymorphic types
