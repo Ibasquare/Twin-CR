@@ -21,6 +21,7 @@ co-simulation of power systems.
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
 #include "RelativeTimes.h"
+#include "SelectiveDrop.h"
 #include "Seeding.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
@@ -113,6 +114,11 @@ IFM_REGISTER_DROP_FUNCTION("gilbert_elliott", kProvider, [](const nlohmann::json
 IFM_REGISTER_DROP_FUNCTION("outage_repair", kProvider, [](const nlohmann::json& raw_config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
         const nlohmann::json config = ifm::resolveRelativeTimes(raw_config, context.now);
     return std::make_shared<ifm::OutageRepairDrop>(ifm::OutageRepairProcess::fromJson(config, context.seed, context.now));
+});
+
+// Loss of the messages selected by their source, identifier or kind (SelectiveDrop.h)
+IFM_REGISTER_DROP_FUNCTION("selective", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DropFunction> {
+    return ifm::SelectiveDrop::fromJson(config, context.seed);
 });
 
 // Several drop functions on one element; each gets its own random stream

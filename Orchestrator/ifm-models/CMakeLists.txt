@@ -39,6 +39,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
         ${CMAKE_CURRENT_SOURCE_DIR}/QueueDelayFunction.h
         ${CMAKE_CURRENT_SOURCE_DIR}/QueueingProcesses.h
         ${CMAKE_CURRENT_SOURCE_DIR}/RelativeTimes.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/SelectiveDrop.h
         ${CMAKE_CURRENT_SOURCE_DIR}/StochasticDelayFunctions.h
         ${CMAKE_CURRENT_SOURCE_DIR}/StochasticDropFunctions.h
         ${CMAKE_CURRENT_SOURCE_DIR}/StochasticProcesses.h
