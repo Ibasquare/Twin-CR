@@ -309,6 +309,8 @@ void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const s
             check.change(step.element, *commands[step.command], step.time);
         } catch (const scenario_file::ElementRefusal& e) {
             throw std::invalid_argument(places[step.command] + " is refused for " + e.element() + ": " + e.what());
+        } catch (const std::exception& e) {
+            throw std::invalid_argument(places[step.command] + " is refused: " + e.what());
         }
     }
 }

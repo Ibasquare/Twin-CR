@@ -165,7 +165,8 @@ void NetworkChangeCheck::change(const Element& element, const nlohmann::json& co
         }
     } catch (const nlohmann::detail::exception& e) {
         throw ElementRefusal(element.describe(), invalidDescription(e, *description));
-    } catch (const std::invalid_argument& e) {
+    } catch (const std::exception& e) {
+        // Whatever the factory of a function throws: the refusal keeps the element, and the caller adds the command
         throw ElementRefusal(element.describe(), e.what());
     }
 }

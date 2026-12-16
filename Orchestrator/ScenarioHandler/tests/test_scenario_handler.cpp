@@ -647,6 +647,34 @@ TEST(ScenarioFile, AClearIsFollowedOnAnElementThatTheCheckMeetsAfterIt) {
     forgetDumps();
 }
 
+namespace {
+
+// A function whose factory fails with another exception than the refusals of the bundled models, as the factory of a
+// plugin may
+IFM_REGISTER_DROP_FUNCTION("test_table_lookup", "scenario handler tests", [](const nlohmann::json&, const ifm::FunctionContext&) -> std::shared_ptr<DropFunction> {
+    throw std::runtime_error("the table of the function could not be read");
+});
+IFM_REGISTER_DELAY_FUNCTION("test_table_lookup", "scenario handler tests", [](const nlohmann::json&, const ifm::FunctionContext&) -> std::shared_ptr<DelayFunction> {
+    throw std::out_of_range("the table of the function has no such row");
+});
+
+}  // namespace
+
+TEST(ScenarioFile, ARefusalKeepsItsPlaceInTheFileWhateverTheFactoryThrows) {
+    const std::string drop = R"({"t_start": 20, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+                                 "drop_function": {"type": "test_table_lookup"}})";
+    EXPECT_EQ(refusalAtLoad(fileOf({kValidCommand, drop})),
+              "Scenario file <file>: command 2 of 2 (\"change_network_characteristics\", t_start 20) is refused for node 'ARP_1': "
+              "the table of the function could not be read");
+    // On an element that has a delay function and on one that has none
+    for (const std::string elements : {R"("nodes": [], "links": [{"from": "ARP_1", "to": "SCADA"}])", R"("nodes": ["substation_1"], "links": [])"}) {
+        const std::string delay = R"({"t_start": 20, "command": "change_network_characteristics", )" + elements + R"(, "delay_function": {"type": "test_table_lookup"}})";
+        const std::string refusal = refusalAtLoad(fileOf({delay, kValidCommand}));
+        EXPECT_TRUE(contains(refusal, "command 1 of 2 (\"change_network_characteristics\", t_start 20) is refused for ")) << refusal;
+        EXPECT_TRUE(contains(refusal, ": the table of the function has no such row")) << refusal;
+    }
+}
+
 TEST(ScenarioFile, ARemovalWrittenInTheFileWaitsForItsTime) {
     SessionDirectory directory;
     SessionOptions options;

@@ -74,7 +74,7 @@ class NetworkChangeCheck {
         explicit NetworkChangeCheck(InformationFlowModel& model);
         ~NetworkChangeCheck();
 
-        /** One element gets the functions of the command at 'time'. Throws ElementRefusal. */
+        /** One element gets the functions of the command at 'time'. Throws ElementRefusal, whatever the check of a function throws. */
         void change(const Element& element, const nlohmann::json& command, double time);
 
         /**
