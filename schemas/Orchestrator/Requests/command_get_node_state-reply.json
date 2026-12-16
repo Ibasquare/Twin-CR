@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GetNodeStateCommandResponse",
+  "type": "object",
+  "oneOf": [
+    {
+      "$ref": "error_response.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "OK"
+        },
+        "reply": {
+          "type": "object",
+          "properties": {
+            "time": {
+              "type": "number",
+              "description": "Simulation time at which the reply was built (seconds)"
+            },
+            "state": {
+              "$ref": "element_state.json"
+            }
+          },
+          "required": [
+            "time",
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "status",
+        "reply"
+      ]
+    }
+  ]
+}

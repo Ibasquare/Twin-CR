@@ -336,7 +336,8 @@ are given at the top level of the command.
 A function with an unknown `type` is refused with the list of the available types, and an invalid parameter with the
 reason. A `queue` given to an element that already has one keeps its backlog (`update`, `reset`: section 4.1). The getters
 `get_link_characteristics`, `get_node_characteristics` and `get_path_characteristics` return the characteristics of an
-element or of a path.
+element or of a path; `get_node_state`, `get_link_state` and `get_network_state` return what the elements are doing
+(section 7.3).
 See [README.md, sections 4.3.5 and 4.3.6](README.md#435-communication-network-property-change).
 
 The DSL sets the constant `fixed` and `gauss` delays and the `fixed` and `random` drops; the other functions are set
@@ -541,6 +542,79 @@ credibility and the plausibility check. **Apply** adds the contingency to the el
 The card shows the functions the element is configured with; a contingency in force is shown by the state of the
 element.
 
+### 7.4. State of the elements
+
+`get_node_characteristics` and `get_link_characteristics` return what an element is configured with. `get_node_state`
+and `get_link_state` return what it is doing when the command arrives: whether it is available, and the state of its
+delay function, of its drop function and of its corruption functions.
+
+```json
+{"command": "get_link_state", "link": {"from": "ARP_2", "to": "SCADA"}}
+```
+
+```json
+{"status": "OK",
+ "reply": {"time": 20.0,
+           "state": {"available": true,
+                     "delay_function": {"servers": 1, "served": 31, "dropped": 9, "busy_until": null,
+                                        "utilisation": 0.003, "background_backlog_seconds": 1.93, "live_changes": 1},
+                     "drop_function": {"state": "good", "next_transition": 54.24,
+                                       "stationary_loss_probability": 0.016},
+                     "corruption_functions": [{"effect": "drift", "kinds": ["analogue"], "from": 10.0, "to": 70.0,
+                                               "active": true, "corrupted": 0}]}}}
+```
+
+`time` is the simulation time at which the reply was built. The times inside a state (`busy_until`,
+`next_transition`, `from`, `to`) are simulation times too. `available` is false while the element is out of service.
+`delay_function` and `drop_function` are present when the element has that function, and empty for a function
+without memory; `corruption_functions` is present when one function of the list has a state, with one entry per
+function.
+
+| Function | Its state |
+|---|---|
+| `queue` | `servers`; `served` and `dropped`, the messages it delivered and those its buffer lost; `busy_until`, the time at which its last scheduled message leaves (null when none is scheduled); `utilisation`, the share of the time its servers were busy. With a background load, `background_backlog_seconds`; once changed in place by a command, `live_changes`; with `offered_messages_per_second` or `coupling_step`, `mode` (`steady_state` or `simulated`) |
+| `fixed`, `gauss` and the distributions | `mean_delay` for a distribution; `last_departure` with `"fifo": true`; else empty |
+| `random` | `drop_rate` when it varies with time; else empty |
+| `gilbert_elliott` | `state` (`good` or `bad`), `next_transition`, `stationary_loss_probability` |
+| `outage_repair` | `state` (`up` or `down`), `next_transition`, `availability` |
+| a drop pattern | `pattern`, `from`, `to` (absent for a pattern without an end) and, under `base`, the state of the function it is laid over |
+| `combined` | `functions`: the state of each of its functions |
+| an integrity function | section 5.2 |
+
+`get_network_state` returns the states of several elements in one reply, so that a client that shows a network asks
+once per refresh. `nodes` and `links` are written as in `change_network_characteristics`; one of the two is enough.
+The reply lists the elements in the order of the command, an element listed twice being returned twice.
+
+```json
+{"command": "get_network_state", "nodes": ["ARP_1", "SCADA"], "links": [{"from": "substation_1", "to": "ARP_1"}]}
+```
+
+```json
+{"status": "OK",
+ "reply": {"time": 20.0,
+           "nodes": [{"node": "ARP_1", "state": {"available": false,
+                                                  "drop_function": {"pattern": "failure", "from": 10.0, "to": 30.0}}},
+                     {"node": "SCADA", "state": {"available": true}}],
+           "links": [{"link": {"from": "substation_1", "to": "ARP_1"},
+                      "state": {"available": true,
+                                "delay_function": {"servers": 1, "served": 40, "dropped": 0, "busy_until": 20.0075,
+                                                   "utilisation": 0.015}}}]}}
+```
+
+Rules of the three commands:
+
+- An element that does not exist is refused with its name, and in `get_network_state` with its place in the list
+  (`nodes[1]: nowhere does not exist`); no state is returned then.
+- A key that the command does not have is refused with the list of its keys. The commands take no `t_start`: a state
+  is read when the command arrives.
+- `get_network_state` needs at least one element and returns at most 500, nodes and links together. A longer list is
+  refused: it is sent as several commands. A client that shows a large network asks for the elements on screen. A
+  network of 6000 substations has about 12 000 nodes and links towards the SCADA: about 25 commands read it in full.
+- The states of one reply are read one after the other while the simulation runs, the simulation being held for one
+  element at a time: they are not all of the same instant, and `time` is that of the first. With the simulation
+  paused they are.
+- Reading a state changes nothing in the model.
+
 ## 8. Generated networks
 
 `ifm_generate_network <input.json> -o cyber_config.json [--report report.json] [--seed N]` writes an ordinary cyber
@@ -571,10 +645,11 @@ Details: [ifm_network_generator.md](ifm_network_generator.md).
 
 JSON schemas, in `schemas/Orchestrator/Requests/`: `delay_function.json`, `drop_function.json`,
 `corruption_function.json`, `cyber_characteristics.json`, `link.json`, `command_change_network_characteristics.json`,
-`command_clear_network_contingencies.json`, `cyber_config_generator.json`. The parameters that can vary in time follow
-`time_function.json`, the random durations `random_distribution.json` and `duration.json`. The `examples` of a schema
-give a valid description where parameters depend on each other; the ThreadSanitizer run (`tests/native/tsan.py`) sends
-its first one.
+`command_clear_network_contingencies.json`, `command_get_node_state.json`, `command_get_link_state.json`,
+`command_get_network_state.json` and their replies (`*-reply.json`, `element_state.json`), `cyber_config_generator.json`.
+The parameters that can vary in time follow `time_function.json`, the random durations `random_distribution.json` and
+`duration.json`. The `examples` of a schema give a valid description where parameters depend on each other; the
+ThreadSanitizer run (`tests/native/tsan.py`) sends its first one.
 
 Examples, in `docs/orchestrator/examples/4Bus/`:
 

@@ -444,6 +444,17 @@ which returns the configuration of all links and nodes between the two nodes (in
 }
 ```
 
+The getters above return the configuration of the elements. Their state, what their functions are doing when the command arrives (availability, queue, outage in force, counters), is returned by `get_node_state`, `get_link_state` and, for several nodes and links in one reply, `get_network_state`:
+
+```json
+{
+  "command": "get_network_state",
+  "nodes": ["ARP_1"],
+  "links": [{"from": "substation_1", "to": "ARP_1"}]
+}
+```
+
+The replies and the rules of these commands are described in [ifm_configuration.md](ifm_configuration.md#73-state-of-the-elements).
 
 ### 4.3.7. Get simulation name
 

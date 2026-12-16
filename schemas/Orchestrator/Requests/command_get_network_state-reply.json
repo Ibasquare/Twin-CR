@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GetNetworkStateCommandResponse",
+  "type": "object",
+  "oneOf": [
+    {
+      "$ref": "error_response.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "OK"
+        },
+        "reply": {
+          "type": "object",
+          "properties": {
+            "time": {
+              "type": "number",
+              "description": "Simulation time at which the reply was built (seconds)"
+            },
+            "nodes": {
+              "type": "array",
+              "description": "One entry per node asked, in the order of the command",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "node": {
+                    "$ref": "node.json"
+                  },
+                  "state": {
+                    "$ref": "element_state.json"
+                  }
+                },
+                "required": [
+                  "node",
+                  "state"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "links": {
+              "type": "array",
+              "description": "One entry per link asked, in the order of the command",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "link": {
+                    "$ref": "link.json"
+                  },
+                  "state": {
+                    "$ref": "element_state.json"
+                  }
+                },
+                "required": [
+                  "link",
+                  "state"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "time",
+            "nodes",
+            "links"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "status",
+        "reply"
+      ]
+    }
+  ]
+}

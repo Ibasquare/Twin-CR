@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ElementState",
+  "type": "object",
+  "description": "State of a communication node or link at the time of the reply: what its functions are doing. Its configuration is returned by get_node_characteristics and get_link_characteristics",
+  "properties": {
+    "available": {
+      "type": "boolean",
+      "description": "false while the element is out of service (an outage of its drop function)"
+    },
+    "delay_function": {
+      "type": "object",
+      "description": "State of the delay function; absent when the element has none, empty for a function without memory. A queue gives servers, served, dropped, busy_until (a simulation time, null when nothing is scheduled), utilisation and, when they apply, background_backlog_seconds, live_changes and mode (steady_state or simulated)"
+    },
+    "drop_function": {
+      "type": "object",
+      "description": "State of the drop function; absent when the element has none. A loss or outage process gives its state and its next transition, a pattern its name and its window (from, to)"
+    },
+    "corruption_functions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "State of each corruption function, in the order of the list of the element; present when one of them has a state. An integrity function gives its effect, kinds, window (from, to), whether it is active and its counters"
+    }
+  },
+  "required": [
+    "available"
+  ]
+}

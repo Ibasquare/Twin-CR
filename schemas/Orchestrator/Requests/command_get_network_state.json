@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GetNetworkStateCommandRequest",
+  "description": "States of several communication nodes and links in one reply. At least one element and at most 500 elements, nodes and links together; a longer list is sent as several commands. The command takes no start time: the states are read when the command arrives",
+  "type": "object",
+  "properties": {
+    "command": {
+      "type": "string",
+      "const": "get_network_state"
+    },
+    "nodes": {
+      "type": "array",
+      "description": "List of communication nodes",
+      "items": {
+        "$ref": "node.json"
+      },
+      "maxItems": 500
+    },
+    "links": {
+      "type": "array",
+      "description": "List of communication links",
+      "items": {
+        "$ref": "link.json"
+      },
+      "maxItems": 500
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "nodes"
+      ],
+      "properties": {
+        "nodes": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "required": [
+        "links"
+      ],
+      "properties": {
+        "links": {
+          "minItems": 1
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

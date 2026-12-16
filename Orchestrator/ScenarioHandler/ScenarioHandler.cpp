@@ -16,10 +16,12 @@ co-simulation of power systems.
 #include "SignalHandler.h"
 
 #include <chrono>
+#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace {
 
@@ -41,6 +43,9 @@ enum class Command {
     GetLinkCharacteristics,
     GetNodeCharacteristics,
     GetPathCharacteristics,
+    GetNodeState,
+    GetLinkState,
+    GetNetworkState,
     GetSimulationName,
     GetInitialClockTime,
     AddDslSubscription,
@@ -69,6 +74,9 @@ const std::unordered_map<std::string, Command> COMMANDS = {
     {"get_link_characteristics", Command::GetLinkCharacteristics},
     {"get_node_characteristics", Command::GetNodeCharacteristics},
     {"get_path_characteristics", Command::GetPathCharacteristics},
+    {"get_node_state", Command::GetNodeState},
+    {"get_link_state", Command::GetLinkState},
+    {"get_network_state", Command::GetNetworkState},
     {"get_simulation_name", Command::GetSimulationName},
     {"get_initial_clock_time", Command::GetInitialClockTime},
     {"add_dsl_subscription", Command::AddDslSubscription},
@@ -82,6 +90,29 @@ Command stringToCommand(const std::string& name) {
         throw std::invalid_argument("Unknown scenario type: " + name);
     }
     return COMMANDS.at(name);
+}
+
+const char* const kLinkForm = "{\"from\": <node>, \"to\": <node>}";
+
+/** A state command accepts its own keys only: the refusal lists them, and says what to do for the usual mistakes. */
+void checkStateCommandKeys(const nlohmann::json& scenario, const std::string& command, std::initializer_list<const char*> allowed) {
+    for (const auto& [key, value] : scenario.items()) {
+        (void) value;
+        if (key == "command") continue;
+        bool known = false;
+        for (const char* a : allowed) known = known || key == a;
+        if (known) continue;
+        std::string message = "Command '" + command + "': unknown key '" + key + "' (command";
+        for (const char* a : allowed) message += std::string(", ") + a;
+        message += ")";
+        if (key == "t_start" || key == "t_start_from_now") message += "; a state is read when the command arrives";
+        else if (command != "get_network_state" && (key == "nodes" || key == "links")) message += "; several elements are asked with get_network_state";
+        throw std::invalid_argument(message);
+    }
+}
+
+bool isLink(const nlohmann::json& link) {
+    return link.is_object() && link.contains("from") && link["from"].is_string() && link.contains("to") && link["to"].is_string();
 }
 
 }  // namespace
@@ -382,6 +413,14 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                 reply["reply"] = information_flow_model_.getPathConfig(source, destination);
                 break;
             }
+            case Command::GetNodeState:
+            case Command::GetLinkState:
+            case Command::GetNetworkState: {
+                // State of nodes and links of the information flow model (what the elements are doing, not their configuration)
+                nlohmann::json state = stateReply(scenario_type, scenario, mode);
+                if (mode == Mode::Execute) reply["reply"] = std::move(state);
+                break;
+            }
             case Command::GetSimulationName: {
                 reply["reply"] = Orchestrator::get().getSimulationName();
                 break;
@@ -432,4 +471,74 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
         throw std::invalid_argument("Invalid scenario: " + std::string(e.what()) + " in:\n" + scenario.dump());
     }
     return reply;
+}
+
+nlohmann::json ScenarioHandler::stateReply(const std::string& command, const nlohmann::json& scenario, Mode mode) {
+    const std::string owner = "Command '" + command + "'";
+
+    if (command == "get_node_state") {
+        checkStateCommandKeys(scenario, command, {"node"});
+        if (!scenario.contains("node") || !scenario["node"].is_string())
+            throw std::invalid_argument(owner + ": give the name of the node, e.g. {\"command\": \"get_node_state\", \"node\": \"ARP_1\"}");
+        if (mode != Mode::Execute) return nullptr;
+        const double time = Orchestrator::get().getCurrentTime();
+        return {{"time", time}, {"state", information_flow_model_.getNodeState(scenario["node"].get<std::string>())}};
+    }
+
+    if (command == "get_link_state") {
+        checkStateCommandKeys(scenario, command, {"link"});
+        if (!scenario.contains("link") || !isLink(scenario["link"]))
+            throw std::invalid_argument(owner + ": give the link as " + kLinkForm +
+                                        ", e.g. {\"command\": \"get_link_state\", \"link\": {\"from\": \"ARP_1\", \"to\": \"SCADA\"}}");
+        if (mode != Mode::Execute) return nullptr;
+        const nlohmann::json& link = scenario["link"];
+        const double time = Orchestrator::get().getCurrentTime();
+        return {{"time", time}, {"state", information_flow_model_.getLinkState(link["from"].get<std::string>(), link["to"].get<std::string>())}};
+    }
+
+    // get_network_state: the lists of change_network_characteristics
+    checkStateCommandKeys(scenario, command, {"nodes", "links"});
+    static const nlohmann::json none = nlohmann::json::array();
+    const nlohmann::json& nodes = scenario.contains("nodes") ? scenario["nodes"] : none;
+    const nlohmann::json& links = scenario.contains("links") ? scenario["links"] : none;
+    if (!nodes.is_array()) throw std::invalid_argument(owner + ": 'nodes' must be a list of node names");
+    if (!links.is_array()) throw std::invalid_argument(owner + ": 'links' must be a list of links, each " + kLinkForm);
+    const size_t asked = nodes.size() + links.size();
+    const std::string limit = std::to_string(kMaxStateElements);
+    if (asked == 0)
+        throw std::invalid_argument(owner + ": give the elements in 'nodes' (names) and 'links' (" + kLinkForm + "), at most " + limit + " in one command");
+    if (asked > kMaxStateElements)
+        throw std::invalid_argument(owner + ": " + std::to_string(asked) + " elements asked, at most " + limit +
+                                    " in one command: send several commands of at most " + limit + " elements");
+    for (size_t i = 0; i < nodes.size(); i++) {
+        if (!nodes[i].is_string()) throw std::invalid_argument(owner + ", nodes[" + std::to_string(i) + "]: a node is given by its name");
+    }
+    for (size_t i = 0; i < links.size(); i++) {
+        if (!isLink(links[i])) throw std::invalid_argument(owner + ", links[" + std::to_string(i) + "]: a link is given as " + kLinkForm);
+    }
+    if (mode != Mode::Execute) return nullptr;
+
+    // Each state is read under the lock of the model, which is released between two elements: the simulation is
+    // never held for the whole list
+    const double time = Orchestrator::get().getCurrentTime();
+    nlohmann::json node_states = nlohmann::json::array();
+    nlohmann::json link_states = nlohmann::json::array();
+    for (size_t i = 0; i < nodes.size(); i++) {
+        const std::string name = nodes[i].get<std::string>();
+        try {
+            node_states.push_back({{"node", name}, {"state", information_flow_model_.getNodeState(name)}});
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument(owner + ", nodes[" + std::to_string(i) + "]: " + e.what());
+        }
+    }
+    for (size_t i = 0; i < links.size(); i++) {
+        const std::string from = links[i]["from"].get<std::string>();
+        const std::string to = links[i]["to"].get<std::string>();
+        try {
+            link_states.push_back({{"link", {{"from", from}, {"to", to}}}, {"state", information_flow_model_.getLinkState(from, to)}});
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument(owner + ", links[" + std::to_string(i) + "]: " + e.what());
+        }
+    }
+    return {{"time", time}, {"nodes", std::move(node_states)}, {"links", std::move(link_states)}};
 }

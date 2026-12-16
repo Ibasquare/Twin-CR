@@ -38,6 +38,12 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          */
         nlohmann::json applyScenario(const nlohmann::json& scenario, Mode mode=Mode::Execute) override;
 
+        /**
+         * Most elements (nodes and links together) whose state one get_network_state command returns: it bounds the
+         * time the reply takes to build and its size.
+         */
+        static constexpr size_t kMaxStateElements = 500;
+
         std::vector<std::string> listNodes() override {
             return information_flow_model_.listNodes();
         }
@@ -47,6 +53,13 @@ class ScenarioHandler : public ScenarioHandlerInterface {
 
     private:
         ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface* dynawo_interface, double start_time);
+
+        /**
+         * Reply of get_node_state, get_link_state and get_network_state: the time and the state of each element asked
+         * (InformationFlowModel::getNodeState, getLinkState). With Mode::Validate the request is checked and no state is
+         * read (null is returned). Throws std::invalid_argument for a wrong request or an element that does not exist.
+         */
+        nlohmann::json stateReply(const std::string& command, const nlohmann::json& scenario, Mode mode);
 
         /** The power system simulator; throws std::invalid_argument in a session without one. */
         DynawoInterface& dynawoInterface() const;
