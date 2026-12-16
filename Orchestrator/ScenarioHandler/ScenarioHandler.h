@@ -55,6 +55,14 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface* dynawo_interface, double start_time);
 
         /**
+         * Check of the commands of the scenario file, before any of them is applied. Throws std::invalid_argument for
+         * the first wrong command, with its place in the file and the message of the check that refuses it. The
+         * changes of the network are checked on copies of the functions (see ScenarioFileCheck.h): nothing changes in
+         * the model. A command whose time is before the start of the session is not applied, and not checked.
+         */
+        void checkScenarioFile(const nlohmann::json& scenarios, const std::string& file);
+
+        /**
          * Reply of get_node_state, get_link_state and get_network_state: the time and the state of each element asked
          * (InformationFlowModel::getNodeState, getLinkState). With Mode::Validate the request is checked and no state is
          * read (null is returned). Throws std::invalid_argument for a wrong request or an element that does not exist.

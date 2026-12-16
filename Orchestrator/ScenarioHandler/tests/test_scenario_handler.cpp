@@ -318,6 +318,359 @@ TEST(StateCommands, TheLargestCommandOnANationalNetworkFitsOneMessage) {
     EXPECT_LT(reply.dump().size(), nats_default_payload / 3);
 }
 
+// --- Scenario file checked when it is loaded ----------------------------------------------------------------------------
+
+namespace {
+
+/** What loading a scenario file answers: empty when it loads, else the message of the refusal. */
+std::string refusalAtLoad(const std::string& scenario_text, const json& cyber_config = smallNetwork(), const std::string& control_centre = "SCADA") {
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = scenario_text;
+    options.cyber_config = cyber_config;
+    options.control_centre = control_centre;
+    try {
+        Session session(directory, options);
+    } catch (const std::invalid_argument& e) {
+        // The directory has a random name: the message is compared without it
+        std::string message = e.what();
+        const std::string path = (directory.path() / "scenarios.json").string();
+        const size_t at = message.find(path);
+        if (at != std::string::npos) message.replace(at, path.size(), "<file>");
+        return message;
+    }
+    return "";
+}
+
+const char* const kValidCommand = R"({"t_start": 10, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+                                      "drop_function": {"type": "pattern", "pattern": "failure", "duration": 5}})";
+
+std::string fileOf(std::initializer_list<std::string> commands) {
+    std::string text = "[";
+    for (const auto& command : commands) text += (text.size() > 1 ? ",\n" : "\n") + command;
+    return text + "\n]";
+}
+
+}  // namespace
+
+TEST(ScenarioFile, AWrongPatternParameterIsRefusedAtLoadWithThePlaceOfTheCommand) {
+    const std::string file = fileOf({kValidCommand, kValidCommand,
+        R"({"t_start": 60, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_2", "to": "SCADA"}],
+            "delay_function": {"type": "pattern", "pattern": "ddos", "intensty": 2, "duration": 20}})",
+        kValidCommand});
+    EXPECT_EQ(refusalAtLoad(file),
+              "Scenario file <file>: command 3 of 4 (\"change_network_characteristics\", t_start 60) is refused for link 'ARP_2' to 'SCADA': "
+              "Pattern 'ddos': unknown parameter 'intensty' (delay, duration, intensity, ramp, recovery)");
+}
+
+TEST(ScenarioFile, AWrongFunctionIsRefusedAtLoadWithTheMessageOfItsCheck) {
+    // Drop function of an unknown type: the registry lists the types
+    std::string refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+            "drop_function": {"type": "randm", "value": 0.2}})"}));
+    EXPECT_TRUE(contains(refusal, "Scenario file <file>: command 1 of 1 (\"change_network_characteristics\", t_start 30) is refused for node 'ARP_1': ")) << refusal;
+    EXPECT_TRUE(contains(refusal, "randm")) << refusal;
+    EXPECT_TRUE(contains(refusal, "gilbert_elliott")) << refusal;  // the available types
+
+    // Delay function with a wrong value
+    refusal = refusalAtLoad(fileOf({kValidCommand,
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_1", "to": "SCADA"}],
+            "delay_function": {"type": "queue", "link_rate_bps": -5}})"}));
+    EXPECT_EQ(refusal, "Scenario file <file>: command 2 of 2 (\"change_network_characteristics\", t_start 30) is refused for link 'ARP_1' to 'SCADA': "
+                       "Delay function 'queue': 'link_rate_bps' must be positive");
+
+    // Corruption function with a wrong key, second of its list
+    refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+            "corruption_functions": [{"type": "drift", "rate": 0.002, "signals": ["A"]},
+                                     {"type": "frozen", "signals": ["B"], "duraton": 60}]})"}));
+    EXPECT_TRUE(contains(refusal, "command 1 of 1 (\"change_network_characteristics\", t_start 30) is refused for node 'substation_1': ")) << refusal;
+    EXPECT_TRUE(contains(refusal, "duraton")) << refusal;
+
+    // A drop pattern with a wrong parameter
+    refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+            "drop_function": {"type": "pattern", "pattern": "packet_loss"}})"}));
+    EXPECT_TRUE(contains(refusal, "is refused for node 'ARP_1': Pattern 'packet_loss'")) << refusal;
+}
+
+TEST(ScenarioFile, AnElementThatDoesNotExistIsRefusedAtLoad) {
+    EXPECT_EQ(refusalAtLoad(fileOf({kValidCommand,
+                  R"({"t_start": 500, "command": "change_network_characteristics", "nodes": ["ARP_1", "ARP_7"], "links": [],
+                      "drop_function": {"type": "random", "value": 0.1}})"})),
+              "Scenario file <file>: command 2 of 2 (\"change_network_characteristics\", t_start 500) is refused for node 'ARP_7': ARP_7 does not exist");
+    EXPECT_EQ(refusalAtLoad(fileOf({
+                  R"({"t_start": 500, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "SCADA", "to": "substation_1"}],
+                      "drop_function": {"type": "random", "value": 0.1}})"})),
+              "Scenario file <file>: command 1 of 1 (\"change_network_characteristics\", t_start 500) is refused for link 'SCADA' to 'substation_1': "
+              "No link from SCADA to substation_1 exists");
+}
+
+TEST(ScenarioFile, AMalformedCommandIsRefusedAtLoad) {
+    // A link without its end: found when the command was applied before
+    std::string refusal = refusalAtLoad(fileOf({kValidCommand,
+        R"({"t_start": 40, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_1"}],
+            "drop_function": {"type": "random", "value": 0.1}})"}));
+    EXPECT_EQ(refusal, "Scenario file <file>: command 2 of 2 (\"change_network_characteristics\", t_start 40) is refused: "
+                       "links[0]: a link is given as {\"from\": <node>, \"to\": <node>}");
+    refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 40, "command": "change_network_characteristics", "nodes": ["ARP_1", 7], "links": [],
+            "drop_function": {"type": "random", "value": 0.1}})"}));
+    EXPECT_EQ(refusal, "Scenario file <file>: command 1 of 1 (\"change_network_characteristics\", t_start 40) is refused: "
+                       "nodes[1]: a node is given by its name");
+    // Commands that were already refused at load keep their message and gain their place
+    refusal = refusalAtLoad(fileOf({kValidCommand, R"({"t_start": 40, "command": "change_network_caracteristics"})"}));
+    EXPECT_EQ(refusal, "Scenario file <file>: command 2 of 2 (\"change_network_caracteristics\", t_start 40) is refused: "
+                       "Unknown scenario type: change_network_caracteristics");
+    refusal = refusalAtLoad(fileOf({kValidCommand, R"("pause")"}));
+    EXPECT_TRUE(contains(refusal, "Scenario file <file>: command 2 of 2 is refused: ")) << refusal;
+    refusal = refusalAtLoad(fileOf({R"({"t_start": "soon", "command": "pause"})"}));
+    EXPECT_TRUE(contains(refusal, "Scenario file <file>: command 1 of 1 (\"pause\") is refused: ")) << refusal;
+}
+
+TEST(ScenarioFile, APatternIsCheckedAgainstTheElementUnlessTheFileChangesItsDelayFunctionBefore) {
+    // substation_1 has no delay function: a delay pattern there can never be applied
+    const std::string pattern_on_a_node = R"({"t_start": 60, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.2, "duration": 20}})";
+    EXPECT_EQ(refusalAtLoad(fileOf({pattern_on_a_node})),
+              "Scenario file <file>: command 1 of 1 (\"change_network_characteristics\", t_start 60) is refused for node 'substation_1': "
+              "Pattern 'latency' needs an element with a \"queue\" delay function");
+    // A queue updated where there is none
+    EXPECT_EQ(refusalAtLoad(fileOf({R"({"t_start": 60, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+                  "delay_function": {"type": "queue", "update": true, "propagation_delay": 0.3}})"})),
+              "Scenario file <file>: command 1 of 1 (\"change_network_characteristics\", t_start 60) is refused for node 'substation_1': "
+              "Delay function 'queue': \"update\": true needs an existing queue on the element; give the full description");
+
+    // The same pattern after a command that gives the node a queue, written later in the file but applied before:
+    // the file is valid, and the pattern acts
+    const std::string queue_before = R"({"t_start": 20, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "delay_function": {"type": "queue", "service_time": {"type": "fixed", "value": 0.001}}})";
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = fileOf({pattern_on_a_node, queue_before});
+    Session session(directory, options);
+    session.sendMeasurement("substation_1", "before", 50.5);
+    session.sendMeasurement("substation_1", "during", 70.5);
+    session.run(100);
+    ASSERT_EQ(session.receptions().size(), 2u);
+    const double before = session.receptions()[0].time_received - session.receptions()[0].time_sent;
+    const double during = session.receptions()[1].time_received - session.receptions()[1].time_sent;
+    EXPECT_NEAR(during - before, 0.2, 1e-9);
+
+    // In the order of the times the pattern comes first: there is no queue yet
+    const std::string queue_after = R"({"t_start": 80, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "delay_function": {"type": "queue", "service_time": {"type": "fixed", "value": 0.001}}})";
+    const std::string refusal = refusalAtLoad(fileOf({queue_after, pattern_on_a_node}));
+    EXPECT_TRUE(contains(refusal, "command 2 of 2")) << refusal;
+
+    // A link that has a queue, which the file removes before the pattern
+    const std::string removal = R"({"t_start": 20, "command": "change_network_characteristics", "nodes": [],
+        "links": [{"from": "ARP_1", "to": "SCADA"}], "delay_function": {}})";
+    const std::string pattern_on_the_link = R"({"t_start": 30, "command": "change_network_characteristics", "nodes": [],
+        "links": [{"from": "ARP_1", "to": "SCADA"}], "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.2}})";
+    EXPECT_EQ(refusalAtLoad(fileOf({pattern_on_the_link})), "");
+    EXPECT_EQ(refusalAtLoad(fileOf({removal, pattern_on_the_link})),
+              "Scenario file <file>: command 2 of 2 (\"change_network_characteristics\", t_start 30) is refused for link 'ARP_1' to 'SCADA': "
+              "Pattern 'latency' needs an element with a \"queue\" delay function");
+}
+
+TEST(ScenarioFile, ARemovalWrittenInTheFileWaitsForItsTime) {
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = fileOf({R"({"t_start": 50, "command": "change_network_characteristics", "nodes": [],
+        "links": [{"from": "ARP_1", "to": "SCADA"}], "delay_function": {}, "drop_function": {}, "corruption_functions": []})"});
+    Session session(directory, options);
+    session.run(40);
+    EXPECT_EQ(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").at("type"), "queue");
+    session.run(60);
+    EXPECT_TRUE(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").empty());
+}
+
+TEST(ScenarioFile, ACheckThatDependsOnTheTimeOfApplicationStaysThere) {
+    // A window that is over when its command is applied: the function is put in place and stays inactive, as before
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = fileOf({R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "corruption_functions": [{"type": "frozen", "signals": ["A"], "start": 5, "duration": 10}]})"});
+    Session session(directory, options);
+    session.run(40);
+    const json state = session.model().getNodeState("substation_1");
+    ASSERT_TRUE(state.contains("corruption_functions")) << state.dump();
+    EXPECT_EQ(state.at("corruption_functions")[0].at("active"), false);
+    EXPECT_EQ(state.at("corruption_functions")[0].at("to"), 15.0);
+}
+
+TEST(ScenarioFile, ACommandThatTheHandlerIgnoredInPartStillLoads) {
+    // Functions nested under a key that the command does not have were ignored, and are: the file loads, with a warning
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = fileOf({R"({"t_start": 5, "command": "change_network_characteristics", "nodes": ["substation_2"], "links": [],
+        "comment": "kept for later", "characteristics": {"drop_function": {"type": "random", "value": 1.0}}})"});
+    Session session(directory, options);
+    session.sendMeasurement("substation_2", "after", 10.5);
+    session.run(20);
+    EXPECT_EQ(session.receptions().size(), 1u);
+    EXPECT_TRUE(session.model().getNodeConfig("substation_2").at("drop_function").empty());
+}
+
+TEST(ScenarioFile, ACommandThatDoesNothingStillLoads) {
+    // The handler answers a resume at a future time with an error and does nothing: the file loaded, and loads
+    EXPECT_EQ(refusalAtLoad(fileOf({R"({"t_start": 50, "command": "resume"})", kValidCommand})), "");
+}
+
+TEST(ScenarioFile, ACommandBeforeTheStartOfASessionRestartedFromADumpIsNotChecked) {
+    // It is not applied either. A wrong command after the start is refused as in a session that starts at 0.
+    forgetDumps();
+    SessionDirectory directory;
+    SessionOptions options;
+    options.dump_period = 20;
+    {
+        Session first(directory, options);
+        first.run(45);
+    }
+    const std::string wrong = R"("command": "change_network_characteristics", "nodes": ["ARP_7"], "links": [],
+                                 "drop_function": {"type": "random", "value": 0.1}})";
+    options.scenario_text = fileOf({R"({"t_start": 30, )" + wrong, kValidCommand});
+    EXPECT_NO_THROW(Session(directory, options, 40.0));
+    options.scenario_text = fileOf({R"({"t_start": 60, )" + wrong, kValidCommand});
+    try {
+        Session restarted(directory, options, 40.0);
+        ADD_FAILURE() << "the file loaded";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_TRUE(contains(e.what(), "command 1 of 2 (\"change_network_characteristics\", t_start 60) is refused for node 'ARP_7': ARP_7 does not exist")) << e.what();
+    }
+    forgetDumps();
+}
+
+TEST(ScenarioFile, AChangeOfADelayFunctionThatCannotBeRebuiltIsLeftToItsTime) {
+    // The check follows the delay function of an element on a copy built from its description. A function that
+    // refuses to be built twice has no copy: what the file gives that element is checked only if it needs no function
+    // in place.
+    static int built = 0;
+    built = 0;
+    ifm::DelayFunctionRegistry::get().add("built_once", [](const json& config, const ifm::FunctionContext& context) -> std::shared_ptr<DelayFunction> {
+        if (++built > 1) throw std::invalid_argument("built_once is built once");
+        return ifm::DelayFunctionRegistry::get().create({{"type", "fixed"}, {"delay", config.value("value", 0.0)}}, context);
+    }, "test");
+    json network = smallNetwork();
+    network["nodes_characteristics"] = json::array({{{"node", "substation_1"}, {"delay_function", {{"type", "built_once"}, {"value", 0.01}}}}});
+    const std::string pattern = R"({"t_start": 60, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.2, "duration": 20}})";
+    const std::string wrong_queue = R"({"t_start": 70, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "delay_function": {"type": "queue", "link_rate_bps": -5}})";
+    const std::string queue = R"({"t_start": 70, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "delay_function": {"type": "queue", "service_time": {"type": "fixed", "value": 0.001}}})";
+    const std::string wrong_pattern = R"({"t_start": 80, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "delay_function": {"type": "pattern", "pattern": "latency", "extra_dely": 0.2}})";
+    built = 0;
+    EXPECT_EQ(refusalAtLoad(fileOf({pattern}), network), "");
+    EXPECT_EQ(built, 2);  // the element, then the copy that could not be made
+    built = 0;
+    EXPECT_EQ(refusalAtLoad(fileOf({pattern, wrong_queue}), network), "");  // cannot tell which of the two refuses it
+    // A description that needs no function in place is accepted, and the element is followed from there
+    built = 0;
+    const std::string refusal = refusalAtLoad(fileOf({pattern, queue, wrong_pattern}), network);
+    EXPECT_TRUE(contains(refusal, "command 3 of 3")) << refusal;
+}
+
+TEST(ScenarioFile, AValidFileGivesTheResultsOfItsCommandsAppliedOneByOne) {
+    // Every kind of change: full functions, patterns in sequence on one queue, an update, random outages, a removal, a
+    // clear, written out of order
+    const std::vector<std::string> commands = {
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_1", "to": "SCADA"}],
+            "delay_function": {"type": "pattern", "pattern": "ddos", "intensity": 1.5, "ramp": 2, "duration": 10},
+            "drop_function": {"type": "pattern", "pattern": "packet_loss", "rate": 0.3, "mean_burst": 0.5, "duration": 10}})",
+        R"({"t_start": 5, "command": "change_network_characteristics", "nodes": ["substation_3"], "links": [],
+            "delay_function": {"type": "lognormal", "mean": 0.05, "stddev": 0.02, "fifo": true},
+            "drop_function": {"type": "gilbert_elliott", "mean_good_duration": 5, "mean_bad_duration": 1, "p_loss_bad": 0.8}})",
+        R"({"t_start": 12, "command": "change_network_characteristics", "nodes": ["ARP_2"], "links": [],
+            "drop_function": {"type": "pattern", "pattern": "flapping", "mean_up": 3, "mean_down": 2}})",
+        R"({"t_start": 20, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "substation_1", "to": "ARP_1"}],
+            "delay_function": {"type": "queue", "update": true, "relative_times": true,
+                               "background_load": {"type": "linear", "times": [0, 2, 8, 8.001], "values": [0.0, 1.2, 1.2, 0.0]}}})",
+        R"({"t_start": 35, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_1", "to": "SCADA"}],
+            "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.3, "duration": 10}})",
+        R"({"t_start": 25, "command": "change_network_characteristics", "nodes": ["substation_2"], "links": [],
+            "corruption_functions": [{"type": "drift", "rate": 0.002, "cap": 0.05, "relative": true, "signals": ["*"], "duration": 20}]})",
+        R"({"t_start": 40, "command": "clear_network_contingencies"})",
+        R"({"t_start": 45, "command": "change_network_characteristics", "nodes": ["substation_3"], "links": [],
+            "delay_function": {}, "drop_function": {}})",
+        R"({"t_start": 48, "command": "change_network_characteristics", "nodes": ["substation_4"], "links": [],
+            "delay_function": {"type": "queue", "service_time": {"type": "exponential", "mean": 0.01}},
+            "drop_function": {"type": "outage_repair", "relative_times": true, "first_transition_at": 1,
+                              "up_duration": {"type": "exponential", "mean": 4}, "down_duration": {"type": "fixed", "value": 1}}})",
+        R"({"t_start": 52, "command": "change_network_characteristics", "nodes": ["substation_4"], "links": [],
+            "delay_function": {"type": "pattern", "pattern": "degraded_capacity", "factor": 0.5, "duration": 5}})",
+    };
+    auto run = [&commands](bool from_file) {
+        SessionDirectory directory;
+        SessionOptions options;
+        if (from_file) {
+            std::string text = "[";
+            for (const auto& command : commands) text += (text.size() > 1 ? "," : "") + command;
+            options.scenario_text = text + "]";
+        }
+        Session session(directory, options);
+        if (!from_file) {
+            // What loading the file did before it was checked: each command handed to the handler, in the order written
+            for (const auto& command : commands) session.handler().applyScenario(json::parse(command), Mode::Execute);
+        }
+        for (const char* source : {"substation_1", "substation_2", "substation_3", "substation_4"}) session.sendMeasurements(source, 0.1, 70, 0.1);
+        session.run(80);
+        json states = json::array();
+        for (const std::string& node : session.model().listNodes()) {
+            states.push_back(session.model().getNodeState(node));
+            states.push_back(session.model().getNodeConfig(node));
+            for (const std::string& destination : session.model().listDestinations(node)) {
+                states.push_back(session.model().getLinkState(node, destination));
+                states.push_back(session.model().getLinkConfig(node, destination));
+            }
+        }
+        return std::make_pair(session.receptions(), states);
+    };
+    const auto one_by_one = run(false);
+    const auto from_file = run(true);
+    EXPECT_GT(one_by_one.first.size(), 1500u);
+    EXPECT_LT(one_by_one.first.size(), 2700u);  // the losses of the file acted
+    EXPECT_EQ(from_file.first, one_by_one.first);
+    EXPECT_EQ(from_file.second, one_by_one.second);
+}
+
+TEST(ScenarioFile, TheExampleFilesOfTheDocumentationLoad) {
+    const std::filesystem::path examples = IFM_EXAMPLES_DIR;
+    struct Example {
+        std::string cyber_config, scenarios, control_centre;
+    };
+    for (const auto& [cyber_config, scenarios, control_centre] : std::vector<Example>{
+             {"4Bus/cyber_config.json", "4Bus/scenarios.json", "SCADA"},
+             {"4Bus/cyber_config_queueing.json", "4Bus/scenarios_queueing.json", "SCADA"},
+             {"4Bus/cyber_config_generator.json", "4Bus/scenarios_patterns.json", "SCADA"},
+             {"4Bus/cyber_config_stochastic.json", "4Bus/scenarios_stochastic.json", "SCADA"},
+             {"4Bus/cyber_config.json", "4Bus/scenarios_integrity.json", "SCADA"},
+             {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_base.json", "CC"},
+             {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_MITM.json", "CC"},
+             {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_corruption.json", "CC"}}) {
+        std::ifstream cyber_stream(examples / cyber_config), scenario_stream(examples / scenarios);
+        ASSERT_TRUE(cyber_stream.is_open() && scenario_stream.is_open()) << scenarios;
+        const std::string scenario_text((std::istreambuf_iterator<char>(scenario_stream)), std::istreambuf_iterator<char>());
+        json network = json::parse(cyber_stream);
+        if (network.contains("generator")) network = ifm::generateNetwork(network).config;  // what ifm_generate_network writes
+        EXPECT_EQ(refusalAtLoad(scenario_text, network, control_centre), "") << scenarios;
+    }
+}
+
+TEST(ScenarioFile, APatternOfAnExampleIsRefusedOnTheNetworkBeforeItIsGenerated) {
+    // The patterns example goes with the generated network. On the description the generator starts from, the links
+    // have no queue: the session stopped at the time of the pattern, and now does not start.
+    const std::filesystem::path examples = IFM_EXAMPLES_DIR;
+    std::ifstream cyber_stream(examples / "4Bus/cyber_config_generator.json"), scenario_stream(examples / "4Bus/scenarios_patterns.json");
+    ASSERT_TRUE(cyber_stream.is_open() && scenario_stream.is_open());
+    const std::string scenario_text((std::istreambuf_iterator<char>(scenario_stream)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(refusalAtLoad(scenario_text, json::parse(cyber_stream)),
+              "Scenario file <file>: command 2 of 4 (\"change_network_characteristics\", t_start 60) is refused for link 'ARP_2' to 'SCADA': "
+              "Pattern 'ddos' needs an element with a \"queue\" delay function");
+}
+
 // --- Live commands: checked when they arrive, as before -------------------------------------------------------------------
 
 TEST(LiveCommands, AWrongCommandIsRefusedWhenItArrivesAndChangesNothing) {

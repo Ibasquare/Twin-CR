@@ -270,6 +270,8 @@ The scenario file is a json file containing the scenarios to be simulated. Note 
 - type
   - The type of scenario
 
+The file is checked when the session starts: a wrong command (unknown command, element that does not exist, invalid function) stops the start with its place in the file and the reason, see [ifm_configuration.md](ifm_configuration.md#74-when-a-command-is-checked).
+
 The types of scenarios currently implemented and their parameters are listed in the subsections below with examples. The up-to-date syntax of all commands is also given in a [JSON schema](../../schemas/Orchestrator/Requests/game_master_control.json) file. A simple [Python GUI](../../schemas/Orchestrator/Requests/command_generator.py) is also available to help with generating/launching scenarios.
 
 ### 4.3.1. Pause

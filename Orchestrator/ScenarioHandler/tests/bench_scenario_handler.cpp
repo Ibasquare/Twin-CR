@@ -19,8 +19,9 @@ co-simulation of power systems.
  * size.
  *
  * Scenario file. For files whose commands change every link of the network, it prints the time the handler takes to
- * load the file, the time to apply or schedule the same commands handed to it one by one, and the memory that the
- * scheduled commands hold. With "file" as third argument, this part alone.
+ * load the file (check every command, then apply or schedule it), the time to apply or schedule the same commands
+ * without the check (the difference is the check), and the memory that the scheduled commands hold. With "file" as
+ * third argument, this part alone.
  */
 
 #include "ScenarioHandlerHarness.h"

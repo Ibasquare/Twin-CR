@@ -7,6 +7,7 @@ co-simulation of power systems.
 */
 
 #include "ScenarioHandler.h"
+#include "ScenarioFileCheck.h"
 #include "Broker.h"
 #include "EventQueue.h"
 #include "Information.h"
@@ -15,6 +16,7 @@ co-simulation of power systems.
 #include "../utils/TomlExtension.h"
 #include "SignalHandler.h"
 
+#include <algorithm>
 #include <chrono>
 #include <initializer_list>
 #include <optional>
@@ -22,6 +24,7 @@ co-simulation of power systems.
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -115,6 +118,16 @@ bool isLink(const nlohmann::json& link) {
     return link.is_object() && link.contains("from") && link["from"].is_string() && link.contains("to") && link["to"].is_string();
 }
 
+/** The simulation time at which a command takes effect: its "t_start", or "t_start_from_now" counted from now, or now. */
+double startTimeOf(const nlohmann::json& scenario) {
+    if (scenario.contains("t_start")) return scenario["t_start"];
+    if (scenario.contains("t_start_from_now")) {
+        double t_start = scenario["t_start_from_now"];
+        return t_start + Orchestrator::get().getCurrentTime();
+    }
+    return Orchestrator::get().getCurrentTime();
+}
+
 }  // namespace
 
 ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface& dynawo_interface, double start_time) :
@@ -148,8 +161,69 @@ start_time_(start_time) {
 
     auto scenarios = nlohmann::json::parse(std::ifstream(scenario_file));
 
+    // Every command is checked before the first one is applied: a wrong file starts no session
+    checkScenarioFile(scenarios, scenario_file.string());
+
     for (const auto& scenario : scenarios) {
         applyScenario(scenario);
+    }
+}
+
+void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const std::string& file) {
+    // A change of the network, for one element, at its time
+    struct Change {
+        double time;
+        size_t command;  // place in the file, from 0
+        scenario_file::Element element;
+    };
+    std::vector<Change> changes;
+    std::vector<std::string> places;          // how a message names each command
+    std::vector<const nlohmann::json*> commands;
+
+    for (const auto& scenario : scenarios) {
+        const size_t index = commands.size();
+        commands.push_back(&scenario);
+        places.push_back(fmt::format("Scenario file {}: command {} of {}", file, index + 1, scenarios.size()));
+        std::string& place = places.back();
+        try {
+            if (!scenario.is_object() || !scenario.contains("command") || !scenario["command"].is_string())
+                throw std::invalid_argument("a command is an object with the name of the command under \"command\", "
+                                            "e.g. {\"t_start\": 30, \"command\": \"clear_network_contingencies\"}");
+            const std::string name = scenario["command"];
+            const std::string named = place + " (\"" + name + "\"";
+            place = named + ")";
+            const double t_start = startTimeOf(scenario);
+            if (scenario.contains("t_start")) place = fmt::format("{}, t_start {})", named, t_start);
+            else if (scenario.contains("t_start_from_now")) place = fmt::format("{}, t_start_from_now {})", named, t_start - Orchestrator::get().getCurrentTime());
+
+            if (t_start < start_time_) continue;  // not applied: applyScenario says so
+
+            if (name == "change_network_characteristics") {
+                for (const auto& element : scenario_file::elementsOf(scenario)) changes.push_back({t_start, index, element});
+                for (const auto& key : scenario_file::unreadKeysOf(scenario)) {
+                    spdlog::warn("{}: the key '{}' is not one of the command (t_start, t_start_from_now, nodes, links, delay_function, "
+                                 "drop_function, corruption_functions) and is ignored", place, key);
+                }
+            } else {
+                // The other commands check themselves without acting
+                const nlohmann::json reply = applyScenario(scenario, Mode::Validate);
+                if (reply.contains("status") && reply["status"] != "OK") spdlog::warn("{} will do nothing: {}", place, reply["status"].dump());
+            }
+        } catch (const std::exception& e) {
+            throw std::invalid_argument(place + " is refused: " + e.what());
+        }
+    }
+
+    // The changes of the network are checked in the order in which they will be applied: by time, and as written
+    // for those of one instant
+    std::stable_sort(changes.begin(), changes.end(), [](const Change& a, const Change& b) { return a.time < b.time; });
+    scenario_file::NetworkChangeCheck check(information_flow_model_);
+    for (const auto& change : changes) {
+        try {
+            check.change(change.element, *commands[change.command], change.time);
+        } catch (const scenario_file::ElementRefusal& e) {
+            throw std::invalid_argument(places[change.command] + " is refused for " + e.element() + ": " + e.what());
+        }
     }
 }
 
@@ -177,15 +251,7 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
     try {
         std::string scenario_type = scenario["command"];
 
-        double t_start;
-        if (scenario.contains("t_start")) {
-            t_start = scenario["t_start"];
-        } else if (scenario.contains("t_start_from_now")) {
-            t_start = scenario["t_start_from_now"];
-            t_start += Orchestrator::get().getCurrentTime();
-        } else {
-            t_start = Orchestrator::get().getCurrentTime();
-        }
+        const double t_start = startTimeOf(scenario);
 
         if(t_start < start_time_) {
             std::string err = fmt::format("Skipping scenario command scheduled for time {}, which is before start time {}", t_start, start_time_);

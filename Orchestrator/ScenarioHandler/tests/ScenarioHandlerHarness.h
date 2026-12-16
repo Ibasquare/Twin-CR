@@ -141,6 +141,7 @@ struct SessionOptions {
     double period = 1.0;
     double dump_period = -1.0;  // seconds between two dumps of the state (none by default)
     long seed = 20261216;
+    std::string control_centre = "SCADA";  // the node where the operator sits ([hmi] location)
 };
 
 /**
@@ -155,7 +156,7 @@ class Session {
             std::string config_text =
                 "[master]\nperiod = " + std::to_string(options.period) + "\nspeedup = 1e9\nlog_all_events = false\n";
             if (options.dump_period > 0) config_text += "dump_period = " + std::to_string(options.dump_period) + "\n";
-            config_text += "[hmi]\nlocation = \"SCADA\"\n[information_flow_model]\nseed = " + std::to_string(options.seed) + "\n";
+            config_text += "[hmi]\nlocation = \"" + options.control_centre + "\"\n[information_flow_model]\nseed = " + std::to_string(options.seed) + "\n";
             config_text += "[input_files]\ncyber_config_file = \"cyber_config.json\"\n";
             if (options.scenario_text) {
                 directory.write("scenarios.json", *options.scenario_text);

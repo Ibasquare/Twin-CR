@@ -619,6 +619,44 @@ The Game Master interface writes a reply indented when it fits the largest messa
 (1 MiB unless the server is configured otherwise), and without spaces when it does not. A reply that does not fit
 either way would be lost: a refusal that says so is sent in its place.
 
+### 7.4. When a command is checked
+
+A command sent live is checked when it is received: a wrong one is refused in its reply and changes nothing, at once
+or at its `t_start`. A function that the command removes (`{}`) is removed at the time of the command.
+
+A scenario file is checked in full when the session starts, before its first command is applied. A wrong command
+stops the start, with its place in the file and the message of the check:
+
+```
+Scenario file /sessions/4Bus/scenarios.json: command 3 of 4 ("change_network_characteristics", t_start 60) is refused
+for link 'ARP_2' to 'SCADA': Pattern 'ddos': unknown parameter 'intensty' (delay, duration, intensity, ramp, recovery)
+```
+
+The check covers:
+
+- the name of the command, and for `change_network_characteristics` the form of `nodes` and `links` and the
+  existence of each element;
+- each function, built as it will be at the time of its command, with the checks of sections 4 and 5 (type,
+  parameters, patterns);
+- what a delay function needs on its element: a pattern or an `"update": true` needs a queue. The check follows the
+  delay function that each element will have, from the cyber configuration through the commands of the file in the
+  order of their times. A file that gives an element a queue and later a pattern loads; a pattern on an element that
+  has no queue at that time is refused;
+- the other commands, by the check they run when they are sent live.
+
+It leaves to the time of the command:
+
+- a key that `change_network_characteristics` does not read: it is ignored, and the log of the start names it in a
+  warning. Functions written under another key than `delay_function`, `drop_function` and `corruption_functions`
+  are therefore not applied;
+- a time window that is over when its command is applied: the function is put in place and stays inactive
+  (section 5.2);
+- what depends on the session: a queue whose `servers` are reduced below the number that hold a message, and an
+  element that a live command changed in the meantime. A command that is wrong for one of these reasons fails at its
+  time, which stops the session.
+
+A command whose time is before the start of a session restarted from a dump is not applied, and not checked.
+
 ## 8. Generated networks
 
 `ifm_generate_network <input.json> -o cyber_config.json [--report report.json] [--seed N]` writes an ordinary cyber

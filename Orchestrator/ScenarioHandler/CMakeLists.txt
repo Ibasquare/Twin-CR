@@ -52,14 +52,15 @@ if(ORCHESTRATOR_BUILD_TESTS)
     target_include_directories(ifm_test_scenario_handler PRIVATE ${SCENARIO_HANDLER_TESTS_DIR} ${IFM_MODELS_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/../GameMasterInterface)  # for the text of its replies: the interface itself is not linked
     target_link_libraries(ifm_test_scenario_handler PRIVATE scenariohandler GTest::gtest_main)
+    target_compile_definitions(ifm_test_scenario_handler PRIVATE IFM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../docs/orchestrator/examples")
     gtest_discover_tests(ifm_test_scenario_handler TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
     if(TARGET ifm-tests)
         add_dependencies(ifm-tests ifm_test_scenario_handler)
     endif()
     set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} ifm_test_scenario_handler PARENT_SCOPE)
 
-    # Cost of the state commands and of a scenario file on a network of the size of a national grid (not a test, not
-    # built by default): make ifm_bench_scenario_handler && ./ScenarioHandler/ifm_bench_scenario_handler
+    # Cost of the state commands and of the check of a scenario file on a network of the size of a national grid
+    # (not a test, not built by default): make ifm_bench_scenario_handler && ./ScenarioHandler/ifm_bench_scenario_handler
     add_executable(ifm_bench_scenario_handler EXCLUDE_FROM_ALL
         ${SCENARIO_HANDLER_TESTS_DIR}/bench_scenario_handler.cpp
         ${SCENARIO_HANDLER_TESTS_DIR}/TestDoubles.cpp
