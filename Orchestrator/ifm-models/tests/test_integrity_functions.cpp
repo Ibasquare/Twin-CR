@@ -7,15 +7,18 @@ co-simulation of power systems.
 */
 
 // Tests of the corruption functions: the types of the core on a recorded sequence, through their classes and through
-// the registry.
+// the registry; the plausibility check.
 
 #include "CorruptionFunctions.h"
 #include "FunctionRegistry.h"
+#include "Plausibility.h"
 #include "Seeding.h"
 #include "../utils/JsonExtension.h"
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -24,6 +27,10 @@ co-simulation of power systems.
 using json = nlohmann::json;
 using ifm::CorruptionFunctionRegistry;
 using ifm::FunctionContext;
+using ifm::Observation;
+using ifm::Plausibility;
+using ifm::checkPlausibility;
+using ifm::isPlausible;
 
 namespace {
 
@@ -205,4 +212,116 @@ TEST(LegacyCorruption, AWrongDescriptionIsRefused) {
     // The registries are separate: a delay or drop type is not a corruption type
     EXPECT_FALSE(registry.has("fixed"));
     EXPECT_FALSE(ifm::DelayFunctionRegistry::get().has("ShiftMeasurementCorruption"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Plausibility check
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(PlausibilityCheck, DeviationFromTheTrueValue) {
+    const auto check = Plausibility::fromJson({{"abs_tolerance", 0.5}, {"rel_tolerance", 0.01}}, "test");
+    // True value 100: tolerance 0.5 + 1 = 1.5
+    EXPECT_TRUE(isPlausible(check, {.value = 100.0, .true_value = 100.0}));
+    EXPECT_TRUE(isPlausible(check, {.value = 101.5, .true_value = 100.0}));  // on the bound
+    EXPECT_TRUE(isPlausible(check, {.value = 98.5, .true_value = 100.0}));
+    EXPECT_FALSE(isPlausible(check, {.value = 101.6, .true_value = 100.0}));
+    EXPECT_FALSE(isPlausible(check, {.value = 98.4, .true_value = 100.0}));
+    // The relative part follows the magnitude of the true value, whatever its sign
+    EXPECT_TRUE(isPlausible(check, {.value = -101.5, .true_value = -100.0}));
+    EXPECT_FALSE(isPlausible(check, {.value = -101.6, .true_value = -100.0}));
+    EXPECT_FALSE(checkPlausibility(check, {.value = 101.6, .true_value = 100.0}).deviation);
+    EXPECT_TRUE(checkPlausibility(check, {.value = 101.6, .true_value = 100.0}).range);
+
+    // One tolerance alone: the other counts as zero
+    const auto relative = Plausibility::fromJson({{"rel_tolerance", 0.1}}, "test");
+    EXPECT_TRUE(isPlausible(relative, {.value = 0.0, .true_value = 0.0}));
+    EXPECT_FALSE(isPlausible(relative, {.value = 1e-9, .true_value = 0.0}));
+    EXPECT_TRUE(isPlausible(relative, {.value = 11.0, .true_value = 10.0}));
+
+    // No tolerance: the deviation is not tested; an unknown true value: neither
+    EXPECT_TRUE(isPlausible(Plausibility::fromJson(json::object(), "test"), {.value = 1e9, .true_value = 0.0}));
+    EXPECT_TRUE(isPlausible(check, {.value = 1e9}));
+}
+
+TEST(PlausibilityCheck, RateOfChangeAgainstTheLastValueDelivered) {
+    const auto check = Plausibility::fromJson({{"max_rate", 2.0}}, "test");
+    // 2 per second: after 0.5 s the value may have moved by 1
+    EXPECT_TRUE(isPlausible(check, {.value = 11.0, .true_value = 10.0, .has_last = true, .last_value = 10.0, .elapsed = 0.5}));
+    EXPECT_FALSE(isPlausible(check, {.value = 11.1, .true_value = 10.0, .has_last = true, .last_value = 10.0, .elapsed = 0.5}));
+    EXPECT_FALSE(checkPlausibility(check, {.value = 8.8, .true_value = 10.0, .has_last = true, .last_value = 10.0, .elapsed = 0.5}).rate);
+    // Without a last value there is nothing to compare with
+    EXPECT_TRUE(isPlausible(check, {.value = 1e6, .true_value = 10.0}));
+    // The true value jumped (a line tripped): a value between the last one and the true one is not held against
+    EXPECT_TRUE(isPlausible(check, {.value = 0.0, .true_value = 0.0, .has_last = true, .last_value = 300.0, .elapsed = 1.0}));
+    EXPECT_TRUE(isPlausible(check, {.value = 150.0, .true_value = 0.0, .has_last = true, .last_value = 300.0, .elapsed = 1.0}));
+    EXPECT_FALSE(isPlausible(check, {.value = -5.0, .true_value = 0.0, .has_last = true, .last_value = 300.0, .elapsed = 1.0}));
+    EXPECT_FALSE(isPlausible(check, {.value = 303.0, .true_value = 0.0, .has_last = true, .last_value = 300.0, .elapsed = 1.0}));
+    // A receiver does not know the true value: no exception
+    EXPECT_FALSE(isPlausible(check, {.value = 0.0, .has_last = true, .last_value = 300.0, .elapsed = 1.0}));
+    // Same instant: only a step the true value made passes; a message out of order: the time between the two counts
+    EXPECT_TRUE(isPlausible(check, {.value = 10.0, .true_value = 10.0, .has_last = true, .last_value = 10.0, .elapsed = 0.0}));
+    EXPECT_FALSE(isPlausible(check, {.value = 10.5, .true_value = 10.0, .has_last = true, .last_value = 10.0, .elapsed = 0.0}));
+    EXPECT_TRUE(isPlausible(check, {.value = 11.0, .true_value = 10.0, .has_last = true, .last_value = 10.0, .elapsed = -0.5}));
+    EXPECT_FALSE(isPlausible(check, {.value = 11.1, .true_value = 10.0, .has_last = true, .last_value = 10.0, .elapsed = -0.5}));
+}
+
+TEST(PlausibilityCheck, RangeQualityAndNumbersThatAreNot) {
+    const auto check = Plausibility::fromJson({{"min", 0.0}, {"max", 420.0}}, "test");
+    EXPECT_TRUE(isPlausible(check, {.value = 0.0, .true_value = 225.0}));
+    EXPECT_TRUE(isPlausible(check, {.value = 420.0, .true_value = 225.0}));
+    EXPECT_FALSE(isPlausible(check, {.value = 420.5, .true_value = 225.0}));
+    EXPECT_FALSE(checkPlausibility(check, {.value = -0.1, .true_value = 225.0}).range);
+    // One bound only
+    const auto floor_only = Plausibility::fromJson({{"min", 0.0}}, "test");
+    EXPECT_TRUE(isPlausible(floor_only, {.value = 1e12}));
+    EXPECT_FALSE(isPlausible(floor_only, {.value = -1.0}));
+    // A value flagged invalid is never plausible, whatever it is
+    EXPECT_FALSE(isPlausible(check, {.value = 225.0, .true_value = 225.0, .invalid_quality = true}));
+    EXPECT_FALSE(checkPlausibility(check, {.value = 225.0, .true_value = 225.0, .invalid_quality = true}).quality);
+    // Nor is a value that is not a finite number, even when nothing is tested
+    const auto nothing = Plausibility::fromJson(json::object(), "test");
+    EXPECT_FALSE(nothing.testsAnything());
+    EXPECT_TRUE(isPlausible(nothing, {.value = 1e300}));
+    EXPECT_FALSE(isPlausible(nothing, {.value = std::numeric_limits<double>::quiet_NaN()}));
+    EXPECT_FALSE(isPlausible(nothing, {.value = std::numeric_limits<double>::infinity()}));
+    EXPECT_FALSE(checkPlausibility(nothing, {.value = std::numeric_limits<double>::infinity()}).finite);
+}
+
+TEST(PlausibilityCheck, AStateIsJudgedOnItsRangeAndQualityOnly) {
+    const auto check = Plausibility::fromJson({{"abs_tolerance", 0.1}, {"max_rate", 0.01}, {"min", 0}, {"max", 1}}, "test");
+    // A wrong but valid position: plausible, although it is far from the true one and changed at once
+    EXPECT_TRUE(isPlausible(check, {.value = 1.0, .true_value = 0.0, .is_state = true, .has_last = true, .last_value = 0.0, .elapsed = 0.001}));
+    // The same as an analogue value is not
+    EXPECT_FALSE(isPlausible(check, {.value = 1.0, .true_value = 0.0, .has_last = true, .last_value = 0.0, .elapsed = 0.001}));
+    // A state out of the valid ones, or flagged invalid, is not
+    EXPECT_FALSE(isPlausible(check, {.value = 2.0, .true_value = 0.0, .is_state = true}));
+    EXPECT_FALSE(isPlausible(check, {.value = 1.0, .true_value = 1.0, .is_state = true, .invalid_quality = true}));
+}
+
+TEST(PlausibilityCheck, DescriptionIsValidatedAndGivenBack) {
+    EXPECT_THROW(Plausibility::fromJson({{"tolerance", 0.1}}, "test"), std::invalid_argument);
+    EXPECT_THROW(Plausibility::fromJson({{"abs_tolerance", -0.1}}, "test"), std::invalid_argument);
+    EXPECT_THROW(Plausibility::fromJson({{"rel_tolerance", "5 %"}}, "test"), std::invalid_argument);
+    EXPECT_THROW(Plausibility::fromJson({{"max_rate", -1.0}}, "test"), std::invalid_argument);
+    EXPECT_THROW(Plausibility::fromJson({{"min", 2.0}, {"max", 1.0}}, "test"), std::invalid_argument);
+    EXPECT_THROW(Plausibility::fromJson(json::array({0.1}), "test"), std::invalid_argument);
+    try {
+        Plausibility::fromJson({{"tolerance", 0.1}}, "Corruption function 'bias'");
+        FAIL() << "expected invalid_argument";
+    } catch (const std::invalid_argument& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("Corruption function 'bias'"), std::string::npos) << what;
+        EXPECT_NE(what.find("abs_tolerance, rel_tolerance, max_rate, min, max"), std::string::npos) << what;
+    }
+
+    const json description = {{"abs_tolerance", 0.5}, {"rel_tolerance", 0.0}, {"max_rate", 2.0}, {"min", -10.0}, {"max", 10.0}};
+    const auto check = Plausibility::fromJson(description, "test");
+    EXPECT_TRUE(check.tests_deviation);
+    EXPECT_TRUE(check.testsRate());
+    EXPECT_TRUE(check.testsRange());
+    EXPECT_EQ(check.toJson(), description);
+    EXPECT_EQ(Plausibility::fromJson(json::object(), "test").toJson(), json::object());
+
+    const auto copy = loadFromString<Plausibility>(saveToString(check));
+    EXPECT_EQ(copy.toJson(), description);
 }
