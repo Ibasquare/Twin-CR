@@ -163,11 +163,11 @@ acts on it: with a likelihood below 1 a signal alternates between true and falsi
 | `noise` | value + a Gaussian draw | `stddev`; `relative`: the deviation is `stddev` times the magnitude of the value | analogue |
 | `spikes` | now and then, value plus or minus `magnitude` (each with the same chance) | `probability` per message, in ]0, 1]; `magnitude`; `relative` | analogue |
 | `constant` | `value` | `value` | analogue, status |
-| `out_of_range` | a value beyond the range declared in `plausibility` | `side`: `"high"` (default: above `max`) or `"low"` (below `min`); `margin`: distance to the bound as a fraction of the width of the range (default 0.1); for a range with one bound, a fraction of the magnitude of the bound, counted as at least 1 | analogue |
+| `out_of_range` | a value beyond the range declared in `plausibility` | `side`: `"high"` (default: above `max`) or `"low"` (below `min`); `margin`: distance to the bound as a fraction of the width of the range (default 0.1); for a range with one bound, a fraction of the magnitude of the bound, counted as at least 1. A margin too small to leave the range is refused | analogue |
 | `frozen` | the first value the signal shows in the window, for the rest of the window | | analogue, status |
 | `replay` | the values of the first `record` seconds of the window, played again in a loop for the rest of it | `record`; `max_samples`: values kept per signal, 1 to 4096 (default 32) | analogue, status |
-| `wrong_state` | another valid state: the opposite boolean; for a position, the next one of the range declared in `plausibility` (0 and 1 without a range), the first one after the last | | status |
-| `invalid_state` | a position out of the range declared in `plausibility` (`min` and `max` are mandatory) | `value` (default: `max` + 1) | status |
+| `wrong_state` | another valid state: the opposite boolean; for a position, the next one of the range declared in `plausibility`, the first one after the last. The range has both bounds, or neither: the positions are then 0 and 1 | | status |
+| `invalid_state` | a position out of the range declared in `plausibility` (`min` and `max` are mandatory) | `value`: a whole number out of the range (default: the first one after `max`) | status |
 | `quality` | the validity carried with the message; the value is not changed | `validity`: `"questionable"` or `"invalid"` | analogue, status |
 
 A stuck state is `frozen` on a status signal. A set-point that no longer follows is `frozen` with

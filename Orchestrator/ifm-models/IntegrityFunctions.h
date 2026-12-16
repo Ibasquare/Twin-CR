@@ -72,8 +72,9 @@ co-simulation of power systems.
  *   replay        the values of the first 'record' seconds of the window, played again in a loop    analogue, status
  *                 for the rest of it (at most 'max_samples' values per signal, default 32)
  *   wrong_state   another valid state: the opposite boolean; for a position, the next one of the     status
- *                 declared range (0 and 1 without one)
- *   invalid_state a position out of the declared range: 'value', by default its "max" + 1            status
+ *                 declared range (both bounds, or neither: the positions are then 0 and 1)
+ *   invalid_state a position out of the declared range: 'value' (a whole number), by default the      status
+ *                 first one after its "max"
  *   quality       the quality information of the message: "validity": "questionable" or "invalid";   analogue, status
  *                 the value is not touched
  * The arithmetic effects (bias, gain, drift, noise, spikes, out_of_range) accept the kinds analogue and control, the
@@ -564,11 +565,18 @@ class IntegrityFunction: public CorruptionFunction {
                 const double width = std::isfinite(check_.max - check_.min) && check_.max > check_.min ? check_.max - check_.min
                                                                                                        : std::max(1.0, std::fabs(low_side_ ? check_.min : check_.max));
                 b_ = a_ * width;
+                const double delivered = low_side_ ? check_.min - b_ : check_.max + b_;
+                if (!std::isfinite(delivered)) fail(owner, "'margin' is too large: the value delivered would not be a finite number");
+                if (low_side_ ? !(delivered < check_.min) : !(delivered > check_.max))
+                    fail(owner, "'margin' is too small: the value delivered would not be out of the range (the margin is a fraction of the width of the range)");
             }
             if (effect_ == Effect::InvalidState) {
-                a_ = config.contains("value") ? numberOf(config, "value", owner) : check_.max + 1.0;
+                a_ = config.contains("value") ? numberOf(config, "value", owner) : std::floor(check_.max) + 1.0;
+                if (a_ != std::round(a_)) fail(owner, "'value' must be a whole number (a position)");
                 if (a_ >= check_.min && a_ <= check_.max) fail(owner, "'value' must be out of the valid positions given in 'plausibility'");
             }
+            if (effect_ == Effect::WrongState && std::isfinite(check_.min) != std::isfinite(check_.max))
+                fail(owner, "give both bounds of the valid positions, \"plausibility\": {\"min\": ..., \"max\": ...}, or neither (the positions are then 0 and 1)");
 
             const bool tracks_last = credibility_ == Credibility::Credible && check_.testsRate() && effect_ != Effect::Quality;
             needs_state_ = effect_ == Effect::Frozen || effect_ == Effect::Replay || tracks_last;

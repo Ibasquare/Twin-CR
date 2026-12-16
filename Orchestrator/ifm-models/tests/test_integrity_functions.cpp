@@ -1599,3 +1599,29 @@ TEST(Credibility, AValueThatIsNotANumberIsLeftAsItIsAndCountedOnce) {
     EXPECT_EQ(through(*plain, "A", 1.0, 0.0), 2.0);
     EXPECT_EQ(plain->state(0.0)["corrupted"], 1);
 }
+
+// Descriptions of a function that could never do what it says are refused, with what to write
+TEST(IntegrityFunction, AFunctionThatCouldNotDoWhatItSaysIsRefused) {
+    // An invalid position must be a position, and out of the valid ones
+    expectRefused({{"type", "invalid_state"}, {"value", 2.4}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "'value' must be a whole number (a position)");
+    expectRefused({{"type", "invalid_state"}, {"value", -0.5}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "'value' must be a whole number (a position)");
+    auto whole = make({{"type", "invalid_state"}, {"value", 3.0}, {"plausibility", {{"min", 0}, {"max", 2}}}});
+    EXPECT_EQ(through(*whole, "P", Value(1), 0.0), 3.0);
+    // By default: the first position after the last valid one
+    auto fractional_range = make({{"type", "invalid_state"}, {"plausibility", {{"min", 0}, {"max", 2.5}}}});
+    EXPECT_EQ(through(*fractional_range, "P", Value(1), 0.0), 3.0);
+    EXPECT_EQ(through(*fractional_range, "P", 1.0, 0.0, tagged(TS)), 3.0);
+
+    // An out-of-range value must be out of the range
+    expectRefused({{"type", "out_of_range"}, {"margin", 1e-18}, {"plausibility", {{"max", 420.0}}}}, "'margin' is too small: the value delivered would not be out of the range");
+    expectRefused({{"type", "out_of_range"}, {"side", "low"}, {"margin", 1e-18}, {"plausibility", {{"min", -420.0}, {"max", 420.0}}}}, "'margin' is too small");
+    expectRefused({{"type", "out_of_range"}, {"margin", 1e300}, {"plausibility", {{"min", -1e300}, {"max", 1e300}}}}, "'margin' is too large: the value delivered would not be a finite number");
+    auto smallest = make({{"type", "out_of_range"}, {"margin", 1e-15}, {"plausibility", {{"max", 420.0}}}});
+    EXPECT_GT(through(*smallest, "A", 1.0, 0.0), 420.0);
+
+    // A wrong state needs two valid positions to choose from: both bounds or none
+    expectRefused({{"type", "wrong_state"}, {"plausibility", {{"min", 1}}}}, "give both bounds of the valid positions, \"plausibility\": {\"min\": ..., \"max\": ...}, or neither (the positions are then 0 and 1)");
+    expectRefused({{"type", "wrong_state"}, {"plausibility", {{"max", 3}}}}, "give both bounds of the valid positions");
+    EXPECT_EQ(refusal({{"type", "wrong_state"}, {"plausibility", {{"min", 1}, {"max", 3}}}}), "");
+    EXPECT_EQ(refusal({{"type", "wrong_state"}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}}), "");
+}
