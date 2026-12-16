@@ -512,6 +512,28 @@ TEST(Stall, AStartBetweenTwoStepsOfTheQueueStillEndsAtTheEnd) {
     }
 }
 
+TEST(Stall, LongerThanTheBufferItStartsToKeepMessagesExactlyOneBufferBeforeItsEnd) {
+    // The start, the end and the instant one buffer before the end all fall between two integration steps of the queue.
+    // A lone message in the last 2 s of the stall (the buffer) waits for the end and nothing more
+    for (const double arrival : {48.2, 49.0, 49.9}) {
+        json description = kLink;
+        auto q = makeQueue(description);
+        const double now = 35.0037, from = now + 4.9981, to = from + 10.0;
+        sendCommand(*q, description, pattern("stall", {{"delay", 4.9981}, {"duration", 10}}), now);
+        bool lost = false;
+        EXPECT_NEAR(arrival + delayAt(*q, arrival, &lost), to + kService + 0.005, 1e-9) << arrival;
+        EXPECT_FALSE(lost) << arrival;
+        EXPECT_NEAR(delayAt(*q, 50.5), kService + 0.005, 1e-9) << arrival;
+    }
+    // One that arrives earlier would wait longer than the buffer: it is lost
+    json description = kLink;
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("stall", {{"delay", 4.9981}, {"duration", 10}}), 35.0037);
+    bool lost = false;
+    delayAt(*q, 47.9, &lost);
+    EXPECT_TRUE(lost);
+}
+
 TEST(Stall, KeepsMessagesUpToTheBufferAndLosesTheRest) {
     json description = kPlainLink;
     description["max_queue_messages"] = 30;
