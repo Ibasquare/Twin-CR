@@ -38,7 +38,8 @@ The models reach the executable in one of two ways, from the same sources:
   is loaded with `dlopen` before the cyber configuration is parsed (and before a dump is restored). It is not linked
   against the core: its registry and ser20 symbols resolve against the executable, which exports exactly those
   (`Orchestrator/ifm-plugin-exports.list`). Only the same compiler and dependency versions as the executable are
-  supported (C++ ABI).
+  supported (C++ ABI), and the plugin must be built from the sources of that executable: the classes a model
+  derives from change with them, and a plugin built from other sources is not detected when it is loaded.
 
 ```toml
 [information_flow_model]
