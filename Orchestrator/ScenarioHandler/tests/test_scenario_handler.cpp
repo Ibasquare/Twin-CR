@@ -475,6 +475,178 @@ TEST(ScenarioFile, APatternIsCheckedAgainstTheElementUnlessTheFileChangesItsDela
               "Pattern 'latency' needs an element with a \"queue\" delay function");
 }
 
+namespace {
+
+/**
+ * What the model makes of a list of commands when nothing checks them first: each one is handed to the handler for
+ * execution, as the commands of a file are once the file is accepted, and the session runs to 100 s. The message of
+ * the command that fails at its time, or "" when all of them run.
+ */
+std::string failureInTheModel(const json& commands) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    try {
+        for (const auto& command : commands) session.handler().applyScenario(command, Mode::Execute);
+        session.run(100);
+    } catch (const std::invalid_argument& e) {
+        return e.what();
+    }
+    return "";
+}
+
+json changeOf(double t_start, const json& elements, const json& delay_function) {
+    json command = {{"t_start", t_start}, {"command", "change_network_characteristics"}, {"nodes", json::array()}, {"links", json::array()},
+                    {"delay_function", delay_function}};
+    command.update(elements);
+    return command;
+}
+
+const json kArp1ToScada = {{"links", json::array({linkBetween("ARP_1", "SCADA")})}};
+
+}  // namespace
+
+TEST(ScenarioFile, TheCheckFollowsAClearAsTheModelDoes) {
+    // A pattern leaves parameters in the description of its queue, which a later update can be refused for; a
+    // clear_network_contingencies takes them away. The check must give the verdict of the model in both cases.
+    const json clear = {{"t_start", 40}, {"command", "clear_network_contingencies"}};
+    struct Case {
+        json pattern, update;
+        std::string refusal_without_the_clear;
+    };
+    const std::vector<Case> cases = {
+        {{{"type", "pattern"}, {"pattern", "ddos"}, {"duration", 20}}, {{"type", "queue"}, {"update", true}, {"servers", 2}}, "'background_load' needs a single server"},
+        {{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}, {"duration", 20}}, {{"type", "queue"}, {"update", true}, {"max_queue_bytes", 20000}}, ""},
+    };
+    for (const auto& c : cases) {
+        const json first = changeOf(10, kArp1ToScada, c.pattern);
+        const json third = changeOf(50, kArp1ToScada, c.update);
+
+        const json with_the_clear = json::array({first, clear, third});
+        ASSERT_EQ(failureInTheModel(with_the_clear), "") << c.update.dump();
+        EXPECT_EQ(refusalAtLoad(with_the_clear.dump()), "") << c.update.dump();
+
+        const json without_the_clear = json::array({first, third});
+        const std::string in_the_model = failureInTheModel(without_the_clear);
+        const std::string at_load = refusalAtLoad(without_the_clear.dump());
+        EXPECT_EQ(in_the_model.empty(), at_load.empty()) << "model: " << in_the_model << "\nload: " << at_load;
+        EXPECT_TRUE(contains(in_the_model, c.refusal_without_the_clear)) << in_the_model;
+        EXPECT_TRUE(contains(at_load, c.refusal_without_the_clear)) << at_load;
+        if (!at_load.empty()) EXPECT_TRUE(contains(at_load, "command 2 of 2")) << at_load;
+
+        // The clear written first in the file acts at its time all the same
+        EXPECT_EQ(refusalAtLoad(json::array({clear, third, first}).dump()), "") << c.update.dump();
+        // A clear before the pattern takes nothing away from it
+        const json early_clear = {{"t_start", 5}, {"command", "clear_network_contingencies"}};
+        EXPECT_EQ(refusalAtLoad(json::array({first, early_clear, third}).dump()).empty(), at_load.empty());
+    }
+}
+
+TEST(ScenarioFile, AFileThatTheCheckAcceptsWithAClearGivesTheQueueOfTheModel) {
+    const json flood = changeOf(10, kArp1ToScada, {{"type", "pattern"}, {"pattern", "ddos"}, {"duration", 20}});
+    const json clear = {{"t_start", 40}, {"command", "clear_network_contingencies"}};
+    const json update = changeOf(50, kArp1ToScada, {{"type", "queue"}, {"update", true}, {"servers", 2}});
+    SessionDirectory directory;
+    SessionOptions options;
+    const json nominal = [&] {
+        Session session(directory, options);
+        return session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function");
+    }();
+    options.scenario_text = json::array({flood, clear, update}).dump();
+    Session session(directory, options);
+    session.run(60);
+    json expected = nominal;
+    expected["servers"] = 2;
+    EXPECT_EQ(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function"), expected);
+}
+
+TEST(ScenarioFile, AnElementThatAStoppedStaggeredChangeNeverReachesIsNotChecked) {
+    // The pattern goes to a link at 10 s and to a link that does not exist at 30 s. A clear at 20 s stops the change
+    // before the second one: the model runs the file. Without the clear, the change reaches it and fails.
+    json link_first = changeOf(10, {{"links", json::array({linkBetween("ARP_1", "SCADA"), linkBetween("substation_1", "SCADA")})}},
+                               {{"type", "pattern"}, {"pattern", "latency"}, {"extra_delay", 0.2}, {"duration", 100}});
+    link_first["stagger"] = 20;
+    const json clear = {{"t_start", 20}, {"command", "clear_network_contingencies"}};
+
+    ASSERT_EQ(failureInTheModel(json::array({link_first, clear})), "");
+    EXPECT_EQ(refusalAtLoad(json::array({link_first, clear}).dump()), "");
+    EXPECT_EQ(refusalAtLoad(json::array({clear, link_first}).dump()), "");
+    ASSERT_NE(failureInTheModel(json::array({link_first})), "");
+    EXPECT_TRUE(contains(refusalAtLoad(json::array({link_first}).dump()), "is refused for link 'substation_1' to 'SCADA'"));
+
+    // A clear at the instant of the first element: written after the command it stops it, written before it does not
+    json at_the_start = clear;
+    at_the_start["t_start"] = 10;
+    EXPECT_EQ(failureInTheModel(json::array({link_first, at_the_start})), "");
+    EXPECT_EQ(refusalAtLoad(json::array({link_first, at_the_start}).dump()), "");
+    EXPECT_NE(failureInTheModel(json::array({at_the_start, link_first})), "");
+    EXPECT_TRUE(contains(refusalAtLoad(json::array({at_the_start, link_first}).dump()), "command 2 of 2"));
+    // A clear before the first element finds nothing in progress
+    json before = clear;
+    before["t_start"] = 5;
+    EXPECT_NE(failureInTheModel(json::array({link_first, before})), "");
+    EXPECT_NE(refusalAtLoad(json::array({link_first, before}).dump()), "");
+}
+
+TEST(ScenarioFile, AStaggeredChangeThatAClearStoppedBeforeTheRestartIsNotChecked) {
+    // ARP_7 does not exist and would get the change at 40 s, after the restart at 30 s, had the clear of 20 s not
+    // stopped the change: the session applies nothing of the command
+    forgetDumps();
+    SessionDirectory directory;
+    SessionOptions options;
+    options.dump_period = 30;
+    {
+        Session first(directory, options);
+        first.run(35);
+    }
+    const json staggered = {{"t_start", 10}, {"stagger", 15}, {"command", "change_network_characteristics"}, {"nodes", json::array({"ARP_1", "ARP_2", "ARP_7"})},
+                            {"links", json::array()}, {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 100}}}};
+    const json clear = {{"t_start", 20}, {"command", "clear_network_contingencies"}};
+    options.scenario_text = json::array({staggered, clear}).dump();
+    EXPECT_NO_THROW(Session(directory, options, 30.0));
+    options.scenario_text = json::array({staggered}).dump();
+    try {
+        Session restarted(directory, options, 30.0);
+        ADD_FAILURE() << "the file loaded";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_TRUE(contains(e.what(), "is refused for node 'ARP_7': ARP_7 does not exist")) << e.what();
+    }
+    forgetDumps();
+}
+
+TEST(ScenarioFile, AClearIsFollowedOnAnElementThatTheCheckMeetsAfterIt) {
+    // A session restarted at 30 s from a dump in which a flood is in force on the link. The command that started it
+    // is before the session; the check meets the link at the update of 50 s, after the clear of 40 s.
+    forgetDumps();
+    SessionDirectory directory;
+    SessionOptions options;
+    options.dump_period = 30;
+    const json flood = changeOf(10, kArp1ToScada, {{"type", "pattern"}, {"pattern", "ddos"}, {"duration", 200}});
+    const json clear = {{"t_start", 40}, {"command", "clear_network_contingencies"}};
+    const json update = changeOf(50, kArp1ToScada, {{"type", "queue"}, {"update", true}, {"servers", 2}});
+    options.scenario_text = json::array({flood, clear, update}).dump();
+    json continuous;
+    {
+        Session first(directory, options);
+        first.run(60);
+        continuous = first.model().getLinkConfig("ARP_1", "SCADA");
+    }
+    {
+        Session restarted(directory, options, 30.0);
+        restarted.run(60);
+        EXPECT_EQ(restarted.model().getLinkConfig("ARP_1", "SCADA"), continuous);
+    }
+    // Without the clear the flood is still in the description of the queue at 50 s: the update is refused
+    options.scenario_text = json::array({flood, update}).dump();
+    try {
+        Session restarted(directory, options, 30.0);
+        ADD_FAILURE() << "the file loaded";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_TRUE(contains(e.what(), "command 2 of 2")) << e.what();
+        EXPECT_TRUE(contains(e.what(), "'background_load' needs a single server")) << e.what();
+    }
+    forgetDumps();
+}
+
 TEST(ScenarioFile, ARemovalWrittenInTheFileWaitsForItsTime) {
     SessionDirectory directory;
     SessionOptions options;

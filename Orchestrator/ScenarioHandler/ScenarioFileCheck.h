@@ -62,9 +62,12 @@ class ElementRefusal : public std::invalid_argument {
  *
  * A delay function may be taken in place by the one the element has (a pattern or an update on a queue), so the
  * check follows, for each element that the file names, the delay function it will have: at first a copy built from
- * the description of the element, then what the earlier changes of the file make of it. What cannot be known before
- * the session is left to the time of the command: the messages in a queue, and what a live command changes meanwhile.
- * The end of a pattern, by itself or by clear_network_contingencies, is not followed: no check depends on it.
+ * the description of the element, then what the earlier changes of the file and its clear_network_contingencies make
+ * of it, each by the code that the element runs for it. What cannot be known before the session is left to the time
+ * of the command: the messages in a queue, and what a live command changes meanwhile.
+ *
+ * The check never refuses what the model would run: where it cannot follow a function (one that cannot be rebuilt
+ * from its description), it checks nothing that depends on it.
  */
 class NetworkChangeCheck {
     public:
@@ -73,6 +76,13 @@ class NetworkChangeCheck {
 
         /** One element gets the functions of the command at 'time'. Throws ElementRefusal. */
         void change(const Element& element, const nlohmann::json& command, double time);
+
+        /**
+         * A clear_network_contingencies at 'time': the delay function that each element will have gives up the
+         * patterns it carries, as CommunicationElement::clearContingencies makes it do. It holds for the elements
+         * that the check meets later too.
+         */
+        void clear(double time);
 
     private:
         struct Followed {
@@ -83,9 +93,11 @@ class NetworkChangeCheck {
 
         Followed& follow(const Element& element);
         void changeDelayFunction(Followed& followed, const nlohmann::json& description, double time);
+        static void clearDelayFunction(Followed& followed, double time);
 
         InformationFlowModel& model_;
         std::unordered_map<std::string, Followed> followed_;
+        std::vector<double> clears_;  // the times of the clears so far, for the elements met after them
 };
 
 }  // namespace scenario_file

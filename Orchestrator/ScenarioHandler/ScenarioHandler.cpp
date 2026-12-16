@@ -211,16 +211,26 @@ bool ScenarioHandler::stoppedBeforeTheSession(const nlohmann::json& scenarios, s
 }
 
 void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const std::string& file) {
-    // A change of the network, for one element, at its time
-    struct Change {
+    // What the file does to the nodes and links, one step per element changed and per clear
+    struct Step {
         double time;
         size_t command;  // place in the file, from 0
-        scenario_file::Element element;
+        bool clear;
+        scenario_file::Element element;  // of a change
     };
-    std::vector<Change> changes;
-    std::vector<std::string> places;          // how a message names each command
+    // A staggered change, as the handler will count it (StaggeredChange)
+    struct Staggered {
+        size_t elements;
+        size_t applied;
+        bool stopped = false;
+    };
+    std::vector<Step> steps;
+    std::unordered_map<size_t, Staggered> staggered;  // by place in the file
+    std::vector<std::string> places;                  // how a message names each command
     std::vector<const nlohmann::json*> commands;
+    std::vector<double> times;
 
+    // The form that the rest of the check relies on: a name and a time for each command
     for (const auto& scenario : scenarios) {
         const size_t index = commands.size();
         commands.push_back(&scenario);
@@ -230,46 +240,75 @@ void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const s
             if (!scenario.is_object() || !scenario.contains("command") || !scenario["command"].is_string())
                 throw std::invalid_argument("a command is an object with the name of the command under \"command\", "
                                             "e.g. {\"t_start\": 30, \"command\": \"clear_network_contingencies\"}");
-            const std::string name = scenario["command"];
-            const std::string named = place + " (\"" + name + "\"";
+            const std::string named = place + " (\"" + scenario["command"].get<std::string>() + "\"";
             place = named + ")";
             const double t_start = startTimeOf(scenario);
+            times.push_back(t_start);
             if (scenario.contains("t_start")) place = fmt::format("{}, t_start {})", named, t_start);
             else if (scenario.contains("t_start_from_now")) place = fmt::format("{}, t_start_from_now {})", named, t_start - Orchestrator::get().getCurrentTime());
+        } catch (const std::exception& e) {
+            throw std::invalid_argument(place + " is refused: " + e.what());
+        }
+    }
 
+    for (size_t index = 0; index < commands.size(); index++) {
+        const nlohmann::json& scenario = *commands[index];
+        const std::string& place = places[index];
+        try {
+            const std::string name = scenario["command"];
+            const double t_start = times[index];
             if (appliedBeforeTheSession(t_start, Origin::File) && !staggersIntoTheSession(name, scenario, t_start, Origin::File)) continue;  // not applied: applyCommand says so
 
             if (name == "change_network_characteristics") {
                 // Each element at the time it gets the change; a previous session changed those of before this one
                 const double stagger = staggerOf(scenario);
-                size_t rank = 0;
-                for (const auto& element : scenario_file::elementsOf(scenario)) {
-                    const double time = t_start + static_cast<double>(rank++) * stagger;
-                    if (!appliedBeforeTheSession(time, Origin::File)) changes.push_back({time, index, element});
-                }
+                const std::vector<scenario_file::Element> elements = scenario_file::elementsOf(scenario);
                 for (const auto& key : scenario_file::unreadKeysOf(scenario)) {
                     spdlog::warn("{}: the key '{}' is not one of the command (t_start, t_start_from_now, nodes, links, stagger, "
                                  "delay_function, drop_function, corruption_functions) and is ignored", place, key);
                 }
+                if (stoppedBeforeTheSession(scenarios, index, scenario)) continue;  // nothing of it is left to apply
+                size_t before = 0;
+                for (size_t rank = 0; rank < elements.size(); rank++) {
+                    const double time = t_start + static_cast<double>(rank) * stagger;
+                    if (appliedBeforeTheSession(time, Origin::File)) before++;
+                    else steps.push_back({time, index, false, elements[rank]});
+                }
+                if (stagger > 0) staggered.emplace(index, Staggered{elements.size(), before});
             } else {
                 // The other commands check themselves without acting
                 const nlohmann::json reply = applyCommand(scenario, Mode::Validate, Origin::File);
                 if (reply.contains("status") && reply["status"] != "OK") spdlog::warn("{} will do nothing: {}", place, reply["status"].dump());
+                if (name == "clear_network_contingencies") steps.push_back({t_start, index, true, {}});
             }
         } catch (const std::exception& e) {
             throw std::invalid_argument(place + " is refused: " + e.what());
         }
     }
 
-    // The changes of the network are checked in the order in which they will be applied: by time, and as written
+    // The steps are followed in the order in which the session will take them: by time, and as written in the file
     // for those of one instant
-    std::stable_sort(changes.begin(), changes.end(), [](const Change& a, const Change& b) { return a.time < b.time; });
+    std::stable_sort(steps.begin(), steps.end(), [](const Step& a, const Step& b) { return a.time < b.time; });
     scenario_file::NetworkChangeCheck check(information_flow_model_);
-    for (const auto& change : changes) {
+    for (const auto& step : steps) {
+        if (step.clear) {
+            // The staggered changes in progress stop there (stopStaggeredChanges): their other elements get nothing
+            for (auto& [index, change] : staggered) {
+                (void) index;
+                if (change.applied > 0 && change.applied < change.elements) change.stopped = true;
+            }
+            check.clear(step.time);
+            continue;
+        }
+        auto change = staggered.find(step.command);
+        if (change != staggered.end()) {
+            if (change->second.stopped) continue;
+            change->second.applied++;
+        }
         try {
-            check.change(change.element, *commands[change.command], change.time);
+            check.change(step.element, *commands[step.command], step.time);
         } catch (const scenario_file::ElementRefusal& e) {
-            throw std::invalid_argument(places[change.command] + " is refused for " + e.element() + ": " + e.what());
+            throw std::invalid_argument(places[step.command] + " is refused for " + e.element() + ": " + e.what());
         }
     }
 }

@@ -91,7 +91,29 @@ NetworkChangeCheck::Followed& NetworkChangeCheck::follow(const Element& element)
             followed.known = false;
         }
     }
+    // The element went through the clears of before this change like the others
+    for (const double time : clears_) clearDelayFunction(followed, time);
     return followed_.emplace(key, std::move(followed)).first->second;
+}
+
+void NetworkChangeCheck::clearDelayFunction(Followed& followed, double time) {
+    // What CommunicationElement::clearContingencies asks of the delay function, on the copy
+    static const nlohmann::json clear = {{"type", "pattern"}, {"pattern", "clear"}};
+    if (!followed.known || !followed.function) return;
+    try {
+        nlohmann::json effective = clear;
+        if (followed.function->reconfigure(effective, followed.description, time, true)) followed.description = std::move(effective);
+    } catch (const std::exception&) {
+        followed.known = false;  // the copy cannot be followed any further
+    }
+}
+
+void NetworkChangeCheck::clear(double time) {
+    clears_.push_back(time);
+    for (auto& [key, followed] : followed_) {
+        (void) key;
+        clearDelayFunction(followed, time);
+    }
 }
 
 void NetworkChangeCheck::changeDelayFunction(Followed& followed, const nlohmann::json& description, double time) {

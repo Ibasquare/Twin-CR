@@ -679,8 +679,10 @@ either way would be lost: a refusal that says so is sent in its place.
 A command sent live is checked when it is received: a wrong one is refused in its reply and changes nothing, at once
 or at its `t_start`. A function that the command removes (`{}`) is removed at the time of the command.
 
-A scenario file is checked in full when the session starts, before its first command is applied. A wrong command
-stops the start, with its place in the file and the message of the check:
+A scenario file is checked in full when the session starts, before its first command is applied. The check refuses
+only what the session would fail on: a file that would run is never refused, and where the check cannot tell, it
+leaves the command to its time, with a warning in the log of the start when it knows that something is wrong. A wrong
+command stops the start, with its place in the file and the message of the check:
 
 ```
 Scenario file /sessions/4Bus/scenarios.json: command 3 of 4 ("change_network_characteristics", t_start 60) is refused
@@ -693,10 +695,13 @@ The check covers:
   existence of each element;
 - each function, built as it will be at the time of its command, with the checks of sections 4 and 5 (type,
   parameters, patterns);
-- what a delay function needs on its element: a pattern or an `"update": true` needs a queue. The check follows the
-  delay function that each element will have, from the cyber configuration through the commands of the file in the
-  order of their times. A file that gives an element a queue and later a pattern loads; a pattern on an element that
-  has no queue at that time is refused;
+- what a delay function needs on its element: a pattern or an `"update": true` needs a queue, and an update is
+  checked against the parameters that the queue has then. The check follows the delay function that each element
+  will have, from the one it starts the session with through the commands of the file in the order of their times:
+  the changes, and each `clear_network_contingencies`, which takes away what the patterns wrote in the queue and
+  stops the staggered changes in progress (the elements that such a change no longer reaches are not checked). A
+  file that gives an element a queue and later a pattern loads; a pattern on an element that has no queue at that
+  time is refused;
 - the other commands, by the check they run when they are sent live.
 
 It leaves to the time of the command:
@@ -709,6 +714,10 @@ It leaves to the time of the command:
 - what depends on the session: a queue whose `servers` are reduced below the number that hold a message, and an
   element that a live command changed in the meantime. A command that is wrong for one of these reasons fails at its
   time, which stops the session.
+
+The check reads the file alone, as a session in which no live command changes the network. A command of the file that
+would be right only after a live command (a pattern on an element that a live command is meant to give a queue first)
+is refused: such a command is to be sent live too.
 
 A command of the file that the session does not apply is not checked: in a session restarted from a dump, one whose
 time is the instant of the dump or before (section 7.2).
