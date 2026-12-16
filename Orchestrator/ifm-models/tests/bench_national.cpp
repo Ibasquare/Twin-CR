@@ -24,8 +24,11 @@ co-simulation of power systems.
 //   ./ifm_bench_national <scenario> [seconds]  one scenario (see the list printed by --list)
 //
 // Each line ends with a checksum of every delivery time of the run, bit for bit: a change of the functions that is
-// meant to keep the results must keep it, for the same scenario and duration.
+// meant to keep the results must keep it, for the same scenario and duration. A scenario with corruption functions
+// has the delivery times of the same scenario without them (a corruption function never changes a time), and prints a
+// checksum of the values delivered through the falsified links.
 
+#include "IntegrityFunctions.h"
 #include "QueueDelayFunction.h"
 #include "StochasticDelayFunctions.h"
 
@@ -81,6 +84,7 @@ struct Scenario {
     bool live = false; // the flood is sent at t = 5 s as a live command ("update": true) instead of being configured
     bool steady = false; // every link is told its load and the coupling step: steady state, simulated only while flooded
     bool spread = false; // every link is told the coupling step only: simulated with arrivals spread over the step
+    int corrupted_links = 0; // number of RTU links whose signals are falsified from t = 5 s (0: none)
 };
 
 Function make(const json& config, uint64_t seed) {
@@ -98,6 +102,9 @@ struct Result {
     double lost_share;
     double live_us_per_command;
     uint64_t checksum;  // of every delivery time, bit for bit, and of the number of lost messages
+    uint64_t crossed_corrupted_links = 0;  // messages that crossed a link with corruption functions
+    uint64_t corrupted = 0;                // those delivered with another value
+    uint64_t value_checksum = 0;           // of every value delivered through those links, bit for bit
 };
 
 Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s = 500000, double period = 1.0, int rtus_per_arp = 100) {
@@ -156,10 +163,58 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     Message tm("NETWORK_LINE_P1_value", Value(1.0), extension(tase2::SignalisationType::TM), static_cast<int>(SerializableInfo::MeasurementReceived));
     Message ts("NETWORK_BREAKER_state_value", Value(true), extension(tase2::SignalisationType::TS), static_cast<int>(SerializableInfo::MeasurementReceived));
 
+    // Falsified links: their signals have their own identifiers, since integrity functions tell signals apart. On each of
+    // them, from t = 5 s for 10 s: a credible noise on the measurements (tolerance and rate, so a state per signal) and
+    // half of the signalisations frozen.
+    std::vector<std::vector<MeasurementReceived>> own_messages(static_cast<size_t>(s.corrupted_links));
+    std::vector<std::vector<std::shared_ptr<CorruptionFunction>>> corruption(static_cast<size_t>(s.corrupted_links));
+    for (int r = 0; r < s.corrupted_links; r++) {
+        for (int i = 0; i < batch[static_cast<size_t>(r)]; i++) {
+            const bool status = (i & 3) == 3;
+            MeasurementSent sent("SUBSTATION_" + std::to_string(r) + (status ? "_BREAKER_" : "_LINE_") + std::to_string(i) + (status ? "_state_value" : "_P1_value"),
+                                 status ? Value(true) : Value(1.0), 0.0, "SCADA", {}, "topic",
+                                 extension(status ? tase2::SignalisationType::TS : tase2::SignalisationType::TM));
+            own_messages[static_cast<size_t>(r)].emplace_back(sent, 0.0);
+        }
+        const uint64_t seed = 9000 + static_cast<uint64_t>(r);
+        corruption[static_cast<size_t>(r)] = {
+            ifm::IntegrityFunction::fromJson({{"type", "noise"}, {"stddev", 0.02}, {"credibility", "credible"},
+                                              {"plausibility", {{"abs_tolerance", 0.05}, {"max_rate", 0.01}}}, {"start", 5.0}, {"duration", 10.0}}, ifm::splitmix64(seed + 3), 0.0),
+            ifm::IntegrityFunction::fromJson({{"type", "frozen"}, {"kinds", {"status"}}, {"share", 0.5}, {"start", 5.0}, {"duration", 10.0}}, ifm::splitmix64(seed + 4), 0.0),
+        };
+    }
+
     const double rss_before = rssMb();
     uint64_t messages = 0, lost = 0, checksum = 0;
+    uint64_t crossed_corrupted_links = 0, corrupted = 0, value_checksum = 0;
     double delay_sum = 0, delay_max = 0;
     auto cross = [&](int r, int i, double t) {
+        if (r < s.corrupted_links) {
+            // As in an element: the delay function, then the corruption functions of the link
+            MeasurementReceived& m = own_messages[static_cast<size_t>(r)][static_cast<size_t>(i)];
+            const bool status = (i & 3) == 3;
+            m.value = status ? Value(((static_cast<int>(t) + i) & 4) != 0) : Value(1.0);
+            const double sent_value = m.value.to_double();
+            m.time_sent = t;
+            m.time_received = t;
+            messages++;
+            if (rtu_links[static_cast<size_t>(r)]->applyWithLoss(m)) { lost++; return; }
+            for (auto& function : corruption[static_cast<size_t>(r)]) function->apply(m);
+            crossed_corrupted_links++;
+            const double value = m.value.to_double();
+            if (value != sent_value) corrupted++;
+            uint64_t value_bits;
+            std::memcpy(&value_bits, &value, sizeof value_bits);
+            value_checksum ^= value_bits + 0x9e3779b97f4a7c15ULL + (value_checksum << 6) + (value_checksum >> 2);
+            if (scada && scada->applyWithLoss(m)) { lost++; return; }
+            double d = m.time_received - t;
+            uint64_t bits;
+            std::memcpy(&bits, &m.time_received, sizeof bits);
+            checksum ^= bits + 0x9e3779b97f4a7c15ULL + (checksum << 6) + (checksum >> 2);
+            delay_sum += d;
+            if (d > delay_max) delay_max = d;
+            return;
+        }
         Message& m = (i & 3) == 3 ? ts : tm;
         m.time_sent = t;
         m.time_received = t;
@@ -208,6 +263,9 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     result.lost_share = static_cast<double>(lost) / static_cast<double>(messages);
     result.live_us_per_command = live_us_per_command;
     result.checksum = checksum ^ lost;
+    result.crossed_corrupted_links = crossed_corrupted_links;
+    result.corrupted = corrupted;
+    result.value_checksum = value_checksum;
     return result;
 }
 
@@ -242,6 +300,7 @@ std::vector<Scenario> scenarios() {
         {"star-queue-flood", "star, queue on every RTU link, 600 of them flooded at 150 % for 10 s", false, false, rtu_queue_backlog, nullptr, nullptr, 600},
         {"star-queue-sizes", "star, queue with sizes per class of message on every RTU link", false, false, rtu_queue_sizes, nullptr, nullptr, 0},
         {"star-queue-live-flood", "star, sizes and a byte buffer, 600 links flooded by a live command at t = 5 s", false, false, rtu_queue_bytes, nullptr, nullptr, 600, true},
+        {"star-queue-corruption", "star, queue on every RTU link, the signals of 600 of them falsified from t = 5 s", false, false, rtu_queue, nullptr, nullptr, 0, false, false, false, 600},
         {"star-queue-scada", "star, queue on every RTU link and on the SCADA node (shared, out of order)", false, false, rtu_queue, nullptr, scada_queue, 0},
         {"star-queue-scada-interleaved", "same, interleaved emission", false, true, rtu_queue, nullptr, scada_queue, 0},
         {"star-queue-scada-seconds", "star, SCADA node queue with a buffer in seconds of work (cheap on a shared element)", false, false, rtu_queue, nullptr, scada_queue_seconds, 0},
@@ -276,6 +335,10 @@ int main(int argc, char** argv) {
                         s.name, r.cpu_per_sim_s, r.ns_per_message, r.rss_mb, r.mean_delay, r.max_delay, 100.0 * r.lost_share,
                         static_cast<unsigned long long>(r.checksum));
             if (s.live) std::printf("%-30s live command: %.1f us per link\n", "", r.live_us_per_command);
+            if (s.corrupted_links)
+                std::printf("%-30s corruption: %llu values changed of %llu through the falsified links, value checksum %016llx\n", "",
+                            static_cast<unsigned long long>(r.corrupted), static_cast<unsigned long long>(r.crossed_corrupted_links),
+                            static_cast<unsigned long long>(r.value_checksum));
             return 0;
         }
         std::fprintf(stderr, "unknown scenario %s (see --list)\n", argv[1]);

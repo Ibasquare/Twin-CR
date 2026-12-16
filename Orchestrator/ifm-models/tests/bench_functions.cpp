@@ -6,11 +6,12 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-// Throughput of the IFM delay and drop functions: messages per second per function, single core.
+// Throughput of the IFM delay, drop and corruption functions: messages per second per function, single core.
 // The PSCC 2026 national case needs about 500 000 signals/s through paths of ~5 elements, i.e. a few million
 // element applications per second. Run: ./ifm_bench_functions
 
 #include "ContingencyPatterns.h"
+#include "IntegrityFunctions.h"
 #include "QueueDelayFunction.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
@@ -138,6 +139,75 @@ int main() {
                                std::make_shared<ifm::OutageRepairDrop>(OutageRepairProcess(ShiftedDistribution::fixed(8.0), ShiftedDistribution::fixed(2.0), 22, 0.0, true, 0.0)),
                                0.0, 500.0, "periodic_outage", 0.0);
     bench("Pattern periodic_outage over the WAN drops", [&](double t) { return periodic.apply(t) ? 1.0 : 0.0; });
+
+    // Corruption functions. Sixty-four measurements with their own identifiers cross the function in turn; the first
+    // row is the loop alone (no function), to subtract from the others.
+    std::vector<MeasurementReceived> pool;
+    for (int k = 0; k < 64; k++) {
+        const bool status = k % 4 == 3;
+        MeasurementSent sent("SUBSTATION_12_BAY_" + std::to_string(k) + (status ? "_state_value" : "_P_value"), status ? Value(true) : Value(100.0), 0.0, "SCADA", {},
+                             "substation_12", tase2::Tase2Extension("id", status ? tase2::SignalisationType::TS : tase2::SignalisationType::TM,
+                                                                    tase2::CAUSE_SPONTANEOUS, tase2::QUALITY_VALIDITY_GOOD, false));
+        pool.emplace_back(sent, 0.0);
+    }
+    int next = 0;
+    auto corruption = [&](const char* name, CorruptionFunction* function) {
+        next = 0;
+        bench(name, [&](double t) {
+            MeasurementReceived& m = pool[static_cast<size_t>(next++ & 63)];
+            const bool status = std::holds_alternative<bool>(m.value.value);
+            m.value = status ? Value(true) : Value(100.0 + 1e-3 * t);
+            m.tase2_data->validity = tase2::QUALITY_VALIDITY_GOOD;
+            m.time_received = t;
+            if (function) function->apply(m);
+            return m.value.to_double();
+        });
+    };
+    auto integrity = [&](const char* name, nlohmann::json config, uint64_t seed = 21) {
+        auto function = ifm::IntegrityFunction::fromJson(config, seed, 0.0);
+        corruption(name, function.get());
+    };
+    const nlohmann::json tolerance = {{"abs_tolerance", 0.5}};
+    const nlohmann::json tolerance_and_rate = {{"abs_tolerance", 0.5}, {"max_rate", 0.05}};
+    nlohmann::json long_list = nlohmann::json::array(), long_list_same_length = nlohmann::json::array();
+    for (int k = 0; k < 100; k++) {
+        long_list.push_back("OTHER_" + std::to_string(k));
+        long_list_same_length.push_back("SUBSTATION_99_BAY_" + std::to_string(10 + k % 90) + "_P_value");
+    }
+
+    corruption("Corruption: the loop alone (no function)", nullptr);
+    ShiftMeasurementCorruption legacy_shift(15, 1.0, 2.0);  // core legacy: one draw per message
+    corruption("ShiftMeasurementCorruption (legacy)", &legacy_shift);
+    RandomNoiseMeasurementCorruption legacy_noise(16, 0.5, {-1.0, 1.0});
+    corruption("RandomNoiseMeasurementCorruption (legacy)", &legacy_noise);
+
+    integrity("Integrity, before its window", {{"type", "bias"}, {"value", 1.0}, {"start", 1e9}});
+    integrity("Integrity, after its window", {{"type", "bias"}, {"value", 1.0}, {"start", -10.0}, {"duration", 5.0}});
+    integrity("Integrity, no signal of its kind", {{"type", "bias"}, {"value", 1.0}, {"kinds", {"control"}}});
+    integrity("Integrity, 3 identifiers, none here", {{"type", "bias"}, {"value", 1.0}, {"signals", {"OTHER_1", "OTHER_2", "SUBSTATION_12_BAY_99_P_value"}}});
+    integrity("Integrity, 100 identifiers, none here", {{"type", "bias"}, {"value", 1.0}, {"signals", long_list}});
+    integrity("Integrity, 100 identifiers, same length", {{"type", "bias"}, {"value", 1.0}, {"signals", long_list_same_length}});
+    integrity("Integrity, pattern SUB*_Q_value, none here", {{"type", "bias"}, {"value", 1.0}, {"signals", {"SUB*_Q_value"}}});
+    integrity("Integrity, pattern *BAY*_Q_*, none here", {{"type", "bias"}, {"value", 1.0}, {"signals", {"*BAY*_Q_*"}}});
+    integrity("Integrity, topic of another substation", {{"type", "bias"}, {"value", 1.0}, {"topics", {"substation_13"}}});
+
+    integrity("bias, every analogue signal", {{"type", "bias"}, {"value", 1.0}});
+    integrity("bias, pattern SUBSTATION_12_*", {{"type", "bias"}, {"value", 1.0}, {"signals", {"SUBSTATION_12_*"}}});
+    integrity("bias, share 0.5 of the signals", {{"type", "bias"}, {"value", 1.0}, {"share", 0.5}});
+    integrity("gain", {{"type", "gain"}, {"factor", 1.05}});
+    integrity("drift", {{"type", "drift"}, {"rate", 0.01}, {"cap", 5.0}});
+    integrity("noise", {{"type", "noise"}, {"stddev", 0.5}});
+    integrity("spikes, 1 % of the messages", {{"type", "spikes"}, {"probability", 0.01}, {"magnitude", 20.0}});
+    integrity("constant", {{"type", "constant"}, {"value", 0.0}});
+    integrity("out_of_range", {{"type", "out_of_range"}, {"plausibility", {{"min", 0.0}, {"max", 400.0}}}});
+    integrity("frozen (state per signal)", {{"type", "frozen"}});
+    integrity("replay, 10 s recorded (state per signal)", {{"type", "replay"}, {"record", 10.0}});
+    integrity("wrong_state", {{"type", "wrong_state"}});
+    integrity("quality", {{"type", "quality"}, {"validity", "questionable"}});
+    integrity("bias, credible (tolerance)", {{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}, {"plausibility", tolerance}});
+    integrity("bias, credible (tolerance and rate)", {{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}, {"plausibility", tolerance_and_rate}});
+    integrity("noise, credible (tolerance and rate)", {{"type", "noise"}, {"stddev", 0.5}, {"credibility", "credible"}, {"plausibility", tolerance_and_rate}});
+    integrity("bias, non-credible (tolerance)", {{"type", "bias"}, {"value", 0.1}, {"credibility", "non_credible"}, {"plausibility", tolerance}});
 
     return 0;
 }
