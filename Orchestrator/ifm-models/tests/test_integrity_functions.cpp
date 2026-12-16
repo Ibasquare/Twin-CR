@@ -1206,9 +1206,43 @@ TEST(Credibility, ACredibleValueMovesNoFasterThanTheRate) {
     EXPECT_DOUBLE_EQ(through(*both, "A", 100.0, 5.0), 103.0);   // the tolerance holds it
     // The true value steps (a line trips): the delivered value may follow it at once, and must, to stay within the tolerance
     EXPECT_DOUBLE_EQ(through(*both, "A", 0.0, 5.5), 3.0);
-    // A late message is judged with the time between the two, and does not become the last value
+    // A late message is judged with the time between the two, whatever its sign
     EXPECT_DOUBLE_EQ(through(*both, "A", 0.0, 5.25), 3.0);
     EXPECT_DOUBLE_EQ(through(*both, "A", 0.0, 6.5), 3.0);
+}
+
+// The rate is guaranteed in the order in which the messages leave the function, which is the order a receiver gets
+// them from this element: the value delivered for a late message is the last value delivered for the next one.
+TEST(Credibility, TheRateHoldsInTheOrderOfDeliveryWithLateMessages) {
+    const json check = {{"max_rate", 0.1}};
+    const Plausibility judge = Plausibility::fromJson(check, "test");
+    auto bias = make({{"type", "bias"}, {"value", 50.0}, {"credibility", "credible"}, {"plausibility", check}});
+    struct Step { double time, truth, expected; };
+    const std::vector<Step> steps = {
+        {10.0, 100.0, 100.0},   // the first message: from the true value
+        {9.5, 0.0, 50.0},       // late, and the true value was 0 then: 50 lies between the last value and the true one
+        {11.0, 100.0, 100.0},   // judged against 50 delivered just before: up to the true value, not beyond
+        {12.0, 100.0, 100.1},
+        {11.5, 100.0, 100.15},  // late again: half a second from the last one
+        {13.0, 100.0, 100.3},
+    };
+    double last_value = 0.0, last_time = 0.0;
+    for (size_t i = 0; i < steps.size(); i++) {
+        const double delivered = through(*bias, "A", steps[i].truth, steps[i].time);
+        EXPECT_DOUBLE_EQ(delivered, steps[i].expected) << i;
+        if (i > 0) {
+            // What a receiver that takes the messages as they come sees
+            Observation o;
+            o.value = delivered;
+            o.true_value = steps[i].truth;
+            o.has_last = true;
+            o.last_value = last_value;
+            o.elapsed = steps[i].time - last_time;
+            EXPECT_TRUE(isPlausible(judge, o)) << i;
+        }
+        last_value = delivered;
+        last_time = steps[i].time;
+    }
 }
 
 TEST(Credibility, AFrozenValueIsCredibleWhileTheTrueValueStaysClose) {
@@ -1395,7 +1429,7 @@ TEST(Credibility, EveryCredibleValuePassesTheCheckAndEveryNonCredibleValueFailsI
                     } else {
                         ASSERT_EQ(delivered, x) << config.dump() << " message " << i;
                     }
-                    if (!l.has || t >= l.time) l = {true, delivered, t};
+                    l = {true, delivered, t};  // in the order of delivery, late messages included
                 } else {
                     if (delivered != x) {
                         ASSERT_FALSE(isPlausible(judge, o)) << config.dump() << " message " << i << ": delivered " << delivered << " for " << x;

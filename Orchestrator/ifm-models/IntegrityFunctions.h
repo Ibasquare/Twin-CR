@@ -90,8 +90,11 @@ co-simulation of power systems.
  *   "credible"      every value the function delivers passes the check: the value of the effect is brought back to the
  *                   nearest plausible one. A message whose true value does not pass (out of the range, flagged
  *                   invalid) is left as it is. For the rate, the last value delivered is the one this function
- *                   delivered for the signal; at the first message of a signal in the window it is the true value, so
- *                   a credible falsification starts from the true value and moves away no faster than the rate.
+ *                   delivered just before for the signal, whatever the times of the two messages; at the first message
+ *                   of a signal in the window it is the true value, so a credible falsification starts from the true
+ *                   value and moves away no faster than the rate. The guarantee is therefore for the order in which
+ *                   the messages leave the function, the order a receiver gets them from this element. It is not
+ *                   promised for the messages sorted by their times, when some of them arrive late.
  *   "non_credible"  every value the function changes fails the check, by its deviation or its range: a value of the
  *                   effect that would pass is pushed to twice the tolerance, on the side the effect went, or else out
  *                   of the declared range. Needs a tolerance or a range. A message for which no failing value exists
@@ -199,7 +202,7 @@ struct Pattern {
 struct SignalState {
     uint64_t key = 0;          // hash of the identifier
     double reference = 0.0;    // frozen value
-    double last_value = 0.0;   // last value delivered, and when
+    double last_value = 0.0;   // last value delivered (in the order of delivery), and the time of its message
     double last_time = 0.0;
     uint32_t recorded = 0;     // number of values of the recorded window
     uint8_t has_reference = 0;
@@ -791,7 +794,8 @@ class IntegrityFunction: public CorruptionFunction {
                 o.true_value = x;
                 o.is_state = is_state;
                 o.invalid_quality = info.tase2_data && info.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID;
-                // The rate is judged against the last value delivered for the signal; at its first message in the window,
+                // The rate is judged against the last value this function delivered for the signal, in the order of
+                // delivery (a late message counts like any other); at the first message of the signal in the window,
                 // against the true value: a credible falsification starts from it
                 const bool tracks_last = credibility_ == Credibility::Credible && check_.testsRate() && signal;
                 if (tracks_last) {
@@ -810,7 +814,7 @@ class IntegrityFunction: public CorruptionFunction {
                         value = x;
                     }
                 }
-                if (tracks_last && (!signal->has_last || t >= signal->last_time)) {
+                if (tracks_last) {
                     signal->has_last = 1;
                     signal->last_value = value;
                     signal->last_time = t;
