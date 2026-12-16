@@ -269,7 +269,7 @@ class ServerSchedule {
                 }
                 ends_[c] = chunks_[c].back().end;
             }
-            indexFrom(0);
+            for (double& top : tops_) top += seconds;  // each one is an end: the same sum
         }
 
         double busyUntil() const { return ends_.empty() ? -std::numeric_limits<double>::infinity() : ends_.back(); }

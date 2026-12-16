@@ -633,7 +633,6 @@ class QueueDelay: public DelayFunction {
         void dropHistoryBefore(double horizon) {
             if (horizon > pruned_until_) {
                 pruned_until_ = horizon;
-                if (paused_) settlePauses();
                 forgetBefore(horizon);
             }
         }
@@ -643,7 +642,8 @@ class QueueDelay: public DelayFunction {
          * capacity of the element. Without spread arrivals both are its arrival. With them (kSpread) the time it
          * spends in the element is added to its real arrival. 'in_order' tells whether the instant follows that of
          * the previous message: only a hint for the search of the schedule. Returns true when the message is lost.
-         * A template, so that each of the two callers keeps its own copy in the message path.
+         * A template, so that each of the two callers keeps its own copy in the message path, and inlined there
+         * whatever else the compiler finds in the translation unit.
          *
          * With a pause (kPaused) the message is scheduled in the clock of the servers, which stops during a pause: its
          * departure minus its instant there is the work ahead of it plus its own, which is what the buffer in seconds
@@ -651,7 +651,7 @@ class QueueDelay: public DelayFunction {
          * A queue with a pause has a background (pause()), so only a queue with a background tests for it.
          */
         template <bool kSpread, bool kPaused = false>
-        bool schedule(InformationReceived& info, double arrival, double instant, double seen, bool in_order) {
+        [[gnu::always_inline]] inline bool schedule(InformationReceived& info, double arrival, double instant, double seen, bool in_order) {
             double backlog = 0.0;
             if (background_) {
                 if constexpr (kPaused) {
@@ -808,10 +808,18 @@ class QueueDelay: public DelayFunction {
 
         /** No server is busy and no flood backlog is left at t. */
         bool drainedAt(double t) {
-            const double server_time = paused_ ? pauses_.serverTimeFrom(t) : t;
+            if (background_ && paused_) return drainedAtUnderAPause(t);
+            for (const auto& schedule : schedules_)
+                if (schedule.busyUntil() > t) return false;
+            return !background_ || background_->at(t) <= 0.0;
+        }
+
+        /** drainedAt() of a queue with a pause: the servers are read in their own clock, the backlog with the pauses. */
+        [[gnu::noinline, gnu::cold]] bool drainedAtUnderAPause(double t) {
+            const double server_time = pauses_.serverTimeFrom(t);
             for (const auto& schedule : schedules_)
                 if (schedule.busyUntil() > server_time) return false;
-            return !background_ || backlogAt(t) <= 0.0;
+            return background_->at(t, pauses_) <= 0.0;
         }
 
         /**
@@ -855,11 +863,22 @@ class QueueDelay: public DelayFunction {
 
         void forgetBefore(double t) {
             double kept = t;  // of the servers: in their own clock when they pause
-            if (paused_) kept = kept_from_ = std::max(kept_from_, pauses_.serverTimeFrom(t));
+            if (background_ && paused_) kept = keptUnderAPause(t);  // a queue with a pause has a background (pause())
             for (auto& schedule : schedules_) schedule.forgetBefore(kept);
             if (background_) background_->forgetBefore(t);
             arrivals_.forgetUpTo(kept);    // no message will arrive before: these instants are in every future count
             departures_.forgetUpTo(kept);
+        }
+
+        /**
+         * For forgetBefore() of a queue with a pause, kept out of the code of the other queues: a pause that is behind
+         * every future message is taken out, then the instant from which the servers keep their history is given in
+         * their own clock.
+         */
+        [[gnu::noinline, gnu::cold]] double keptUnderAPause(double t) {
+            settlePauses();
+            if (paused_) kept_from_ = std::max(kept_from_, pauses_.serverTimeFrom(t));
+            return paused_ ? kept_from_ : t;
         }
 
         Parameters p_;
