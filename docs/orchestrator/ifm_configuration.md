@@ -129,15 +129,123 @@ Details: [ifm_stochastic_processes.md, section 2.4](ifm_stochastic_processes.md#
 
 ### 5.2. Corruption functions
 
-`corruption_functions` is a list; every entry has a `type` and a `likelihood` (default 1).
+`corruption_functions` is a list. A message goes through the functions of the list in order; a corruption function
+never changes the time of a message. In a command, the list replaces the one of the element; an empty list removes
+every corruption function. There are two families.
 
-| `type` | Parameters |
+**Functions of the core.** Each one draws for every message, with probability `likelihood` (default 1), whether it
+acts on it: with a likelihood below 1 a signal alternates between true and falsified values.
+
+| `type` | Acts on | Effect | Parameters |
+|---|---|---|---|
+| `NoCorruption` | | none | |
+| `RandomNoiseMeasurementCorruption` | measurements | adds a uniform draw | `noise_min`, `noise_max` |
+| `RandomNoiseControlCorruption` | controls | adds a uniform draw | `noise_min`, `noise_max` |
+| `ZeroOutMeasurementCorruption` | measurements | replaces the value | `zero_value` (default 0) |
+| `ShiftMeasurementCorruption` | measurements | adds a value | `shift_value` (default 0) |
+| `InvertControlCorruption` | controls | multiplies the value | `invert_factor` (default -1) |
+
+`zero_value`, `shift_value` and `invert_factor` are read as integers: the decimals of a real number are dropped
+(7.9 is read as 7, -1.5 as -1).
+
+**Integrity functions.** Each one falsifies every message of the signals it selects, during a time window:
+
+```json
+{"type": "bias", "value": 0.02, "signals": ["NETWORK_B1_*"], "start": 30, "duration": 120,
+ "credibility": "credible", "plausibility": {"abs_tolerance": 0.05, "max_rate": 0.01}}
+```
+
+| `type` | Effect | Parameters | Default `kinds` |
+|---|---|---|---|
+| `bias` | value + `value` | `value`; `relative` (default false): the bias is `value` times the magnitude of the value | analogue |
+| `gain` | value × `factor` | `factor` | analogue |
+| `drift` | a bias that grows by `rate` per second from the start of the window | `rate`; `cap`: largest magnitude of the drift (default: none); `relative`: both are fractions of the magnitude of the value | analogue |
+| `noise` | value + a Gaussian draw | `stddev`; `relative`: the deviation is `stddev` times the magnitude of the value | analogue |
+| `spikes` | now and then, value plus or minus `magnitude` (each with the same chance) | `probability` per message, in ]0, 1]; `magnitude`; `relative` | analogue |
+| `constant` | `value` | `value` | analogue, status |
+| `out_of_range` | a value beyond the range declared in `plausibility` | `side`: `"high"` (default: above `max`) or `"low"` (below `min`); `margin`: distance to the bound as a fraction of the width of the range (default 0.1); for a range with one bound, a fraction of the magnitude of the bound, counted as at least 1 | analogue |
+| `frozen` | the first value the signal shows in the window, for the rest of the window | | analogue, status |
+| `replay` | the values of the first `record` seconds of the window, played again in a loop for the rest of it | `record`; `max_samples`: values kept per signal, 1 to 4096 (default 32) | analogue, status |
+| `wrong_state` | another valid state: the opposite boolean; for a position, the next one of the range declared in `plausibility` (0 and 1 without a range), the first one after the last | | status |
+| `invalid_state` | a position out of the range declared in `plausibility` (`min` and `max` are mandatory) | `value` (default: `max` + 1) | status |
+| `quality` | the validity carried with the message; the value is not changed | `validity`: `"questionable"` or `"invalid"` | analogue, status |
+
+A stuck state is `frozen` on a status signal. A set-point that no longer follows is `frozen` with
+`"kinds": ["control"]`, and an inverted control is `{"type": "gain", "factor": -1, "kinds": ["control"]}`.
+
+Selection of the signals. Every key is optional, and a signal must pass each one that is given:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kinds` | see the table | list of `analogue` (a measurement tagged TM), `status` (a measurement tagged TS) and `control` (any control). A measurement with another tag or none is analogue when its value is a real number, status when it is a boolean or an integer. `bias`, `gain`, `drift`, `noise`, `spikes` and `out_of_range` accept analogue and control; `wrong_state` and `invalid_state` accept status and control; the others accept all three. The general interrogation (CG) is never selected. |
+| `signals` | every signal | list of identifiers; `*` stands for any text |
+| `topics` | every topic | list of topics; `*` stands for any text |
+| `share` | 1 | share of the signals that pass the keys above, in ]0, 1]. The choice is made per signal from its identifier and a seed: a signal is in or out for the whole run, whatever the number of its messages. |
+| `selection_seed` | the seed of the function on its element | seed of the choice made by `share`: two functions with the same `selection_seed` choose the same signals |
+
+Time window:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `start` | the moment the function takes effect | simulation time at which the window opens; with `"relative_times": true`, seconds after the function takes effect |
+| `duration` | no end | length of the window, in seconds |
+
+The time of a message is the time at which it leaves the element, after the delay of the element. A message that
+leaves the element after the end of the window is not falsified, even if it entered the element before.
+
+A message that an effect cannot act on is left as it is: a boolean for `bias`, `gain`, `drift`, `noise`, `spikes` and
+`out_of_range`; a real value that is not a status for `wrong_state` and `invalid_state`; a boolean for
+`invalid_state`; a message without quality information for `quality`. An integer value stays an integer: the result
+is rounded. `likelihood` is not a parameter of the integrity functions, and a parameter that is not listed here is
+refused.
+
+**Plausibility and credibility.** `plausibility` declares a check that a receiver without knowledge of the grid could
+apply to a value. Every criterion is optional; one that is not given is not tested:
+
+| Key | A value passes when |
 |---|---|
-| `NoCorruption` | |
-| `RandomNoiseMeasurementCorruption`, `RandomNoiseControlCorruption` | `noise_min`, `noise_max` |
-| `ZeroOutMeasurementCorruption` | `zero_value` |
-| `ShiftMeasurementCorruption` | `shift_value` |
-| `InvertControlCorruption` | `invert_factor` |
+| `min`, `max` | it lies in the range, bounds included |
+| `abs_tolerance`, `rel_tolerance` | its distance to the true value is at most `abs_tolerance` + `rel_tolerance` × the magnitude of the true value |
+| `max_rate` | its distance to the last value delivered for the same signal is at most `max_rate` × the time between the two, or it lies between that last value and the true value (a step made by the true value is not held against it) |
+
+A value that is not a finite number, or that comes with the validity `invalid`, fails the check. A state (a boolean,
+a position) is judged on its range and its validity only: a wrong but valid state passes. The check is the function
+`checkPlausibility` of `Orchestrator/ifm-models/Plausibility.h`.
+
+`credibility` says how the values of the function stand to this check:
+
+| `credibility` | Guarantee |
+|---|---|
+| absent | the effect as configured, whatever the check says. `plausibility` then only declares the range used by `out_of_range`, `wrong_state` and `invalid_state`. |
+| `"credible"` | every value delivered passes the check: the value of the effect is brought back to the nearest one that passes. With `max_rate`, the last value delivered is the one this function delivered; at the first message of a signal in the window it is the true value, so the falsified value starts from the true value and moves away no faster than the rate. A message whose true value fails the check (out of the range, validity `invalid`) is left as it is. |
+| `"non_credible"` | every value the function changes fails the check, by its distance to the true value or by its range: a value of the effect that would pass is moved to twice the tolerance from the true value, on the side the effect went, or else out of the range (by the default margin of `out_of_range`; by one position for a state). `plausibility` must give a tolerance or a range. A message for which no failing value exists (a boolean) is left as it is. |
+
+`frozen`, `replay`, `wrong_state` and `quality` with `"questionable"` deliver values that were or could be true: they
+accept `"credible"` only. `out_of_range`, `invalid_state` and `quality` with `"invalid"` fail the check by nature: they
+accept `"non_credible"` only. Without `credibility`, a frozen value passes the check until the true value has moved
+away from it by more than the tolerance; with `"credible"` it then follows the true value at the edge of the
+tolerance.
+
+**State and limits.** `frozen`, `replay` and a `"credible"` function with `max_rate` keep a state per selected signal
+(the frozen value, the recorded values, the last value delivered), for at most `max_signals` signals (default 65536,
+at most 2^30). The signals beyond that number are left as they are. A signal is known by a 64-bit hash of its
+identifier. `replay` keeps the first `max_samples` values of each signal in the recorded window and ignores the
+following ones; a signal that showed no value in the recorded window is left as it is. The random draws of `noise` and
+`spikes` come from the stream of the function on its element (section 2), and only the messages the function acts on
+take from it. Streams and states are part of a dump.
+
+The state of an element lists, for each of its integrity functions, the effect, the window (`from`, `to`), whether it
+is `active`, the number of values `corrupted`, the number of `signals` it keeps a state for, and under
+`left_unchanged` the number of messages it selected and did not change, by reason: `not_applicable`,
+`over_max_signals`, `true_value_not_plausible`, `no_non_credible_value`, `nothing_recorded`.
+
+A message outside the window or of another kind costs two comparisons. Identifiers and topics are compared as text;
+an identifier is hashed only for a `share`, for a state per signal, or for a list of more than eight identifiers
+without `*`.
+
+Corruption functions are looked up by their `type` in the same registry as delay and drop functions
+(`IFM_REGISTER_CORRUPTION_FUNCTION` in `Orchestrator/InformationFlowModel/FunctionRegistry.h`); the integrity
+functions are in `Orchestrator/ifm-models/IntegrityFunctions.h`.
 
 ## 6. Time functions and relative times
 
@@ -337,3 +445,4 @@ Examples, in `docs/orchestrator/examples/4Bus/`:
 | `cyber_config_stochastic.json`, `scenarios_stochastic.json` | random delays with FIFO, bursty loss, outages and ramps as scenario commands |
 | `cyber_config_queueing.json`, `scenarios_queueing.json` | link queues and a flood |
 | `cyber_config_generator.json`, `scenarios_patterns.json` | a generated network and patterns |
+| `cyber_config.json`, `scenarios_integrity.json` | integrity functions: a credible drift, a stuck state, a non-credible gain |

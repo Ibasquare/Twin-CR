@@ -20,6 +20,7 @@ co-simulation of power systems.
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1333,4 +1334,40 @@ TEST(Credibility, ADumpInTheMiddleKeepsTheLastValuesDelivered) {
         for (int i = 60; i < 500; i++) ASSERT_EQ(feed(*restored, i), feed(*original, i)) << config.dump() << " message " << i;
         EXPECT_EQ(restored->state(100.0), original->state(100.0)) << config.dump();
     }
+}
+
+// The example scenario of the documentation is accepted as it is written, and does what its description says
+TEST(IntegrityFunction, TheExampleScenarioIsAccepted) {
+    std::ifstream file(std::string(IFM_EXAMPLES_DIR) + "/scenarios_integrity.json");
+    ASSERT_TRUE(file.good());
+    const json scenario = json::parse(file);
+    size_t functions = 0;
+    for (const auto& command : scenario) {
+        ASSERT_EQ(command.at("command"), "change_network_characteristics");
+        for (const auto& config : command.at("corruption_functions")) {
+            const double now = command.at("t_start").get<double>();
+            auto function = CorruptionFunctionRegistry::get().create(config, FunctionContext{42, now});
+            ASSERT_NE(std::dynamic_pointer_cast<IntegrityFunction>(function), nullptr) << config.dump();
+            functions++;
+        }
+    }
+    EXPECT_EQ(functions, 3u);
+
+    // First command: a credible drift of the voltage of bus 1, 0.2 % per second up to 5 %, held at 3 % by the check
+    auto drift = CorruptionFunctionRegistry::get().create(scenario[0]["corruption_functions"][0], FunctionContext{42, 30.0});
+    EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B1_U_value", 400.0, 40.0), 408.0);
+    EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B1_U_value", 400.0, 80.0), 412.0);
+    EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B2_U_value", 400.0, 80.0), 400.0);
+    EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B1_U_value", 400.0, 90.0), 400.0);
+    // Second command: a gain of 1 % made non-credible for a receiver that accepts 3 %
+    auto gain = CorruptionFunctionRegistry::get().create(scenario[1]["corruption_functions"][0], FunctionContext{42, 100.0});
+    int pushed = 0;
+    for (int i = 0; i < 200; i++) {
+        const double delivered = through(*gain, "SIGNAL_" + std::to_string(i), 100.0, 110.0);
+        if (delivered != 100.0) {
+            EXPECT_DOUBLE_EQ(delivered, 106.0);
+            pushed++;
+        }
+    }
+    EXPECT_NEAR(pushed, 100, 4 * std::sqrt(200 * 0.25));
 }

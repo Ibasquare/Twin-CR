@@ -86,7 +86,7 @@ list(APPEND IFM_TEST_TARGETS ifm_test_network_generator)
 add_executable(ifm_test_integrity_functions test_integrity_functions.cpp ${IFM_DIR}/FunctionRegistry.cpp ${MODELS_DIR}/Register.cpp)
 target_include_directories(ifm_test_integrity_functions PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_test_integrity_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
-target_compile_definitions(ifm_test_integrity_functions PRIVATE IFM_INSTALL_LIBDIR="lib")
+target_compile_definitions(ifm_test_integrity_functions PRIVATE IFM_INSTALL_LIBDIR="lib" IFM_EXAMPLES_DIR="${MODELS_DIR}/../../docs/orchestrator/examples/4Bus")
 gtest_discover_tests(ifm_test_integrity_functions TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
 list(APPEND IFM_TEST_TARGETS ifm_test_integrity_functions)
 

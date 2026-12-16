@@ -2,7 +2,39 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CorruptionFunction",
   "type": "object",
-  "description": "Corruption function applied to links or nodes",
+  "description": "Corruption function applied to links or nodes: a function of the core (acts on each message with its likelihood) or an integrity function (acts on every message of the selected signals during a time window)",
+  "definitions": {
+    "integrityPlausibility": {
+      "type": "object",
+      "description": "Plausibility check of a value; a criterion that is not given is not tested",
+      "properties": {
+        "abs_tolerance": {"type": "number", "description": "Accepted distance to the true value", "minimum": 0},
+        "rel_tolerance": {"type": "number", "description": "Accepted distance to the true value, as a fraction of its magnitude", "minimum": 0},
+        "max_rate": {"type": "number", "description": "Accepted change per second since the last value delivered for the signal", "minimum": 0},
+        "min": {"type": "number", "description": "Lower bound of the range"},
+        "max": {"type": "number", "description": "Upper bound of the range"}
+      },
+      "additionalProperties": false
+    },
+    "integritySignals": {
+      "type": "array",
+      "description": "Identifiers of the signals acted on; '*' stands for any text",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "integrityTopics": {
+      "type": "array",
+      "description": "Topics of the signals acted on; '*' stands for any text",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "integrityShare": {"type": "number", "description": "Share of the selected signals acted on, chosen per signal", "exclusiveMinimum": 0, "maximum": 1, "default": 1},
+    "integritySelectionSeed": {"type": "integer", "description": "Seed of the choice made by share (default: the seed of the function on its element)", "minimum": 0},
+    "integrityStart": {"type": "number", "description": "Simulation time at which the window opens (default: the moment the function takes effect)"},
+    "integrityDuration": {"type": "number", "description": "Length of the window in seconds (default: no end)", "exclusiveMinimum": 0},
+    "integrityRelativeTimes": {"type": "boolean", "description": "true: start is counted from the moment the function takes effect", "default": false},
+    "integrityMaxSignals": {"type": "integer", "description": "Signals the function keeps a state for", "minimum": 1, "maximum": 1073741824, "default": 65536}
+  },
   "oneOf": [
     {
       "title": "NoCorruption",
@@ -118,6 +150,378 @@
         }
       },
       "required": ["type"]
+    },
+    {
+      "title": "BiasIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that adds a value to the selected signals",
+      "properties": {
+        "type": {"const": "bias"},
+        "value": {"type": "number", "description": "Value added"},
+        "relative": {"type": "boolean", "default": false, "description": "true: the bias is value times the magnitude of the signal"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "value"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "GainIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that multiplies the selected signals by a factor",
+      "properties": {
+        "type": {"const": "gain"},
+        "factor": {"type": "number", "description": "Factor"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "factor"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "DriftIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that adds a bias growing from the start of the window",
+      "properties": {
+        "type": {"const": "drift"},
+        "rate": {"type": "number", "description": "Growth of the bias per second"},
+        "cap": {"type": "number", "description": "Largest magnitude of the bias (default: none)", "exclusiveMinimum": 0},
+        "relative": {"type": "boolean", "default": false, "description": "true: rate and cap are fractions of the magnitude of the signal"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "rate"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "NoiseIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that adds a Gaussian draw to the selected signals",
+      "properties": {
+        "type": {"const": "noise"},
+        "stddev": {"type": "number", "description": "Standard deviation", "minimum": 0},
+        "relative": {"type": "boolean", "default": false, "description": "true: the deviation is stddev times the magnitude of the signal"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "stddev"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "SpikesIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that now and then adds or subtracts a magnitude",
+      "properties": {
+        "type": {"const": "spikes"},
+        "probability": {"type": "number", "description": "Probability of a spike per message", "exclusiveMinimum": 0, "maximum": 1},
+        "magnitude": {"type": "number", "description": "Size of a spike", "exclusiveMinimum": 0},
+        "relative": {"type": "boolean", "default": false, "description": "true: the size is magnitude times the magnitude of the signal"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "probability", "magnitude"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "ConstantIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that replaces the value of the selected signals",
+      "properties": {
+        "type": {"const": "constant"},
+        "value": {"type": "number", "description": "Value delivered"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "value"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "OutOfRangeIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that delivers a value beyond the range declared in plausibility (max for the high side, min for the low side)",
+      "properties": {
+        "type": {"const": "out_of_range"},
+        "side": {"description": "Bound that is passed", "enum": ["high", "low"], "default": "high"},
+        "margin": {"type": "number", "description": "Distance to the bound, as a fraction of the width of the range", "exclusiveMinimum": 0, "default": 0.1},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "plausibility"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "FrozenIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that keeps the first value each selected signal shows in the window",
+      "properties": {
+        "type": {"const": "frozen"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "ReplayIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that plays the first seconds of the window again in a loop",
+      "properties": {
+        "type": {"const": "replay"},
+        "record": {"type": "number", "description": "Seconds recorded at the start of the window", "exclusiveMinimum": 0},
+        "max_samples": {"type": "integer", "description": "Values kept per signal", "minimum": 1, "maximum": 4096, "default": 32},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "record"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "WrongStateIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that delivers another valid state",
+      "properties": {
+        "type": {"const": "wrong_state"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "InvalidStateIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that delivers a position out of the valid positions declared in plausibility (min and max)",
+      "properties": {
+        "type": {"const": "invalid_state"},
+        "value": {"type": "number", "description": "Position delivered (default: max + 1)"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["non_credible"]},
+        "plausibility": {
+          "allOf": [
+            {"$ref": "#/definitions/integrityPlausibility"},
+            {"required": ["min", "max"]}
+          ]
+        },
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "plausibility"],
+      "dependencies": {"credibility": ["plausibility"]},
+      "additionalProperties": false
+    },
+    {
+      "title": "QualityIntegrityFunction",
+      "type": "object",
+      "description": "Integrity function that changes the validity carried with the message, not its value",
+      "properties": {
+        "type": {"const": "quality"},
+        "validity": {"description": "Validity delivered", "enum": ["questionable", "invalid"]},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "start": {"$ref": "#/definitions/integrityStart"},
+        "duration": {"$ref": "#/definitions/integrityDuration"},
+        "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "validity"],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "validity": {"const": "questionable"}
+            }
+          },
+          "then": {
+            "properties": {
+              "credibility": {"const": "credible"}
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "validity": {"const": "invalid"}
+            }
+          },
+          "then": {
+            "properties": {
+              "credibility": {"const": "non_credible"}
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
     }
   ]
 }
