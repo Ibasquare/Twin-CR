@@ -734,7 +734,8 @@ class IntegrityFunction: public CorruptionFunction {
             // integer control (an order; for the other effects it is a set-point, a number like a real one) and the
             // real number of an analogue signal it was told to act on.
             const bool is_state = kind == kStatus || is_bool || (isStateEffect() && (kind == kControl ? is_int : kind == kAnalogue));
-            const bool is_position = is_int || x == std::round(x);  // a real number that is not a whole number is not a position
+            // A real number that is not a whole number is not a position (asked by the state effects only)
+            const auto isPosition = [&] { return is_int || x == std::round(x); };
             const double scale = relative_ ? std::fabs(x) : 1.0;
             double candidate = x;
             bool acts = true;  // false: this message is not touched by the effect (a spike that does not come, the recording)
@@ -805,7 +806,7 @@ class IntegrityFunction: public CorruptionFunction {
                     break;
                 }
                 case Effect::WrongState: {
-                    if (!is_state || !is_position) return notApplicable();
+                    if (!is_state || !isPosition()) return notApplicable();
                     if (is_bool) {
                         candidate = x >= 0.5 ? 0.0 : 1.0;
                     } else {
@@ -819,7 +820,7 @@ class IntegrityFunction: public CorruptionFunction {
                     break;
                 }
                 case Effect::InvalidState:
-                    if (is_bool || !is_state || !is_position) return notApplicable();
+                    if (is_bool || !is_state || !isPosition()) return notApplicable();
                     candidate = a_;
                     break;
                 case Effect::Quality:
