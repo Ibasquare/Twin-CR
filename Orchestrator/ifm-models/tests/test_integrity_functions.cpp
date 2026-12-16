@@ -672,7 +672,9 @@ TEST(IntegrityEffect, DriftGrowsFromTheStartOfTheWindowUpToItsCap) {
     for (int i = 0; i < 1000; i++) {
         const double t = 100.0 + std::uniform_real_distribution<double>(0.0, 5000.0)(rng);
         const double x = std::uniform_real_distribution<double>(-400.0, 400.0)(rng);
-        ASSERT_DOUBLE_EQ(through(*down, "A", x, t), x - 0.02 * (t - 100.0));
+        // The value and the drift may cancel: the tolerance follows the terms, not the result
+        const double drifted = 0.02 * (t - 100.0);
+        ASSERT_NEAR(through(*down, "A", x, t), x - drifted, 1e-12 * (std::abs(x) + drifted + 1.0));
     }
     // Relative: the rate and the cap are fractions of the magnitude of the value
     auto relative = make({{"type", "drift"}, {"rate", 0.01}, {"cap", 0.05}, {"relative", true}}, 42, 0.0);
