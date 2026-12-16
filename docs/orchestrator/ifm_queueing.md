@@ -156,10 +156,12 @@ No message is lost by the buffer in this mode; the drop function of the element 
 `"mode": "steady_state"` or `"simulated"`, and the `utilisation` it reports is still the observed one, so a declared
 load far from the real one is visible.
 
-An element in steady state is simulated message by message while a flood (`background_load`, pattern `ddos`) or a
-reduced capacity (pattern `degraded_capacity`) acts on it. It goes back to the steady state when the pattern has
-ended, by a `clear` or by its own `duration`, and what it left in the queue has drained. A `latency` pattern only
-changes the propagation delay and keeps the element in steady state. A full `queue` description sent by a command
+An element in steady state is simulated message by message from the command that sends it a flood (`background_load`,
+pattern `ddos`) or a reduced capacity (pattern `degraded_capacity`), also when the pattern starts later (`delay`). It
+goes back to the steady state when the pattern has ended, by a `clear` or by its own `duration`, and what it left in
+the queue has drained; the flood backlog and the history of the element are then released. A `latency` pattern only
+changes the propagation delay and keeps the element in steady state. A link rate or a `service_rate_factor` that
+varies in time and was written by hand, not by a pattern, keeps the element simulated. A full `queue` description sent by a command
 replaces the two parameters like any other; `"update": true` keeps them.
 
 **`coupling_step`** (seconds, the period of the orchestrator) spreads the arrivals of a simulated queue: each message
@@ -169,10 +171,25 @@ history is kept. A simulated element then starts from the delays of its steady s
 its effect, instead of from the delay of the batch. It can be given without `offered_messages_per_second`, for an
 element that has no closed form.
 
-With spread arrivals the mean delay stays within about 10 % of the steady state: at a utilisation of 0.7 and 70
-messages per step it is 8 % below for an exponential service (a step brings a fixed number of messages, so the
-arrivals are more regular than a Poisson stream) and 9 % above for a constant service (the messages of a step are
-scheduled out of order, section 1.1).
+With spread arrivals the mean delay is close to the steady state but not equal to it, so the delay of an element
+steps by the difference when it becomes simulated. A step brings a fixed number of messages, so the arrivals are more
+regular than a Poisson stream, which shortens the queue, the more so at a high utilisation or with few messages per
+step; and the messages of a step are scheduled out of order (section 1.1), which lengthens the wait behind a constant
+service. Mean delay of a queue with `coupling_step` and no contingency, against the closed form (400 000 messages):
+
+| Service | Messages per step | Utilisation | Against the steady state |
+|---|---|---|---|
+| exponential | 700 | 0.7 | −1 % |
+| exponential | 70 | 0.5 | −3 % |
+| exponential | 70 | 0.7 | −8 % |
+| exponential | 70 | 0.9 | −27 % |
+| exponential | 7 | 0.7 | −27 % |
+| link rate | 70 | 0.5 | +10 % |
+| link rate | 70 | 0.7 | +8 % |
+| link rate | 700 | 0.7 | +15 % |
+| link rate | 5000 | 0.7 | +17 % |
+| link rate | 70 | 0.9 | −22 % |
+| link rate | 7 | 0.7 | −18 % |
 
 The network generator writes both parameters on a whole network with `"steady_state": true`
 ([ifm_network_generator.md](ifm_network_generator.md)).
@@ -210,8 +227,9 @@ The network generator writes both parameters on a whole network with `"steady_st
 | Closed-form wait | one server (exponential, constant service), three servers | Pollaczek-Khinchine, Erlang C, the generator analysis | 1e-12 |
 | Steady state | about 200 000 messages in batches of one step: link rate, exponential service, three servers | closed-form mean; share of messages that do not wait; exponential law at three points | 2 %; 0.01; 0.005 |
 | Steady state, no buffer loss | buffer far below the batch of a step | no message lost | exact |
-| Flood on a steady-state element | `ddos` for 20 s, no `clear`; `ddos` then `clear`; `ddos` sent twice | simulated, losses, back to the steady state after the drain | closed-form mean within 5 % afterwards |
-| Out of order around the end of a pattern | the batch after the end processed before the last batch of the flood | same losses as in order | exact |
+| Flood on a steady-state element | `ddos` for 20 s, no `clear`; `ddos` then `clear`; `ddos` sent twice; flood written in the description | simulated, losses, back to the steady state after the drain, nothing kept afterwards | closed-form mean within 5 % afterwards |
+| Overload during a reduced capacity | half the capacity for 20 s at a utilisation of 0.7 | 8 s of work served before the steady state | delay above 5 s at the end of the pattern |
+| Out of order around the end of a pattern | messages that arrive after the end, or after the drain, processed before the last batches of the flood | same losses as in order | exact |
 | Latency on a steady-state element | 0.2 s for 100 s | stays in steady state, mean 0.2 s higher | 0.004 s |
 | Spread arrivals | 2000 steps: exponential service, link rate | steady-state mean | 12 % |
 | Spread arrivals, buffer | flood on a 0.71 s buffer | no accepted message waits more than the buffer | exact |
@@ -252,12 +270,12 @@ every message.
 | tree, queues with sizes per class | 0.056 | 112 | 5 MB |
 | tree, message buffers on every RTU and ARP link | 0.15 | 302 | 28 MB |
 | tree, every RTU and ARP link in steady state | 0.016 | 32 | 0.1 MB |
-| same, 600 RTU links flooded by live command and simulated meanwhile | 0.017 | 33 | 11 MB |
+| same, 600 RTU links flooded by live command and simulated meanwhile | 0.016 | 32 | 2.5 MB |
 
 A live command costs 2.8 microseconds per link (600 links flooded in 1.7 ms).
 
 A queue in steady state costs one random draw per message, about a quarter of a scheduled queue on the tree, and keeps
-no history. The cost of a network then grows with the number of elements under a contingency, not with its size.
+no history; what a flood left is released once drained. The cost of a network then grows with the number of elements under a contingency, not with its size.
 
 What made these numbers possible, measured with the same benchmark before the change:
 
@@ -322,7 +340,8 @@ which are refused.
   elements downstream keep their nominal delay, slightly too high; a simulated element sees the messages that reach
   it. The steady state has no transient: an element shows its nominal delay from its first message.
 - In steady state the delays of two messages are drawn independently, so two messages of the same step may leave an
-  element in the other order; a simulated queue does not reorder.
+  element in the other order. So may they with spread arrivals, where each message has its own instant in the step.
+  A queue simulated without `coupling_step` does not reorder.
 - With spread arrivals every simulated element draws its own instants: the correlation between the departures of one
   simulated element and the arrivals of the next is not kept, which is also the assumption of a Jackson network. A
   live change restarts the flood backlog at the instant of the command; instants drawn before it read that value.
