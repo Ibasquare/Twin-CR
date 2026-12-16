@@ -296,6 +296,69 @@ describe("lines of the state section", () => {
   });
 });
 
+describe("the line of a plausibility check", () => {
+  const checkLines = (state: ElementState) => stateLines({ time: 30, state }).filter((l) => l.label === "Plausibility check");
+
+  // The state of the SCADA node of a test network as the orchestrator returns it: a check of the voltages that
+  // rejected by its range the 41 values of a non-credible falsification
+  const SCADA: ElementState = {
+    available: true,
+    corruption_functions: [
+      {
+        accepted: 79,
+        description: {
+          kinds: ["analogue"],
+          plausibility: { max: 250.0, max_rate: 2.0, min: 200.0 },
+          signals: ["*_U_value"],
+          type: "plausibility_check",
+        },
+        judged: 120,
+        not_flagged: 0,
+        over_max_signals: 0,
+        rejected: 41,
+        rejected_by: { finite: 0, quality: 0, range: 41, rate: 0 },
+        signals: 2,
+        type: "plausibility_check",
+      },
+    ],
+  };
+
+  it("says what the check judged and rejected, by criterion", () => {
+    expect(checkLines(SCADA)).toEqual([{ label: "Plausibility check", value: "120 judged, 41 rejected (range 41)" }]);
+  });
+
+  it("names every criterion that rejected something, and the messages it could not flag or judge", () => {
+    const state: ElementState = {
+      available: true,
+      corruption_functions: [
+        { effect: "bias", kinds: ["analogue"], from: 0, active: true, corrupted: 3 },
+        {
+          type: "plausibility_check", description: {}, judged: 1200, accepted: 1186, rejected: 14,
+          rejected_by: { finite: 0, quality: 0, range: 2, rate: 12 }, not_flagged: 14, over_max_signals: 5, signals: 65536,
+        },
+        { type: "plausibility_check", description: {}, judged: 0, accepted: 0, rejected: 0,
+          rejected_by: { finite: 0, quality: 0, range: 0, rate: 0 }, not_flagged: 0, over_max_signals: 0 },
+      ],
+    };
+    expect(checkLines(state)).toEqual([
+      {
+        label: "Plausibility check",
+        value: "1,200 judged, 14 rejected (range 2, rate 12), 14 without quality information to flag, 5 not judged (beyond max_signals)",
+      },
+      { label: "Plausibility check", value: "0 judged, 0 rejected" },
+    ]);
+    expect(stateLines({ time: 30, state }).filter((l) => l.label === "Integrity function")).toHaveLength(1);
+  });
+
+  it("is not shown for the other corruption functions", () => {
+    const state: ElementState = {
+      available: true,
+      corruption_functions: [{ effect: "drift", kinds: ["analogue"], from: 10.0, to: 70.0, active: true, corrupted: 12 }],
+    };
+    expect(checkLines(state)).toEqual([]);
+  });
+});
+
 describe("a duration in words", () => {
   it.each([
     [0.04, "0.0 s"],

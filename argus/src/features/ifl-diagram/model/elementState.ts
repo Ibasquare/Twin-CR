@@ -203,6 +203,28 @@ function integrityFunctionLine(entry: Json): StateLine {
   };
 }
 
+/**
+ * A plausibility check of the element (corruption function "plausibility_check"): what it judged and rejected, by
+ * criterion; null for the state of another function.
+ */
+function plausibilityCheckLine(entry: Json): StateLine | null {
+  if (entry.type !== "plausibility_check") return null;
+  const judged = numberOf(entry.judged) ?? 0;
+  const rejected = numberOf(entry.rejected) ?? 0;
+  const by = isObject(entry.rejected_by) ? entry.rejected_by : {};
+  const criteria = ["finite", "quality", "range", "rate"]
+    .map((name) => [name, numberOf(by[name]) ?? 0] as const)
+    .filter(([, n]) => n > 0)
+    .map(([name, n]) => `${name} ${n.toLocaleString("en-US")}`);
+  let value = `${judged.toLocaleString("en-US")} judged, ${rejected.toLocaleString("en-US")} rejected`;
+  if (criteria.length > 0) value += ` (${criteria.join(", ")})`;
+  const notFlagged = numberOf(entry.not_flagged) ?? 0;
+  if (notFlagged > 0) value += `, ${notFlagged.toLocaleString("en-US")} without quality information to flag`;
+  const over = numberOf(entry.over_max_signals) ?? 0;
+  if (over > 0) value += `, ${over.toLocaleString("en-US")} not judged (beyond max_signals)`;
+  return { label: "Plausibility check", value };
+}
+
 /** The lines of the state section of a card, in reading order: status, contingencies, queue, loss, integrity. */
 export function stateLines(reply: ElementStateReply): StateLine[] {
   const { state, time } = reply;
@@ -229,6 +251,8 @@ export function stateLines(reply: ElementStateReply): StateLine[] {
   }
   for (const entry of objectsOf(state.corruption_functions)) {
     if (typeof entry.effect === "string") lines.push(integrityFunctionLine(entry));
+    const check = plausibilityCheckLine(entry);
+    if (check) lines.push(check);
   }
   return lines;
 }
