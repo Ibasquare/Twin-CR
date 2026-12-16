@@ -19,6 +19,7 @@ co-simulation of power systems.
 #include "ContingencyPatterns.h"
 #include "FunctionRegistry.h"
 #include "IntegrityFunctions.h"
+#include "IntegrityPatterns.h"
 #include "RelativeTimes.h"
 #include "Seeding.h"
 #include "StochasticDelayFunctions.h"
@@ -175,6 +176,15 @@ IFM_REGISTER_INTEGRITY_FUNCTION("out_of_range");
 IFM_REGISTER_INTEGRITY_FUNCTION("wrong_state");
 IFM_REGISTER_INTEGRITY_FUNCTION("invalid_state");
 IFM_REGISTER_INTEGRITY_FUNCTION("quality");
+
+// A named integrity contingency (IntegrityPatterns.h): the integrity function it stands for, which the element lays
+// over its own corruption functions. For "clear" the element ends its contingencies and keeps nothing: the description
+// is checked here and a function without effect is returned.
+IFM_REGISTER_CORRUPTION_FUNCTION("pattern", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
+    const ifm::IntegrityPattern pattern = ifm::expandIntegrityPattern(config, context.now);
+    if (pattern.clear) return std::make_shared<NoCorruption>(context.seed, 0.0);
+    return ifm::IntegrityFunction::fromJson(pattern.function, context.seed, context.now, context.validate_only, "Pattern '" + pattern.name + "'");
+});
 
 // --- Plugin identification -------------------------------------------------------------------------------------------
 

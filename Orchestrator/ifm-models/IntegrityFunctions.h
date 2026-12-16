@@ -258,10 +258,13 @@ class IntegrityFunction: public CorruptionFunction {
          * With 'validate_only' (the description of a command is checked when it is received), a function that could do
          * nothing because of the moment is refused too: a window that is already over, a replay with no time left to
          * replay. Without it such a function is built and stays inactive, which its state shows.
+         * 'owner' names what the description was written as in the messages of a refusal (a pattern); by default the
+         * function itself.
          */
-        static std::shared_ptr<IntegrityFunction> fromJson(const nlohmann::json& config, uint64_t seed, double now, bool validate_only = false) {
+        static std::shared_ptr<IntegrityFunction> fromJson(const nlohmann::json& config, uint64_t seed, double now, bool validate_only = false,
+                                                           const std::string& owner = "") {
             auto f = std::make_shared<IntegrityFunction>(seed);
-            f->configure(config, seed, now, validate_only);
+            f->configure(config, seed, now, validate_only, owner);
             return f;
         }
 
@@ -273,6 +276,7 @@ class IntegrityFunction: public CorruptionFunction {
         /** Start and end of the time window (the end is not part of it; infinite: no end). */
         double from() const { return from_; }
         double to() const { return to_; }
+        double endsAt() const override { return to_; }
 
         /** Close the window at time t, if it is still open then (a live "clear"). Never extends it. */
         void endAt(double t) {
@@ -378,14 +382,14 @@ class IntegrityFunction: public CorruptionFunction {
             return text.str();
         }
 
-        void configure(const json& config, uint64_t seed, double now, bool validate_only) {
+        void configure(const json& config, uint64_t seed, double now, bool validate_only, const std::string& owner_name) {
             if (!config.is_object() || !config.contains("type") || !config.at("type").is_string())
                 throw std::invalid_argument("Corruption function: the description must be an object with a string 'type':\n" + config.dump());
             const std::string type = config.at("type").get<std::string>();
             const auto it = std::find(types().begin(), types().end(), type);
             if (it == types().end()) throw std::invalid_argument("Corruption function '" + type + "' is not an integrity function");
             effect_ = static_cast<Effect>(it - types().begin());
-            const std::string owner = "Corruption function '" + type + "'";
+            const std::string owner = owner_name.empty() ? "Corruption function '" + type + "'" : owner_name;
 
             // Effect
             uint32_t default_kinds = kAnalogue, allowed_kinds = kAnalogue | kControl;

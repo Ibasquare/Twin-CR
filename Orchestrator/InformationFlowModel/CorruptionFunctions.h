@@ -13,6 +13,7 @@ co-simulation of power systems.
 #include "SerialisationHelper.h"
 
 #include <nlohmann/json.hpp>
+#include <limits>
 #include <random>
 
 /**
@@ -39,6 +40,12 @@ class CorruptionFunction {
 
         /** Live state of the function at simulation time now (for the Game Master view and logs). Empty for memoryless functions. */
         virtual nlohmann::json state(double now) const { (void) now; return nlohmann::json::object(); }
+
+        /**
+         * Simulation time from which the function changes no message any more (infinite: no such time). An element
+         * removes at that time a function that was laid over its own as a contingency.
+         */
+        virtual double endsAt() const { return std::numeric_limits<double>::infinity(); }
 
         template<class Archive>
         void serialize(Archive& ar) {

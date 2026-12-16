@@ -107,4 +107,15 @@ target_link_libraries(ifm_test_contingency_patterns PRIVATE nlohmann_json::nlohm
 target_compile_definitions(ifm_test_contingency_patterns PRIVATE IFM_INSTALL_LIBDIR="lib")
 gtest_discover_tests(ifm_test_contingency_patterns TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
 add_dependencies(ifm-tests ifm_test_contingency_patterns)
-set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} ifm_test_contingency_patterns PARENT_SCOPE)
+list(APPEND IFM_TEST_TARGETS ifm_test_contingency_patterns)
+set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
+
+# 8. Integrity contingencies: the patterns laid over the corruption functions of an element; registry and models linked in
+add_executable(ifm_test_integrity_contingencies test_integrity_contingencies.cpp ${IFM_DIR}/FunctionRegistry.cpp ${MODELS_DIR}/Register.cpp)
+target_include_directories(ifm_test_integrity_contingencies PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_integrity_contingencies PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
+target_compile_definitions(ifm_test_integrity_contingencies PRIVATE IFM_INSTALL_LIBDIR="lib")
+gtest_discover_tests(ifm_test_integrity_contingencies TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+add_dependencies(ifm-tests ifm_test_integrity_contingencies)
+list(APPEND IFM_TEST_TARGETS ifm_test_integrity_contingencies)
+set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
