@@ -112,6 +112,11 @@ A flood that is stopped (`"background_load": null`) leaves its backlog in place,
 server rate. `get_link_characteristics` returns the description in effect after an in-place change, with absolute
 times. An update on an element without a queue is refused with an explicit message.
 
+While a contingency pattern acts on a queue, its description holds the values to come back to under `_nominal`, and
+under `_added` the parameters the pattern had to add in order to change them (a `propagation_delay`, a
+`service_rate_factor`). The pattern `clear` removes both and leaves the description as it was before the first
+pattern.
+
 ### 1.5. History kept in memory
 
 A queue keeps the busy periods of its servers so that messages arriving out of order see a consistent state. It only

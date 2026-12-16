@@ -90,7 +90,9 @@ co-simulation of power systems.
  * the new description, or only the listed ones with "update": true (a null value removes a parameter), so a trainer can
  * start a flood with {"type": "queue", "update": true, "relative_times": true, "background_load": {...}} without
  * restating the link. "reset": true starts from an empty queue instead. A named contingency does the same with a few
- * parameters: {"type": "pattern", "pattern": "ddos", "intensity": 1.5, "duration": 60} (ContingencyPatterns.h).
+ * parameters: {"type": "pattern", "pattern": "ddos", "intensity": 1.5, "duration": 60} (ContingencyPatterns.h). While
+ * a pattern acts, the description holds the values to come back to under "_nominal" and the parameters the pattern
+ * had to add under "_added"; a "clear" leaves the description exactly as it was before the first pattern.
  */
 namespace ifm {
 
@@ -196,7 +198,22 @@ class QueueDelay: public DelayFunction {
                     return true;
                 }
                 // A named contingency (ContingencyPatterns.h): the few parameters of the queue that it changes
-                effective = expandQueuePattern(config, resolveRelativeTimes(current_config, activation_time_), now);
+                const nlohmann::json current = resolveRelativeTimes(current_config, activation_time_);
+                effective = expandQueuePattern(config, current, now);
+                // A pattern writes a parameter that the description did not have (a propagation delay of 0, a service
+                // rate factor of 1) in order to change it. Those are listed under "_added", so that a "clear" removes
+                // them and leaves the description exactly as it was before the first pattern.
+                nlohmann::json added = current.value("_added", nlohmann::json::array());
+                if (patterns::nameOf(config) == "clear") {
+                    for (const auto& key : added) effective[key.get<std::string>()] = nullptr;
+                    effective["_added"] = nullptr;
+                } else if (effective.contains("_nominal") && effective.at("_nominal").is_object()) {
+                    for (const auto& [key, value] : effective.at("_nominal").items()) {
+                        (void) value;
+                        if (!current.contains(key) && std::find(added.begin(), added.end(), key) == added.end()) added.push_back(key);
+                    }
+                    if (!added.empty()) effective["_added"] = added;
+                }
                 effective["update"] = true;
             } else if (type == "queue" && !config.value("reset", false)) {
                 effective = resolveRelativeTimes(config, now);

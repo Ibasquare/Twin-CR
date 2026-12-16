@@ -212,7 +212,9 @@ TEST(PulsedFlood, IsExactlyTheLoadItStandsFor) {
     ASSERT_TRUE(by_hand->reconfigure(update, kLink, 35.0, true));
     // What the element now records as its description: the same load, and the load to give back at a "clear"
     EXPECT_EQ(sent.at("_nominal"), json({{"background_load", nullptr}}));
+    EXPECT_EQ(sent.at("_added"), json({"background_load"}));
     sent.erase("_nominal");
+    sent.erase("_added");
     EXPECT_EQ(sent, update);
     for (int i = 350; i < 900; i++) {
         // every third message arrives 30 ms late, behind the next one
@@ -821,7 +823,9 @@ TEST(Recovery, AFloodFadesAndALatencyComesBack) {
     ASSERT_TRUE(by_pattern->reconfigure(sent, kLink, 30.0, true));
     ASSERT_TRUE(by_hand->reconfigure(update, kLink, 30.0, true));
     EXPECT_EQ(sent.at("_nominal"), json({{"background_load", nullptr}}));  // the load to give back at a "clear": none
+    EXPECT_EQ(sent.at("_added"), json({"background_load"}));
     sent.erase("_nominal");
+    sent.erase("_added");
     EXPECT_EQ(sent, update);
     int lost_after_the_end = 0;
     for (int i = 300; i < 800; i++) {

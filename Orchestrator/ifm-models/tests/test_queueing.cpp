@@ -1770,8 +1770,61 @@ TEST(ServiceRateFactor, DegradedCapacityOnAServiceTimeQueue) {
     EXPECT_NEAR(delayAt(50.0), 0.04 + 0.005, 1e-12);
     sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "clear"}}, 60.0);
     EXPECT_NEAR(delayAt(70.0), 0.015, 1e-12);
-    EXPECT_EQ(description.at("service_rate_factor"), 1.0);
+    EXPECT_FALSE(description.contains("service_rate_factor"));  // the description had none before the pattern
     EXPECT_FALSE(description.contains("_nominal"));
+}
+
+TEST(ServiceRateFactor, AClearedQueueDescribesItselfAsBeforeThePattern) {
+    const json degraded = {{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}, {"extra_delay", 0.05}};
+    const json slow = {{"type", "pattern"}, {"pattern", "latency"}, {"extra_delay", 0.2}, {"duration", 5}};
+    const json flood = {{"type", "pattern"}, {"pattern", "ddos"}, {"duration", 5}};
+    const json clear = {{"type", "pattern"}, {"pattern", "clear"}};
+    const json fixed = {{"type", "fixed"}, {"value", 0.01}};
+    const std::vector<json> originals = {
+        json{{"type", "queue"}, {"service_time", fixed}},                              // neither a factor nor a propagation delay
+        json{{"type", "queue"}, {"service_time", fixed}, {"service_rate_factor", 1}},  // a factor written by the user stays
+        json{{"type", "queue"}, {"service_time", fixed}, {"propagation_delay", 0.0}, {"max_backlog_seconds", 2.0}},
+        json{{"type", "queue"}, {"service_time", fixed}, {"service_rate_factor", 2.0}, {"propagation_delay", 0.005}},
+        json{{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}},
+        json{{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"offered_messages_per_second", 70}, {"coupling_step", 1.0}},
+    };
+    for (const json& original : originals) {
+        for (const std::vector<json>& commands : std::vector<std::vector<json>>{{degraded}, {slow}, {degraded, slow, flood}, {slow, degraded, degraded}, {flood}}) {
+            json description = original;
+            auto q = makeQueue(description);
+            double now = 10.0;
+            for (const json& command : commands) {
+                sendCommand(*q, description, command, now);
+                EXPECT_NE(description, original);
+                now += 1.0;
+            }
+            sendCommand(*q, description, clear, now);
+            EXPECT_EQ(description, original) << commands.size() << " commands, first " << commands.front().dump();
+            // a second clear finds nothing to do, and the queue serves as one that never had a pattern
+            sendCommand(*q, description, clear, now + 1.0);
+            EXPECT_EQ(description, original);
+        }
+    }
+    // The delays after the clear are those of the description
+    json description = originals[0];
+    auto q = makeQueue(description);
+    sendCommand(*q, description, degraded, 10.0);
+    TestInfo during(20.0);
+    q->applyWithLoss(during);
+    EXPECT_NEAR(during.time_received - 20.0, 0.02 + 0.05, 1e-12);
+    sendCommand(*q, description, clear, 30.0);
+    TestInfo after(40.0);
+    q->applyWithLoss(after);
+    EXPECT_NEAR(after.time_received - 40.0, 0.01, 1e-12);
+    // A parameter the user sets by hand while a pattern acts is the user's: the clear does not remove it
+    description = originals[4];
+    q = makeQueue(description);
+    sendCommand(*q, description, slow, 10.0);
+    sendCommand(*q, description, json{{"type", "queue"}, {"update", true}, {"max_backlog_seconds", 3.0}}, 11.0);
+    sendCommand(*q, description, clear, 12.0);
+    json expected = originals[4];
+    expected["max_backlog_seconds"] = 3.0;
+    EXPECT_EQ(description, expected);
 }
 
 TEST(SteadyStateQueue, ReducedCapacityOnAJacksonElement) {
@@ -1808,7 +1861,7 @@ TEST(SteadyStateQueue, FloodThenReducedCapacityThenClear) {
     sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "clear"}}, 30.0);
     EXPECT_FALSE(description.contains("_nominal"));
     EXPECT_FALSE(description.contains("background_load"));
-    EXPECT_EQ(description.at("service_rate_factor"), 1.0);
+    EXPECT_FALSE(description.contains("service_rate_factor"));  // the description had none before the pattern
     feedBatches(*q, 70, 30, 45);
     EXPECT_EQ(q->state(44.0).at("mode"), "steady_state");
     auto after = feedBatches(*q, 70, 45, 145);
