@@ -14,7 +14,8 @@ add_library(scenariohandler)
 # Set the language explicitly to C++
 set_target_properties(scenariohandler PROPERTIES LINKER_LANGUAGE CXX)
 
-# Add all source files from the directory and subdirectories
+# Add the source files of this directory, and not those of its subdirectories: tests/ holds the test doubles of
+# classes that the orchestrator links for real
 file(GLOB SCENARIO_HANDLER_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp
 )
