@@ -600,8 +600,8 @@ falsified values (bias, gain or fixed value), frozen values, replayed values, se
 states, invalid states and bad quality, each with its parameters, the signals, kinds and share it acts on, the
 credibility and the plausibility check. **Apply** adds the contingency to the element: pressed twice, it adds two.
 **Clear contingencies** ends them with the delay and drop patterns of the element, and **Clear all** on every element.
-The card shows the functions the element is configured with; a contingency in force is shown by the state of the
-element.
+The card shows the functions the element is configured with, and under **State** the contingencies in force
+(section 7.4).
 
 ### 7.4. State of the elements
 
@@ -681,6 +681,17 @@ when it fits the largest message that the NATS server accepts (1 MiB unless the 
 without spaces when it does not. A reply that does not fit either way would be lost: a refusal that says so is sent
 in its place. The log of the orchestrator does not hold the states: at the `info` level a reply that carries data
 is named by its status and its size, and written in full at the `trace` level only.
+
+In Argus, in Game Master mode, the card of a node or a link has a **State** section read with these commands every
+second while the card is open: whether the element is in service, each contingency in force with the time left
+before it ends (an integrity contingency with its effect and the number of values it changed), those scheduled
+with the time before they start, the mode and the counters of a queue, a pause and the work in progress, and the
+state of each loss process with the time to its next change. On the diagram, an element under a contingency in
+force is drawn with a thicker coloured line, dashed while it is out of service; a line shows the stronger mark of
+the two directions of its link. The diagram is read with `get_network_state` every two seconds for the elements on
+screen, in at most four commands (2000 elements): beyond that the viewer says for how many elements the state was
+read. The Game Master back end serves these readings on `/get-node-state`, `/get-link-state` and
+`/get-network-state`; the SCADA back end does not, since a state names the contingencies in force.
 
 ### 7.5. When a command is checked
 
