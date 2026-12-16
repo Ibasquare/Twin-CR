@@ -268,8 +268,8 @@ with the buffer given as 50 587 bytes or as 168 messages.
 The queue follows the clock of its servers, which stops during a pause. The busy periods of the servers are kept in
 that clock: the work ahead of a message is read as without a pause, and the pauses that the message meets before its
 departure are added to its delay. A pause that no message can meet any more is taken out and the queue is then the
-same as one that never had a pause. A queue without a pause does none of this: the benchmark of section 3 gives it the
-same cost per message and the same delivery times to the last bit.
+same as one that never had a pause. A queue without a pause does none of this and pays nothing for it per message
+(section 3).
 
 With `coupling_step` a message meets the pause at the instant at which it meets a contingency (section 1.7): the
 messages sent at the end of a step that lies in the pause are held. Every message that meets the pause is counted in
@@ -395,9 +395,9 @@ every message.
 
 A live command costs about 3 microseconds per link (600 links flooded in under 2 ms).
 
-A pause (section 1.8) costs nothing to the queues that have none: the test of the pause is made only by a queue that
-has a background load, where it replaces nothing, and the rows above that have no stall give the same delivery times
-to the last bit as before the pause existed. A stalled link costs what a flooded link costs.
+A pause (section 1.8) costs nothing to the queues that have none: only a queue that has a background load tests
+whether it has a pause, and the scheduling in the clock of the servers is kept out of the code that the other queues
+run. A stalled link costs what a flooded link costs.
 
 A queue in steady state costs one random draw per message, about half of a scheduled queue on the tree, and keeps
 no history; what a flood left is released once drained. The cost of a network then grows with the number of elements under a contingency, not with its size.
