@@ -709,6 +709,18 @@ known by its source, its destination, its identifier and its time of emission, i
 and the window asked for. The viewer asks for at most 20 nodes, those with the fewest links first: zoom in to see
 others. A second the database did not record shows as empty. Commands are not in this comparison.
 
+The diagram is laid out by the back end and drawn by the viewer so that a network of several thousand nodes stays
+usable. A node keeps its geographical position when the configuration of the back end gives one. Up to 500 nodes,
+the others are placed by a force layout over all the nodes. Above, the nodes with several links are placed by a
+force layout among themselves, each one held near its neighbours that have a position and given the room of the
+group it carries, and the nodes with one link are set on a disc around their neighbour. The layout of the whole
+network is computed once for a loaded configuration; a selection of nodes is laid out at each request, since its
+paths are asked to the Orchestrator. In the viewer, nodes, labels and lines keep a constant size on screen. With
+more than 1200 nodes on screen, the nodes with one link are drawn as small dots, their links as light lines, and
+only the nodes with several links are named; with more than 250, a limited number of the others are named too;
+below, all can be. A label is shown only where it covers no other, the nodes with the most links first: zooming in
+names more of them.
+
 ### 7.5. When a command is checked
 
 A command sent live is checked when it is received: a wrong one is refused in its reply and changes nothing, at once
