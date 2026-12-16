@@ -14,15 +14,23 @@ co-simulation of power systems.
 #include "ContingencyPatterns.h"
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
+#include "NetworkGraph.h"
+#include "Orchestrator.h"
 #include "PlausibilityCheck.h"
 #include "QueueDelayFunction.h"
 #include "SelectiveDrop.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
 
+#include <toml++/toml.h>
+#include <unistd.h>
+
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -203,6 +211,32 @@ int main() {
             m.time_received = t;
             return link.apply(m) ? 1.0 : 0.0;
         });
+    }
+    {
+        // A link of a network whose queue is stalled: the element keeps each message the queue holds, then lets them go
+        // at the clear (the rest of the path and the emission, through the event loop of the orchestrator)
+        const auto dir = std::filesystem::temp_directory_path() / ("ifm_bench_functions_" + std::to_string(getpid()));
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "cyber_config.json") << R"({"links": [{"from": "SUBSTATION_12", "fromtype": "FIELD", "to": "SCADA", "totype": "SCADA"}]})";
+        Orchestrator::create(dir, toml::parse("[master]\nperiod = 1e7\nspeedup = 1e9\n"), 0.0, 1e7, "ifm_bench_functions");
+        {
+            NetworkGraph graph(dir / "cyber_config.json", "SCADA", std::nullopt, 1);
+            CommunicationLink& stalled = graph.getLinkOrThrow("SUBSTATION_12", "SCADA");
+            stalled.setDelayFunction({{"type", "queue"}, {"link_rate_bps", 100e6}, {"message_size_bytes", 60}});
+            stalled.setDelayFunction({{"type", "pattern"}, {"pattern", "stall"}, {"duration", 1e6}});
+            MeasurementReceived m(MeasurementSent("SUBSTATION_12_BAY_1_P_value", Value(100.0), 0.0, "SCADA", graph.getPath("SUBSTATION_12", "SCADA"), "substation_12", tm), 0.0);
+            const int n = 200000;
+            bench("Element: queue stalled, a message held", [&](double t) { m.time_received = t; return stalled.apply(m) ? 1.0 : 0.0; }, n);
+            double delivered = 0;
+            Orchestrator::get().subscribe<MeasurementReceived>([&delivered](const MeasurementReceived&) { delivered++; });
+            const auto start = std::chrono::steady_clock::now();
+            stalled.setDelayFunction({{"type", "pattern"}, {"pattern", "clear"}});
+            Orchestrator::get().run(1e6);
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            std::printf("%-44s %8.1f M msg/s   (%5.1f ns/msg, checksum %.3g)\n", "Element: queue stalled, released at the clear", n / seconds / 1e6,
+                        seconds / n * 1e9, delivered);
+        }
+        std::filesystem::remove_all(dir);
     }
 
     // Corruption functions. Sixty-four measurements with their own identifiers cross the function in turn; the first

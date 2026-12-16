@@ -64,10 +64,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
 endif()
 
 # 4. Throughput benchmark (not a test, not built by default): make ifm_bench_functions && ./ifm-models/tests/ifm_bench_functions
-#    Linked with the core library for the rows that send a message through an element.
-add_executable(ifm_bench_functions EXCLUDE_FROM_ALL bench_functions.cpp ${MODELS_DIR}/PlausibilityCheck.cpp)
+#    Linked with the core library for the rows that send a message through an element, and with the models for the
+#    element of a network whose queue holds what it receives.
+add_executable(ifm_bench_functions EXCLUDE_FROM_ALL bench_functions.cpp ${MODELS_DIR}/Register.cpp ${MODELS_DIR}/PlausibilityCheck.cpp)
 target_include_directories(ifm_bench_functions PRIVATE ${ALL_INCLUDES})
-target_link_libraries(ifm_bench_functions PRIVATE informationflowmodel nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
+target_link_libraries(ifm_bench_functions PRIVATE informationflowmodel tomlplusplus::tomlplusplus nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
 
 # 5. National-scale benchmark (not a test, not built by default): make ifm_bench_national && ./ifm-models/tests/ifm_bench_national
 add_executable(ifm_bench_national EXCLUDE_FROM_ALL bench_national.cpp)
