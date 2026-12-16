@@ -20,6 +20,8 @@ export interface ElementState {
   drop_function?: Json;
   corruption_functions?: Json[];
   integrity_contingencies?: Json[];
+  /** Messages that the element keeps until the end of a stall of its queue is known; absent when there are none. */
+  held_messages?: number;
 }
 
 export interface ElementStateReply {
@@ -185,6 +187,14 @@ function queueLines(queue: Json, time: number): StateLine[] {
   return lines;
 }
 
+/** The messages that the element holds for the end of a stall; null when it holds none. */
+export function heldLine(state: ElementState): StateLine | null {
+  const held = numberOf(state.held_messages);
+  if (held === null || held <= 0) return null;
+  const count = held.toLocaleString("en-US");
+  return { label: "Held", value: `${count} message${held === 1 ? "" : "s"} held`, alert: true };
+}
+
 function lossLine(process: Json, time: number): StateLine {
   const state = String(process.state);
   const next = numberOf(process.next_transition);
@@ -261,6 +271,8 @@ export function stateLines(reply: ElementStateReply): StateLine[] {
     lines.push({ label: "Scheduled", value: contingencyText(c) });
   }
   if (isObject(state.delay_function)) lines.push(...queueLines(state.delay_function, time));
+  const held = heldLine(state);
+  if (held) lines.push(held);
   if (isObject(state.drop_function)) {
     const processes: Json[] = [];
     lossProcesses(state.drop_function, processes);

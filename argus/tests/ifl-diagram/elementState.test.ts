@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   contingenciesOf,
   formatDuration,
+  heldLine,
   markOf,
   stateLines,
   type ElementState,
@@ -398,5 +399,23 @@ describe("a duration in words", () => {
     [400 * 86400, "more than a year"],
   ])("%f s is written '%s'", (seconds, text) => {
     expect(formatDuration(seconds)).toBe(text);
+  });
+});
+
+describe("messages held for the end of a stall", () => {
+  it("says how many messages the element holds, as an alert", () => {
+    expect(heldLine({ ...STALLED_LINK, held_messages: 1234 })).toEqual({ label: "Held", value: "1,234 messages held", alert: true });
+    expect(heldLine({ held_messages: 1 })).toEqual({ label: "Held", value: "1 message held", alert: true });
+  });
+
+  it("has no line when the element holds nothing", () => {
+    expect(heldLine(STALLED_LINK)).toBeNull();
+    expect(heldLine({ held_messages: 0 })).toBeNull();
+  });
+
+  it("comes after the queue in the state section", () => {
+    const labels = stateLines({ time: TIME, state: { ...STALLED_LINK, held_messages: 168 } }).map((l) => l.label);
+    expect(labels.indexOf("Held")).toBe(labels.indexOf("Backlog") + 1);
+    expect(labels.filter((l) => l === "Held")).toHaveLength(1);
   });
 });
