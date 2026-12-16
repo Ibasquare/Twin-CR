@@ -411,6 +411,30 @@ describe("buildContingencyRequest", () => {
       expect(result).toMatchObject({ ok: false, errors: { pattern: catalog.queueHint } });
     }
   });
+
+  it("builds a selective loss from the selectors that are filled in", () => {
+    expect(buildContingencyRequest({
+      patternId: "selective_loss", elementKind: "edge", hasQueue: false, duration: 60,
+      values: { topics: "substation_1, PL*", signals: "", kinds: "control", share: "", per: "", rate: "" },
+    })).toEqual({
+      ok: true,
+      confirmation: "Applied: Selective loss, 60 s",
+      body: { drop_function: { type: "pattern", pattern: "selective_loss", topics: ["substation_1", "PL*"], kinds: ["control"], duration: 60 } },
+    });
+
+    expect(buildContingencyRequest({
+      patternId: "selective_loss", elementKind: "node", hasQueue: true,
+      values: { share: "0.3", per: "signal", rate: "0.5" },
+    })).toEqual({
+      ok: true,
+      confirmation: "Applied: Selective loss",
+      body: { drop_function: { type: "pattern", pattern: "selective_loss", share: 0.3, per: "signal", rate: 0.5 } },
+    });
+
+    expect(buildContingencyRequest({
+      patternId: "selective_loss", elementKind: "edge", hasQueue: false, values: { kinds: "command" },
+    })).toMatchObject({ ok: false });
+  });
 });
 
 describe("catalog of contingencies", () => {
