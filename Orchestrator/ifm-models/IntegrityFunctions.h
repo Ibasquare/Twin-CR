@@ -81,10 +81,13 @@ co-simulation of power systems.
  * Credibility. "plausibility" declares the check of Plausibility.h, and "credibility" says how the function stands to it:
  *   "credible"      every value the function delivers passes the check: the value of the effect is brought back to the
  *                   nearest plausible one. A message whose true value does not pass (out of the range, flagged
- *                   invalid) is left as it is.
- *   "non_credible"  every value the function changes fails the check: a value of the effect that would pass is pushed
- *                   beyond twice the tolerance, on the side the effect went, or else out of the declared range. Needs
- *                   a tolerance or a range. A message for which no failing value exists (a boolean) is left as it is.
+ *                   invalid) is left as it is. For the rate, the last value delivered is the one this function
+ *                   delivered for the signal; at the first message of a signal in the window it is the true value, so
+ *                   a credible falsification starts from the true value and moves away no faster than the rate.
+ *   "non_credible"  every value the function changes fails the check, by its deviation or its range: a value of the
+ *                   effect that would pass is pushed to twice the tolerance, on the side the effect went, or else out
+ *                   of the declared range. Needs a tolerance or a range. A message for which no failing value exists
+ *                   (a boolean) is left as it is and counted.
  *   absent          the effect as configured; "plausibility" then only declares the range used by out_of_range,
  *                   wrong_state and invalid_state.
  * frozen, replay and wrong_state can be credible only; out_of_range and invalid_state are non-credible by nature, as
@@ -545,7 +548,7 @@ class IntegrityFunction: public CorruptionFunction {
                 if (a_ >= check_.min && a_ <= check_.max) fail(owner, "'value' must be out of the valid positions given in 'plausibility'");
             }
 
-            const bool tracks_last = credibility_ != Credibility::AsConfigured && check_.testsRate() && effect_ != Effect::Quality;
+            const bool tracks_last = credibility_ == Credibility::Credible && check_.testsRate() && effect_ != Effect::Quality;
             needs_state_ = effect_ == Effect::Frozen || effect_ == Effect::Replay || tracks_last;
             needs_hash_ = needs_state_ || share_threshold_ != std::numeric_limits<uint64_t>::max();
         }
@@ -762,11 +765,13 @@ class IntegrityFunction: public CorruptionFunction {
                 o.true_value = x;
                 o.is_state = is_state;
                 o.invalid_quality = info.tase2_data && info.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID;
-                const bool tracks_last = check_.testsRate() && signal;
-                if (tracks_last && signal->has_last) {
+                // The rate is judged against the last value delivered for the signal; at its first message in the window,
+                // against the true value: a credible falsification starts from it
+                const bool tracks_last = credibility_ == Credibility::Credible && check_.testsRate() && signal;
+                if (tracks_last) {
                     o.has_last = true;
-                    o.last_value = signal->last_value;
-                    o.elapsed = t - signal->last_time;
+                    o.last_value = signal->has_last ? signal->last_value : x;
+                    o.elapsed = signal->has_last ? t - signal->last_time : 0.0;
                 }
                 if (credibility_ == Credibility::Credible) {
                     if (!makeCredible(value, candidate, o, is_bool, is_int)) {

@@ -21,6 +21,7 @@ co-simulation of power systems.
 
 #include <cmath>
 #include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <set>
@@ -1033,5 +1034,303 @@ TEST(IntegrityEffect, EveryTypeIsRegistered) {
     for (const auto& type : IntegrityFunction::types()) {
         EXPECT_TRUE(CorruptionFunctionRegistry::get().has(type)) << type;
         EXPECT_EQ(CorruptionFunctionRegistry::get().provider(type), "ifm-models") << type;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Credibility: a credible value passes the plausibility check, a non-credible one fails it
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(Credibility, ACredibleBiasStaysWithinTheTolerance) {
+    const json check = {{"abs_tolerance", 1.0}};
+    auto large = make({{"type", "bias"}, {"value", 5.0}, {"credibility", "credible"}, {"plausibility", check}});
+    EXPECT_DOUBLE_EQ(through(*large, "A", 100.0, 0.0), 101.0);   // brought back to the edge of the tolerance
+    auto small = make({{"type", "bias"}, {"value", 0.5}, {"credibility", "credible"}, {"plausibility", check}});
+    EXPECT_DOUBLE_EQ(through(*small, "A", 100.0, 0.0), 100.5);   // already plausible: as configured
+    auto negative = make({{"type", "bias"}, {"value", -5.0}, {"credibility", "credible"}, {"plausibility", check}});
+    EXPECT_DOUBLE_EQ(through(*negative, "A", 100.0, 0.0), 99.0);
+    // Relative tolerance: 2 % of the true value
+    auto relative = make({{"type", "gain"}, {"factor", 1.5}, {"credibility", "credible"}, {"plausibility", {{"rel_tolerance", 0.02}}}});
+    EXPECT_DOUBLE_EQ(through(*relative, "A", 200.0, 0.0), 204.0);
+    EXPECT_DOUBLE_EQ(through(*relative, "A", -200.0, 0.0), -204.0);
+    // The declared range holds too
+    auto ranged = make({{"type", "bias"}, {"value", 5.0}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 10.0}, {"max", 102.0}}}});
+    EXPECT_DOUBLE_EQ(through(*ranged, "A", 100.0, 0.0), 102.0);
+    // An integer value is rounded towards the true value when the edge is not an integer
+    auto integer = make({{"type", "bias"}, {"value", 5.0}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 1.5}}}});
+    EXPECT_EQ(through(*integer, "A", Value(100), 0.0, tagged(TM)), 101.0);
+}
+
+TEST(Credibility, ANonCredibleBiasLeavesTheTolerance) {
+    const json check = {{"abs_tolerance", 1.0}};
+    auto small = make({{"type", "bias"}, {"value", 0.5}, {"credibility", "non_credible"}, {"plausibility", check}});
+    EXPECT_DOUBLE_EQ(through(*small, "A", 100.0, 0.0), 102.0);   // pushed to twice the tolerance, on the side of the bias
+    auto negative = make({{"type", "bias"}, {"value", -0.5}, {"credibility", "non_credible"}, {"plausibility", check}});
+    EXPECT_DOUBLE_EQ(through(*negative, "A", 100.0, 0.0), 98.0);
+    auto large = make({{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}, {"plausibility", check}});
+    EXPECT_DOUBLE_EQ(through(*large, "A", 100.0, 0.0), 105.0);   // already implausible: as configured
+    // With a range and no tolerance: out of the range, on the side of the effect
+    const json range = {{"min", 0.0}, {"max", 400.0}};
+    auto up = make({{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}, {"plausibility", range}});
+    EXPECT_DOUBLE_EQ(through(*up, "A", 225.0, 0.0), 440.0);
+    auto down = make({{"type", "bias"}, {"value", -1.0}, {"credibility", "non_credible"}, {"plausibility", range}});
+    EXPECT_DOUBLE_EQ(through(*down, "A", 225.0, 0.0), -40.0);
+    // A single bound: that side, whatever the side of the effect
+    auto floor_only = make({{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}, {"plausibility", {{"min", 0.0}}}});
+    EXPECT_LT(through(*floor_only, "A", 225.0, 0.0), 0.0);
+    // An integer value
+    auto integer = make({{"type", "bias"}, {"value", 0.2}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 1.5}}}});
+    EXPECT_EQ(through(*integer, "A", Value(100), 0.0, tagged(TM)), 103.0);
+    // A relative tolerance at a true value of zero accepts only zero: no scale to push with, the range is used if there is one
+    auto at_zero = make({{"type", "gain"}, {"factor", 3.0}, {"credibility", "non_credible"}, {"plausibility", {{"rel_tolerance", 0.1}, {"max", 10.0}}}});
+    EXPECT_DOUBLE_EQ(through(*at_zero, "A", 0.0, 0.0), 11.0);
+    auto at_zero_no_range = make({{"type", "gain"}, {"factor", 3.0}, {"credibility", "non_credible"}, {"plausibility", {{"rel_tolerance", 0.1}}}});
+    EXPECT_EQ(through(*at_zero_no_range, "A", 0.0, 0.0), 0.0);
+    EXPECT_EQ(at_zero_no_range->state(0.0)["left_unchanged"]["no_non_credible_value"], 1);
+    EXPECT_DOUBLE_EQ(through(*at_zero_no_range, "A", 10.0, 0.0), 30.0);
+}
+
+TEST(Credibility, ACredibleValueMovesNoFasterThanTheRate) {
+    // The true value is 100 and steady; the function wants 0; one unit per second is plausible
+    auto constant = make({{"type", "constant"}, {"value", 0.0}, {"credibility", "credible"}, {"plausibility", {{"max_rate", 1.0}}}});
+    EXPECT_DOUBLE_EQ(through(*constant, "A", 100.0, 10.0), 100.0);  // the first message of the signal: it starts from the true value
+    EXPECT_DOUBLE_EQ(through(*constant, "A", 100.0, 12.0), 98.0);
+    EXPECT_DOUBLE_EQ(through(*constant, "A", 100.0, 12.5), 97.5);
+    EXPECT_DOUBLE_EQ(through(*constant, "A", 100.0, 100.0), 10.0);
+    EXPECT_DOUBLE_EQ(through(*constant, "A", 100.0, 200.0), 0.0);   // reached
+    EXPECT_DOUBLE_EQ(through(*constant, "A", 100.0, 201.0), 0.0);
+    // Each signal has its own last value
+    EXPECT_DOUBLE_EQ(through(*constant, "B", 50.0, 201.0), 50.0);
+    EXPECT_DOUBLE_EQ(through(*constant, "B", 50.0, 202.0), 49.0);
+    EXPECT_EQ(constant->state(0.0)["signals"], 2);
+
+    // With a tolerance as well: the nearest value that passes both
+    auto both = make({{"type", "bias"}, {"value", 10.0}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 3.0}, {"max_rate", 1.0}}}});
+    EXPECT_DOUBLE_EQ(through(*both, "A", 100.0, 0.0), 100.0);
+    EXPECT_DOUBLE_EQ(through(*both, "A", 100.0, 1.0), 101.0);
+    EXPECT_DOUBLE_EQ(through(*both, "A", 100.0, 2.0), 102.0);
+    EXPECT_DOUBLE_EQ(through(*both, "A", 100.0, 5.0), 103.0);   // the tolerance holds it
+    // The true value steps (a line trips): the delivered value may follow it at once, and must, to stay within the tolerance
+    EXPECT_DOUBLE_EQ(through(*both, "A", 0.0, 5.5), 3.0);
+    // A late message is judged with the time between the two, and does not become the last value
+    EXPECT_DOUBLE_EQ(through(*both, "A", 0.0, 5.25), 3.0);
+    EXPECT_DOUBLE_EQ(through(*both, "A", 0.0, 6.5), 3.0);
+}
+
+TEST(Credibility, AFrozenValueIsCredibleWhileTheTrueValueStaysClose) {
+    const json check = {{"abs_tolerance", 2.0}};
+    // As configured: frozen whatever happens. It passes the check until the true value has moved by more than the tolerance.
+    auto plain = make({{"type", "frozen"}, {"plausibility", check}});
+    const auto judge = Plausibility::fromJson(check, "test");
+    const std::vector<double> truth = {100.0, 101.0, 102.0, 103.0, 104.0, 101.5, 97.0};
+    const std::vector<bool> passes = {true, true, true, false, false, true, false};
+    for (size_t i = 0; i < truth.size(); i++) {
+        const double delivered = through(*plain, "A", truth[i], i);
+        EXPECT_EQ(delivered, 100.0) << i;
+        EXPECT_EQ(isPlausible(judge, {.value = delivered, .true_value = truth[i]}), passes[i]) << i;
+    }
+    // Credible: frozen while that is plausible, then at the edge of the tolerance
+    auto credible = make({{"type", "frozen"}, {"credibility", "credible"}, {"plausibility", check}});
+    const std::vector<double> expected = {100.0, 100.0, 100.0, 101.0, 102.0, 100.0, 99.0};
+    for (size_t i = 0; i < truth.size(); i++) EXPECT_DOUBLE_EQ(through(*credible, "A", truth[i], i), expected[i]) << i;
+}
+
+TEST(Credibility, StatesAndQuality) {
+    // A position: credible is a valid position, non-credible one that is not
+    const json positions = {{"min", 0}, {"max", 2}};
+    auto credible = make({{"type", "constant"}, {"value", 5.0}, {"kinds", {"status"}}, {"credibility", "credible"}, {"plausibility", positions}});
+    EXPECT_EQ(through(*credible, "P", Value(0), 0.0), 2.0);
+    auto non_credible = make({{"type", "constant"}, {"value", 1.0}, {"kinds", {"status"}}, {"credibility", "non_credible"}, {"plausibility", positions}});
+    EXPECT_EQ(through(*non_credible, "P", Value(0), 0.0), 3.0);
+    // Both booleans are valid: nothing non-credible to deliver, the message is left as it is and counted
+    EXPECT_EQ(through(*non_credible, "B", Value(false), 0.0), 0.0);
+    EXPECT_EQ(non_credible->state(0.0)["left_unchanged"]["no_non_credible_value"], 1);
+    // A wrong state is credible by nature: the tolerance and the rate do not apply to a state
+    auto wrong = make({{"type", "wrong_state"}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 0.1}, {"max_rate", 0.001}}}});
+    EXPECT_EQ(through(*wrong, "B", Value(false), 0.0), 1.0);
+    EXPECT_EQ(through(*wrong, "B", Value(false), 0.001), 1.0);
+
+    // A true value that is itself not plausible cannot be made credible: left as it is
+    auto bias = make({{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 5.0}, {"max", 400.0}}}});
+    EXPECT_EQ(through(*bias, "A", 450.0, 0.0), 450.0);  // out of the range
+    auto flagged = measurement("A", Value(100.0), 0.0, tagged(TM, tase2::QUALITY_VALIDITY_INVALID));
+    bias->apply(flagged);
+    EXPECT_EQ(flagged.value.to_double(), 100.0);
+    EXPECT_EQ(bias->state(0.0)["left_unchanged"]["true_value_not_plausible"], 2);
+    EXPECT_EQ(through(*bias, "A", 100.0, 0.0), 101.0);
+    // A message already flagged invalid fails the check whatever its value: a non-credible effect applies as configured
+    auto push = make({{"type", "bias"}, {"value", 0.5}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 5.0}}}});
+    auto flagged_again = measurement("A", Value(100.0), 0.0, tagged(TM, tase2::QUALITY_VALIDITY_INVALID));
+    push->apply(flagged_again);
+    EXPECT_EQ(flagged_again.value.to_double(), 100.5);
+    EXPECT_EQ(through(*push, "A", 100.0, 0.0), 110.0);
+}
+
+TEST(Credibility, OnlyTheSpikesThatComeAreMadeNonCredible) {
+    auto spikes = make({{"type", "spikes"}, {"probability", 0.1}, {"magnitude", 0.5}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}}, 9);
+    int spiked = 0;
+    for (int i = 0; i < 5000; i++) {
+        const double delivered = through(*spikes, "A", 100.0, i);
+        if (delivered != 100.0) {
+            spiked++;
+            ASSERT_TRUE(delivered == 102.0 || delivered == 98.0) << delivered;
+        }
+    }
+    EXPECT_NEAR(spiked, 500, 4 * std::sqrt(5000 * 0.1 * 0.9));
+    EXPECT_FALSE(spikes->state(0.0).contains("left_unchanged"));
+}
+
+TEST(Credibility, DescriptionsThatContradictThemselvesAreRefused) {
+    const json check = {{"abs_tolerance", 1.0}};
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}}, "'credibility' needs a 'plausibility' check (abs_tolerance, rel_tolerance, max_rate, min, max)");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}, {"plausibility", json::object()}}, "'credibility' needs a 'plausibility' check");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"credibility", "plausible"}, {"plausibility", check}}, "'credibility' must be \"credible\" or \"non_credible\"");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"credibility", true}, {"plausibility", check}}, "'credibility' must be \"credible\" or \"non_credible\"");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}, {"plausibility", {{"max_rate", 1.0}}}}, "needs a tolerance (abs_tolerance, rel_tolerance) or a range (min, max)");
+    expectRefused({{"type", "bias"}, {"value", 1.0}, {"plausibility", {{"tolerance", 1.0}}}}, "unknown parameter 'tolerance' in 'plausibility'");
+    // Effects that are one or the other by nature
+    expectRefused({{"type", "out_of_range"}, {"credibility", "credible"}, {"plausibility", {{"max", 1.0}}}}, "is non-credible by nature");
+    expectRefused({{"type", "invalid_state"}, {"credibility", "credible"}, {"plausibility", {{"min", 0}, {"max", 1}}}}, "is non-credible by nature");
+    expectRefused({{"type", "quality"}, {"validity", "invalid"}, {"credibility", "credible"}}, "is non-credible by nature");
+    expectRefused({{"type", "frozen"}, {"credibility", "non_credible"}, {"plausibility", check}}, "cannot be \"non_credible\"");
+    expectRefused({{"type", "replay"}, {"record", 1.0}, {"credibility", "non_credible"}, {"plausibility", check}}, "cannot be \"non_credible\"");
+    expectRefused({{"type", "wrong_state"}, {"credibility", "non_credible"}, {"plausibility", {{"min", 0}, {"max", 1}}}}, "cannot be \"non_credible\"");
+    expectRefused({{"type", "quality"}, {"validity", "questionable"}, {"credibility", "non_credible"}}, "cannot be \"non_credible\"");
+    // Saying what an effect is by nature is accepted
+    EXPECT_EQ(refusal({{"type", "out_of_range"}, {"credibility", "non_credible"}, {"plausibility", {{"max", 1.0}}}}), "");
+    EXPECT_EQ(refusal({{"type", "quality"}, {"validity", "invalid"}, {"credibility", "non_credible"}}), "");
+    EXPECT_EQ(refusal({{"type", "quality"}, {"validity", "questionable"}, {"credibility", "credible"}}), "");
+    EXPECT_EQ(refusal({{"type", "replay"}, {"record", 1.0}, {"credibility", "credible"}, {"plausibility", check}}), "");
+}
+
+// Property: over random checks, effects, signals and seeds, every value delivered by a credible function passes the
+// check whenever the true value does, and every value changed by a non-credible function fails it. The test keeps its
+// own record of the last value delivered per signal.
+TEST(Credibility, EveryCredibleValuePassesTheCheckAndEveryNonCredibleValueFailsIt) {
+    std::mt19937_64 rng(20261216);
+    auto uniform = [&rng](double low, double high) { return std::uniform_real_distribution<double>(low, high)(rng); };
+    auto coin = [&rng](double p = 0.5) { return std::uniform_real_distribution<double>(0.0, 1.0)(rng) < p; };
+    uint64_t judged_credible = 0, judged_non_credible = 0, moved_credible = 0;
+
+    for (int trial = 0; trial < 400; trial++) {
+        // A random check
+        json check = json::object();
+        if (coin()) {
+            if (coin(0.8)) check["abs_tolerance"] = coin(0.1) ? 0.0 : uniform(0.01, 3.0);
+            if (coin() || check.empty()) check["rel_tolerance"] = uniform(0.0, 0.1);
+        }
+        if (coin()) check["max_rate"] = coin(0.1) ? 0.0 : uniform(0.01, 5.0);
+        if (coin()) {
+            if (coin(0.8)) check["min"] = -uniform(50.0, 400.0);
+            if (coin(0.8) || !check.contains("min")) check["max"] = uniform(50.0, 400.0);
+        }
+        if (check.empty()) check["abs_tolerance"] = 1.0;
+        const Plausibility judge = Plausibility::fromJson(check, "test");
+
+        // A random effect
+        json effect;
+        switch (trial % 8) {
+            case 0: effect = {{"type", "bias"}, {"value", uniform(-10.0, 10.0)}, {"relative", coin(0.3)}}; break;
+            case 1: effect = {{"type", "gain"}, {"factor", uniform(-2.0, 3.0)}}; break;
+            case 2: effect = {{"type", "drift"}, {"rate", uniform(-1.0, 1.0)}, {"cap", uniform(0.1, 20.0)}}; break;
+            case 3: effect = {{"type", "noise"}, {"stddev", uniform(0.001, 5.0)}, {"relative", coin(0.3)}}; break;
+            case 4: effect = {{"type", "spikes"}, {"probability", uniform(0.05, 1.0)}, {"magnitude", uniform(0.01, 50.0)}}; break;
+            case 5: effect = {{"type", "constant"}, {"value", uniform(-600.0, 600.0)}}; break;
+            case 6: effect = {{"type", "frozen"}}; break;
+            default: effect = {{"type", "replay"}, {"record", uniform(1.0, 20.0)}, {"max_samples", 8}}; break;
+        }
+        const bool credible_only = effect["type"] == "frozen" || effect["type"] == "replay";
+
+        for (const char* credibility : {"credible", "non_credible"}) {
+            const bool credible = std::string(credibility) == "credible";
+            if (!credible && (credible_only || !(judge.tests_deviation || judge.testsRange()))) continue;
+            json config = effect;
+            config["credibility"] = credibility;
+            config["plausibility"] = check;
+            if (coin(0.3)) config["share"] = 0.7;
+            auto function = make(config, 1000 + static_cast<uint64_t>(trial));
+
+            // Twelve signals: random walks with a jump now and then; every third one is sent as an integer
+            const int signals = 12;
+            std::vector<double> walk(signals);
+            for (auto& w : walk) w = uniform(-300.0, 300.0);
+            struct Last { bool has = false; double value = 0, time = 0; };
+            std::map<int, Last> last;
+            double clock = 0.0;
+            uint64_t passing_unchanged = 0;
+            for (int i = 0; i < 600; i++) {
+                const int k = static_cast<int>(uniform(0.0, signals - 0.001));
+                clock += uniform(0.0, 0.3);
+                const double t = coin(0.1) ? std::max(0.0, clock - uniform(0.0, 0.5)) : clock;  // some messages are late
+                walk[k] += coin(0.03) ? uniform(-200.0, 200.0) : uniform(-0.5, 0.5);
+                const bool integer = k % 3 == 2;
+                const double x = integer ? std::round(walk[k]) : walk[k];
+                const bool flagged_invalid = coin(0.01);
+                auto m = measurement("SIGNAL_" + std::to_string(k), integer ? Value(static_cast<int>(x)) : Value(x), t,
+                                     tagged(TM, flagged_invalid ? tase2::QUALITY_VALIDITY_INVALID : tase2::QUALITY_VALIDITY_GOOD));
+                function->apply(m);
+                const double delivered = m.value.to_double();
+
+                Observation o;
+                o.value = delivered;
+                o.true_value = x;
+                o.invalid_quality = flagged_invalid;
+                if (credible) {
+                    // The last value delivered for the signal; at its first message, the true value
+                    Last& l = last[k];
+                    o.has_last = true;
+                    o.last_value = l.has ? l.value : x;
+                    o.elapsed = l.has ? t - l.time : 0.0;
+                    Observation truth = o;
+                    truth.value = x;
+                    if (isPlausible(judge, truth)) {
+                        ASSERT_TRUE(isPlausible(judge, o)) << config.dump() << " message " << i << ": delivered " << delivered << " for " << x << ", last "
+                                                           << o.last_value << " " << o.elapsed << " s before";
+                        judged_credible++;
+                        if (delivered != x) moved_credible++;
+                    } else {
+                        ASSERT_EQ(delivered, x) << config.dump() << " message " << i;
+                    }
+                    if (!l.has || t >= l.time) l = {true, delivered, t};
+                } else {
+                    if (delivered != x) {
+                        ASSERT_FALSE(isPlausible(judge, o)) << config.dump() << " message " << i << ": delivered " << delivered << " for " << x;
+                        judged_non_credible++;
+                    } else if (isPlausible(judge, o)) {
+                        passing_unchanged++;
+                    }
+                }
+            }
+            if (!credible && effect["type"] != "spikes" && config.value("share", 1.0) == 1.0) {
+                // A message left as it is although it passes the check is one for which no failing value exists: counted
+                const json state = function->state(0.0);
+                const uint64_t counted = state.contains("left_unchanged") ? state["left_unchanged"].value("no_non_credible_value", uint64_t{0}) : 0;
+                EXPECT_EQ(passing_unchanged, counted) << config.dump();
+            }
+        }
+    }
+    // The property was exercised, and credible functions did move values
+    EXPECT_GT(judged_credible, 100000u);
+    EXPECT_GT(judged_non_credible, 50000u);
+    EXPECT_GT(moved_credible, 30000u);
+}
+
+TEST(Credibility, ADumpInTheMiddleKeepsTheLastValuesDelivered) {
+    const std::vector<json> configs = {
+        {{"type", "constant"}, {"value", 0.0}, {"credibility", "credible"}, {"plausibility", {{"max_rate", 0.5}}}},
+        {{"type", "noise"}, {"stddev", 3.0}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 1.0}, {"max_rate", 2.0}, {"max", 60.0}}}},
+        {{"type", "frozen"}, {"credibility", "credible"}, {"plausibility", {{"rel_tolerance", 0.05}, {"max_rate", 0.2}}}},
+        {{"type", "noise"}, {"stddev", 0.1}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}},
+    };
+    for (const auto& config : configs) {
+        auto original = make(config, 555);
+        auto feed = [](CorruptionFunction& f, int i) { return through(f, "SIGNAL_" + std::to_string(i % 5), 10.0 * (i % 5) + 0.05 * i, 0.11 * i); };
+        for (int i = 0; i < 60; i++) feed(*original, i);
+        auto restored = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(original));
+        auto integrity = std::dynamic_pointer_cast<IntegrityFunction>(restored);
+        ASSERT_NE(integrity, nullptr);
+        EXPECT_EQ(integrity->plausibility().toJson(), Plausibility::fromJson(config["plausibility"], "test").toJson());
+        for (int i = 60; i < 500; i++) ASSERT_EQ(feed(*restored, i), feed(*original, i)) << config.dump() << " message " << i;
+        EXPECT_EQ(restored->state(100.0), original->state(100.0)) << config.dump();
     }
 }
