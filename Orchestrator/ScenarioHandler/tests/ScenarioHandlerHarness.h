@@ -44,6 +44,7 @@ struct Reception {
     std::string id;
     double time_sent;
     double time_received;
+    double value;  // sent as 1: another value is the work of a corruption function
     bool operator==(const Reception&) const = default;
 };
 
@@ -171,9 +172,9 @@ class Session {
                 model_ = std::make_unique<InformationFlowModel>(true, *logger_, std::nullopt);
             }
             Orchestrator::get().subscribe<MeasurementReceived>([this](const MeasurementReceived& info) {
-                receptions_.push_back({info.id, info.time_sent, info.time_received});
+                receptions_.push_back({info.id, info.time_sent, info.time_received, info.value.to_double()});
             });
-            handler_ = std::make_unique<ScenarioHandler>(*model_, start_time);
+            handler_ = std::make_unique<ScenarioHandler>(*model_, start_time, restart_from.has_value());
         }
 
         ScenarioHandler& handler() { return *handler_; }

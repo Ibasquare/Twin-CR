@@ -30,13 +30,18 @@ co-simulation of power systems.
  */
 class ScenarioHandler : public ScenarioHandlerInterface {
     public:
-        ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface& dynawo_interface, double start_time = 0);
+        /**
+         * 'from_dump' tells that the session starts from the dump taken at 'start_time' by a previous one. A dump holds
+         * what the commands of its own instant did, so the commands of the scenario file at 'start_time' are then not
+         * applied again; in a session that starts from no dump they are applied.
+         */
+        ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface& dynawo_interface, double start_time = 0, bool from_dump = false);
 
         /**
          * Handler of a session without a power system simulator: a command that addresses the simulator is refused.
          * The tests of the commands of the information flow model use it.
          */
-        explicit ScenarioHandler(InformationFlowModel& information_flow_model, double start_time = 0);
+        explicit ScenarioHandler(InformationFlowModel& information_flow_model, double start_time = 0, bool from_dump = false);
 
         /**
          * Apply a scenario based on a JSON scenario
@@ -60,13 +65,29 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         }
 
     private:
-        ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface* dynawo_interface, double start_time);
+        ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface* dynawo_interface, double start_time, bool from_dump);
+
+        /** Where a command comes from: the scenario file read when the session starts, or an interface during the session. */
+        enum class Origin { File, Live };
+
+        /** applyScenario for a command of the given origin. */
+        nlohmann::json applyCommand(const nlohmann::json& scenario, Mode mode, Origin origin);
+
+        /**
+         * True for a time at which a previous session already applied the commands: a time before the start of the
+         * session, and for a command of the scenario file in a session that starts from a dump, the start time itself
+         * (the dump of an instant is taken after the commands of that instant).
+         */
+        bool appliedBeforeTheSession(double time, Origin origin) const {
+            return time < start_time_ || (origin == Origin::File && from_dump_ && time == start_time_);
+        }
 
         /**
          * Check of the commands of the scenario file, before any of them is applied. Throws std::invalid_argument for
          * the first wrong command, with its place in the file and the message of the check that refuses it. The
          * changes of the network are checked on copies of the functions (see ScenarioFileCheck.h): nothing changes in
-         * the model. A command whose time is before the start of the session is not applied, and not checked.
+         * the model. A command that a previous session applied (appliedBeforeTheSession) is not applied, and not
+         * checked.
          */
         void checkScenarioFile(const nlohmann::json& scenarios, const std::string& file);
 
@@ -95,10 +116,10 @@ class ScenarioHandler : public ScenarioHandlerInterface {
 
         /**
          * Execution of a change with a stagger: the elements whose time has come get the functions now, the others
-         * at their times. Those whose time is before the start of the session got them before the dump the session
-         * was restarted from.
+         * at their times. Those that a previous session changed (appliedBeforeTheSession) are left as the dump has
+         * them.
          */
-        void startStaggeredChange(const nlohmann::json& scenario, const nlohmann::json& functions, double t_start, double stagger);
+        void startStaggeredChange(const nlohmann::json& scenario, const nlohmann::json& functions, double t_start, double stagger, Origin origin);
 
         /** The element of rank 'rank' of a staggered change gets its functions, unless the change was stopped. */
         void applyStaggeredElement(uint64_t id, size_t rank);
@@ -116,7 +137,7 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          * True for a staggered change that started before the session and still has elements to change in it: a
          * session restarted from a dump reads the scenario file again, and the command must not be skipped.
          */
-        bool staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start) const;
+        bool staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start, Origin origin) const;
 
         /**
          * True for a staggered change of the scenario file that started before the session and that a
@@ -127,6 +148,7 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         InformationFlowModel& information_flow_model_;
         DynawoInterface* dynawo_interface_;
         double start_time_;
+        bool from_dump_;
 
         std::mutex staggered_mutex_;  // commands arrive on another thread than the one that applies the changes
         std::unordered_map<uint64_t, StaggeredChange> staggered_;

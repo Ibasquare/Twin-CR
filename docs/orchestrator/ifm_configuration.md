@@ -485,10 +485,12 @@ functions, whatever these are. A change is in progress once its first element go
 that has not started is left to start. Commands of the same instant act in the order in which they were written in
 the scenario file or received.
 
-A session restarted from a dump reads the scenario file again (the commands are not part of a dump). A staggered change
-of the file that started before the dump goes on: its elements of before the restart keep what the dump holds, the
-others get the functions at their times, unless a `clear_network_contingencies` of the file stopped the change before
-the restart. What was sent live is not in the file: a staggered change sent live does not go on after a restart, and
+A session restarted from a dump reads the scenario file again (the commands are not part of a dump). The dump of an
+instant holds what the commands of that instant did, so the session applies the commands of the file whose time is
+after the dump, and not those of the instant of the dump or before. A staggered change of the file that started before
+the dump goes on: its elements of before the restart, and the one of the instant of the dump, keep what the dump
+holds, the others get the functions at their times, unless a `clear_network_contingencies` of the file stopped the
+change before the restart or at its instant. What was sent live is not in the file: a staggered change sent live does not go on after a restart, and
 a change of the file that a live `clear_network_contingencies` stopped before the dump goes on.
 
 The elements that a staggered change has not reached are not shown by the state commands (section 7.4).
@@ -708,7 +710,8 @@ It leaves to the time of the command:
   element that a live command changed in the meantime. A command that is wrong for one of these reasons fails at its
   time, which stops the session.
 
-A command whose time is before the start of a session restarted from a dump is not applied, and not checked.
+A command of the file that the session does not apply is not checked: in a session restarted from a dump, one whose
+time is the instant of the dump or before (section 7.2).
 
 ## 8. Generated networks
 

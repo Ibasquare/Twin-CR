@@ -140,21 +140,22 @@ double startTimeOf(const nlohmann::json& scenario) {
 
 }  // namespace
 
-ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface& dynawo_interface, double start_time) :
-ScenarioHandler(information_flow_model, &dynawo_interface, start_time) {}
+ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface& dynawo_interface, double start_time, bool from_dump) :
+ScenarioHandler(information_flow_model, &dynawo_interface, start_time, from_dump) {}
 
-ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, double start_time) :
-ScenarioHandler(information_flow_model, nullptr, start_time) {}
+ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, double start_time, bool from_dump) :
+ScenarioHandler(information_flow_model, nullptr, start_time, from_dump) {}
 
 DynawoInterface& ScenarioHandler::dynawoInterface() const {
     if (!dynawo_interface_) throw std::invalid_argument("This command addresses the power system simulator, and the session has none");
     return *dynawo_interface_;
 }
 
-ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface* dynawo_interface, double start_time) :
+ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface* dynawo_interface, double start_time, bool from_dump) :
 information_flow_model_(information_flow_model),
 dynawo_interface_(dynawo_interface),
-start_time_(start_time) {
+start_time_(start_time),
+from_dump_(from_dump) {
     auto& working_dir = Orchestrator::get().getWorkingDir();
     auto& config = Orchestrator::get().getConfig();
 
@@ -181,22 +182,24 @@ start_time_(start_time) {
                          index, scenarios.size(), start_time_);
             continue;
         }
-        applyScenario(scenario);
+        applyCommand(scenario, Mode::Execute, Origin::File);
     }
 }
 
-bool ScenarioHandler::staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start) const {
+bool ScenarioHandler::staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start, Origin origin) const {
     if (command != "change_network_characteristics") return false;
     const double stagger = staggerOf(scenario);
     if (!(stagger > 0)) return false;
     const size_t elements = scenario_file::elementsOf(scenario).size();
-    return elements > 0 && t_start + static_cast<double>(elements - 1) * stagger >= start_time_;
+    return elements > 0 && !appliedBeforeTheSession(t_start + static_cast<double>(elements - 1) * stagger, origin);
 }
 
 bool ScenarioHandler::stoppedBeforeTheSession(const nlohmann::json& scenarios, size_t index, const nlohmann::json& scenario) const {
     const double t_start = startTimeOf(scenario);
-    if (!(t_start < start_time_) || !staggersIntoTheSession(scenario["command"], scenario, t_start)) return false;
-    // A clear stops a change in progress: one that started before it, or at the same time and written before it
+    if (!appliedBeforeTheSession(t_start, Origin::File) || !staggersIntoTheSession(scenario["command"], scenario, t_start, Origin::File)) return false;
+    // A clear stops a change in progress: one that started before it, or at the same time and written before it. A
+    // clear at the start time acts before the elements that the session has to change, whether a previous session
+    // applied it or this one does.
     size_t other_index = 0;
     for (const auto& other : scenarios) {
         const size_t place = other_index++;
@@ -234,15 +237,15 @@ void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const s
             if (scenario.contains("t_start")) place = fmt::format("{}, t_start {})", named, t_start);
             else if (scenario.contains("t_start_from_now")) place = fmt::format("{}, t_start_from_now {})", named, t_start - Orchestrator::get().getCurrentTime());
 
-            if (t_start < start_time_ && !staggersIntoTheSession(name, scenario, t_start)) continue;  // not applied: applyScenario says so
+            if (appliedBeforeTheSession(t_start, Origin::File) && !staggersIntoTheSession(name, scenario, t_start, Origin::File)) continue;  // not applied: applyCommand says so
 
             if (name == "change_network_characteristics") {
-                // Each element at the time it gets the change; those of before the session got it before the dump
+                // Each element at the time it gets the change; a previous session changed those of before this one
                 const double stagger = staggerOf(scenario);
                 size_t rank = 0;
                 for (const auto& element : scenario_file::elementsOf(scenario)) {
                     const double time = t_start + static_cast<double>(rank++) * stagger;
-                    if (time >= start_time_) changes.push_back({time, index, element});
+                    if (!appliedBeforeTheSession(time, Origin::File)) changes.push_back({time, index, element});
                 }
                 for (const auto& key : scenario_file::unreadKeysOf(scenario)) {
                     spdlog::warn("{}: the key '{}' is not one of the command (t_start, t_start_from_now, nodes, links, stagger, "
@@ -250,7 +253,7 @@ void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const s
                 }
             } else {
                 // The other commands check themselves without acting
-                const nlohmann::json reply = applyScenario(scenario, Mode::Validate);
+                const nlohmann::json reply = applyCommand(scenario, Mode::Validate, Origin::File);
                 if (reply.contains("status") && reply["status"] != "OK") spdlog::warn("{} will do nothing: {}", place, reply["status"].dump());
             }
         } catch (const std::exception& e) {
@@ -284,6 +287,10 @@ static void emitNowOrLater(Information signal, double t_start) {
 }
 
 nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mode mode) {
+    return applyCommand(scenario, mode, Origin::Live);
+}
+
+nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mode mode, Origin origin) {
     nlohmann::json reply;
     reply["status"] = "OK";
 
@@ -297,8 +304,10 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
 
         const double t_start = startTimeOf(scenario);
 
-        if(t_start < start_time_ && !staggersIntoTheSession(scenario_type, scenario, t_start)) {
-            std::string err = fmt::format("Skipping scenario command scheduled for time {}, which is before start time {}", t_start, start_time_);
+        if (appliedBeforeTheSession(t_start, origin) && !staggersIntoTheSession(scenario_type, scenario, t_start, origin)) {
+            std::string err = t_start < start_time_
+                ? fmt::format("Skipping scenario command scheduled for time {}, which is before start time {}", t_start, start_time_)
+                : fmt::format("Skipping scenario command scheduled for time {}: the dump that the session starts from, taken at that time, holds what it did", t_start);
             spdlog::warn(err);
             reply["status"] = err;
             return reply;
@@ -481,7 +490,7 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                 const double stagger = staggerOf(scenario);
                 if (stagger > 0) {
                     if (mode == Mode::Execute) {
-                        startStaggeredChange(scenario, functions, t_start, stagger);
+                        startStaggeredChange(scenario, functions, t_start, stagger, origin);
                     } else {
                         for (const auto& element : scenario_file::elementsOf(scenario)) changeElement(element, checked, mode);
                     }
@@ -617,22 +626,22 @@ void ScenarioHandler::changeElement(const scenario_file::Element& element, const
     else information_flow_model_.addCharacteristicsToNode(element.name, functions, mode);
 }
 
-void ScenarioHandler::startStaggeredChange(const nlohmann::json& scenario, const nlohmann::json& functions, double t_start, double stagger) {
+void ScenarioHandler::startStaggeredChange(const nlohmann::json& scenario, const nlohmann::json& functions, double t_start, double stagger, Origin origin) {
     StaggeredChange change;
     change.elements = scenario_file::elementsOf(scenario);
     change.functions = std::make_shared<const nlohmann::json>(functions);
     const auto timeOf = [t_start, stagger](size_t rank) { return t_start + static_cast<double>(rank) * stagger; };  // a product: no drift along the list
 
-    // The times grow with the rank: first the elements of before the session, then those whose time has come, then
-    // those to schedule
+    // The times grow with the rank: first the elements that a previous session changed, then those whose time has
+    // come, then those to schedule
     const double now = Orchestrator::get().getCurrentTime();
     const size_t count = change.elements.size();
     size_t first_now = 0;
-    while (first_now < count && timeOf(first_now) < start_time_) first_now++;
+    while (first_now < count && appliedBeforeTheSession(timeOf(first_now), origin)) first_now++;
     size_t first_later = first_now;
     while (first_later < count && timeOf(first_later) <= now) first_later++;
     if (first_now > 0) {
-        spdlog::info("Staggered change of {} elements started at {}, before the start time {}: {} elements got it before, {} are left",
+        spdlog::info("Staggered change of {} elements started at {}, session started at {}: {} elements got it before, {} are left",
                      count, t_start, start_time_, first_now, count - first_now);
     }
 

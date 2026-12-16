@@ -174,7 +174,7 @@ void Launcher::init_from_toml(const std::filesystem::path& config_path, const st
     dynawo_interface_.emplace(*information_flow_model_, dynawo_start_time, actual_start_time, end_time_, *logger_, *dynawo_process_launcher_, save_input_files);
 
     // Initialise the scenario handler
-    scenario_handler_.emplace(*information_flow_model_, *dynawo_interface_, actual_start_time);
+    scenario_handler_.emplace(*information_flow_model_, *dynawo_interface_, actual_start_time, from_dump);
 
     // Initialise the DSL engine
     if (isEnvironmentVariableTrue("WITH_LEGACY_DSL")) {

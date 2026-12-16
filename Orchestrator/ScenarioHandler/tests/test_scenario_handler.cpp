@@ -1093,6 +1093,207 @@ TEST(Stagger, WhatWasSentLiveIsNotKnownToASessionRestartedFromADump) {
     forgetDumps();
 }
 
+// --- A session restarted at the instant of a command ----------------------------------------------------------------------
+
+namespace {
+
+/** What a run shows of the four substations: the messages they sent after 30 s as the SCADA received them, and their states at 60 s. */
+struct Outcome {
+    std::vector<Reception> receptions;
+    json states;
+    bool operator==(const Outcome&) const = default;
+};
+
+Outcome outcomeOf(Session& session) {
+    for (const auto& node : kStaggeredNodes) session.sendMeasurements(node, 30.25, 60, 0.25);
+    session.run(60);
+    return {session.receptions(), statesOfTheStaggeredNodes(session)};
+}
+
+/**
+ * A run without interruption, and one restarted from the dump of 30 s, with the same scenario file. The dump of an
+ * instant holds the changes of that instant: the dump is taken after the other events of its time.
+ */
+std::pair<Outcome, Outcome> continuousAndRestartedAt30(const json& file) {
+    forgetDumps();
+    SessionOptions options;
+    options.scenario_text = file.dump();
+    options.dump_period = 30;
+    SessionDirectory directory;
+    std::pair<Outcome, Outcome> outcomes;
+    {
+        Session session(directory, options);
+        outcomes.first = outcomeOf(session);
+    }
+    {
+        Session restarted(directory, options, 30.0);
+        outcomes.second = outcomeOf(restarted);
+    }
+    forgetDumps();
+    return outcomes;
+}
+
+/** Loss, and 10 added to every value: applied twice, the values gain 20 and the loss is laid over itself. */
+json lossAndFalsifiedValues() {
+    return {{"drop_function", {{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.5}, {"duration", 40}}},
+            {"corruption_functions", json::array({{{"type", "pattern"}, {"pattern", "falsified_values"}, {"bias", 10.0}, {"duration", 40}}})}};
+}
+
+std::vector<double> valuesOf(const Outcome& outcome, const std::string& source) {
+    std::vector<double> values;
+    for (const auto& reception : outcome.receptions) {
+        if (reception.id.rfind(source + "#", 0) == 0) values.push_back(reception.value);
+    }
+    return values;
+}
+
+}  // namespace
+
+TEST(Restart, ACommandOfTheFileAtTheInstantOfTheDumpIsNotAppliedAgain) {
+    json command = lossAndFalsifiedValues();
+    command.update({{"t_start", 30}, {"command", "change_network_characteristics"}, {"nodes", json::array({"substation_3"})}, {"links", json::array()}});
+    const auto [continuous, restarted] = continuousAndRestartedAt30(json::array({command}));
+    const std::vector<double> values = valuesOf(continuous, "substation_3");
+    ASSERT_GT(values.size(), 20u);
+    ASSERT_LT(values.size(), 100u);  // the loss acted (119 sent)
+    for (double value : values) EXPECT_EQ(value, 11.0);
+    EXPECT_FALSE(continuous.states[2].at("drop_function").contains("base")) << continuous.states[2].dump();
+    EXPECT_EQ(restarted.states, continuous.states);
+    EXPECT_EQ(restarted.receptions, continuous.receptions);
+}
+
+TEST(Restart, AnElementOfAStaggeredChangeAtTheInstantOfTheDumpIsNotChangedAgain) {
+    json command = lossAndFalsifiedValues();  // 10, 20, 30 and 40 s
+    command.update({{"t_start", 10}, {"command", "change_network_characteristics"}, {"nodes", kStaggeredNodes}, {"links", json::array()}, {"stagger", 10}});
+    const auto [continuous, restarted] = continuousAndRestartedAt30(json::array({command}));
+    for (double value : valuesOf(continuous, "substation_3")) EXPECT_EQ(value, 11.0);
+    EXPECT_GT(valuesOf(continuous, "substation_4").size(), 20u);
+    EXPECT_EQ(continuous.states[3].at("drop_function").at("from"), 40.0);  // the element after the restart got it at its time
+    EXPECT_EQ(restarted.states, continuous.states);
+    EXPECT_EQ(restarted.receptions, continuous.receptions);
+}
+
+TEST(Restart, AClearAtTheInstantOfTheDumpAndWhatFollowsItAtThatInstantAreNotAppliedAgain) {
+    // At 30 s, in the order written: a clear, which ends the loss of substation_1 and stops the staggered change that
+    // reached substation_2 at 25 s, then a change of substation_3. The dump of 30 s holds all of it.
+    json first = {{"t_start", 10}, {"command", "change_network_characteristics"}, {"nodes", json::array({"substation_1"})}, {"links", json::array()},
+                  {"drop_function", {{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.5}, {"duration", 100}}}};
+    json staggered = {{"t_start", 25}, {"command", "change_network_characteristics"}, {"nodes", json::array({"substation_2", "substation_4"})},
+                      {"links", json::array()}, {"stagger", 10}, {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 100}}}};
+    const json clear = {{"t_start", 30}, {"command", "clear_network_contingencies"}};
+    json after = lossAndFalsifiedValues();
+    after.update({{"t_start", 30}, {"command", "change_network_characteristics"}, {"nodes", json::array({"substation_3"})}, {"links", json::array()}});
+    const auto [continuous, restarted] = continuousAndRestartedAt30(json::array({first, staggered, clear, after}));
+    EXPECT_EQ(valuesOf(continuous, "substation_1").size(), 119u);   // its loss was cleared
+    EXPECT_EQ(valuesOf(continuous, "substation_2").size(), 119u);
+    EXPECT_EQ(valuesOf(continuous, "substation_4").size(), 119u);   // the staggered change never reached it
+    for (double value : valuesOf(continuous, "substation_3")) EXPECT_EQ(value, 11.0);
+    EXPECT_EQ(restarted.states, continuous.states);
+    EXPECT_EQ(restarted.receptions, continuous.receptions);
+}
+
+TEST(Restart, AStaggeredChangeThatAClearStoppedAtItsFirstInstantWhichIsThatOfTheDumpStaysStopped) {
+    // At 30 s: substation_2 gets the failure, then the clear ends it and stops the change, so substation_4 is never
+    // reached. Written the other way round, the clear finds nothing in progress and the change goes on.
+    json staggered = {{"t_start", 30}, {"command", "change_network_characteristics"}, {"nodes", json::array({"substation_2", "substation_4"})},
+                      {"links", json::array()}, {"stagger", 10}, {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 100}}}};
+    const json clear = {{"t_start", 30}, {"command", "clear_network_contingencies"}};
+    {
+        const auto [continuous, restarted] = continuousAndRestartedAt30(json::array({staggered, clear}));
+        EXPECT_EQ(valuesOf(continuous, "substation_4").size(), 119u);
+        EXPECT_EQ(valuesOf(continuous, "substation_2").size(), 119u);
+        EXPECT_EQ(restarted.states, continuous.states);
+        EXPECT_EQ(restarted.receptions, continuous.receptions);
+    }
+    {
+        const auto [continuous, restarted] = continuousAndRestartedAt30(json::array({clear, staggered}));
+        EXPECT_EQ(valuesOf(continuous, "substation_2").size(), 0u);
+        EXPECT_EQ(continuous.states[3].at("drop_function").at("from"), 40.0);
+        EXPECT_EQ(restarted.states, continuous.states);
+        EXPECT_EQ(restarted.receptions, continuous.receptions);
+    }
+}
+
+TEST(Restart, ACommandSentLiveAtTheStartOfARestartedSessionIsApplied) {
+    // What the dump holds is what the scenario file did: a live command is new to the session, whatever its time
+    forgetDumps();
+    SessionDirectory directory;
+    SessionOptions options;
+    options.dump_period = 30;
+    {
+        Session first(directory, options);
+        first.run(35);
+    }
+    Session restarted(directory, options, 30.0);
+    ASSERT_EQ(restarted.now(), 30.0);
+    json staggered = staggeredFailure(5);
+    json plain = {{"command", "change_network_characteristics"}, {"nodes", json::array({"substation_3"})},
+                  {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 3}}}};
+    EXPECT_EQ(restarted.sendLive(plain).at("status"), "OK");
+    EXPECT_EQ(restarted.sendLive(staggered).at("status"), "OK");
+    restarted.sendMeasurement("substation_1", "tick", 36);
+    restarted.run(36);
+    EXPECT_EQ(failureStart(restarted, "substation_3"), 30.0);
+    EXPECT_EQ(failureStart(restarted, "ARP_1"), 30.0);
+    EXPECT_EQ(failureStart(restarted, "ARP_2"), 35.0);
+    forgetDumps();
+}
+
+TEST(Restart, WhatTheDumpHoldsIsNotCheckedAndWhatFollowsItIs) {
+    // The file of the restarted session differs from the one that made the dumps, so that the check has something
+    // to refuse: a node that does not exist, as a plain command and as the second element of a staggered one.
+    forgetDumps();
+    SessionDirectory directory;
+    SessionOptions options;
+    options.dump_period = 20;
+    {
+        Session first(directory, options);
+        first.run(45);
+    }
+    const std::string failure = R"("drop_function": {"type": "pattern", "pattern": "failure", "duration": 5}})";
+    const std::string plain = R"({"t_start": 40, "command": "change_network_characteristics", "nodes": ["ARP_7"], "links": [], )" + failure;
+    const std::string staggered = R"({"t_start": 30, "stagger": 10, "command": "change_network_characteristics",
+                                      "nodes": ["ARP_1", "ARP_7", "ARP_2"], "links": [], )" + failure;
+    const std::string malformed = R"({"t_start": 40, "command": "change_network_characteristics", "nodes": [7]})";
+    options.scenario_text = fileOf({plain, staggered, malformed});
+    {
+        Session restarted(directory, options, 40.0);  // ARP_7 at 40 s both times: the instant of the dump
+        restarted.run(60);
+        EXPECT_EQ(failureStart(restarted, "ARP_2"), 50.0);
+    }
+    for (const auto& [command, place] : std::vector<std::pair<std::string, std::string>>{
+             {plain, "command 1 of 1 (\"change_network_characteristics\", t_start 40) is refused for node 'ARP_7': ARP_7 does not exist"},
+             {staggered, "command 1 of 1 (\"change_network_characteristics\", t_start 30) is refused for node 'ARP_7': ARP_7 does not exist"},
+             {malformed, "command 1 of 1 (\"change_network_characteristics\", t_start 40) is refused: nodes[0]: a node is given by its name"}}) {
+        options.scenario_text = fileOf({command});
+        try {
+            Session restarted(directory, options, 20.0);  // 40 s is in the session
+            ADD_FAILURE() << "the file loaded";
+        } catch (const std::invalid_argument& e) {
+            EXPECT_TRUE(contains(e.what(), place)) << e.what();
+        }
+    }
+    forgetDumps();
+    // A session that starts from no dump applies the commands of its start time, and checks them
+    EXPECT_TRUE(contains(refusalAtLoad(fileOf({R"({"t_start": 0, "command": "change_network_characteristics", "nodes": ["ARP_7"], "links": [], )" + failure})),
+                         "is refused for node 'ARP_7': ARP_7 does not exist"));
+}
+
+TEST(Restart, ACommandOfTheFileAtTheStartOfASessionThatStartsFromNoDumpIsApplied) {
+    SessionDirectory directory;
+    SessionOptions options;
+    json command = lossAndFalsifiedValues();
+    command.update({{"t_start", 0}, {"command", "change_network_characteristics"}, {"nodes", json::array({"substation_3", "substation_4"})},
+                    {"links", json::array()}, {"stagger", 5}});
+    options.scenario_text = json::array({command, {{"t_start", 0}, {"command", "change_network_characteristics"}, {"nodes", json::array({"substation_1"})},
+                                                    {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 5}}}}}).dump();
+    Session session(directory, options);
+    EXPECT_EQ(failureStart(session, "substation_1"), 0.0);
+    EXPECT_EQ(session.model().getNodeState("substation_3").at("drop_function").at("from"), 0.0);
+    session.run(10);
+    EXPECT_EQ(session.model().getNodeState("substation_4").at("drop_function").at("from"), 5.0);
+}
+
 // --- Reply of the Game Master interface --------------------------------------------------------------------------------
 
 TEST(GameMasterReply, IsWrittenIndentedWhenItFitsTheLargestMessageOfTheServer) {
