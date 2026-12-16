@@ -274,11 +274,23 @@ multiplied by `factor`, so the delay grows with the traffic and messages are los
 
 A link has one direction: the command above is repeated for the link from `SCADA` to `ARP_2` to act on both.
 
+A command applies its functions to all its elements at the same instant. A contingency that moves from one element to
+the next (a failure that spreads, a maintenance along a corridor) is sent as one command per element, each with a later
+start: its `t_start`, or the `delay` of the pattern.
+
+```json
+{"command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+ "drop_function": {"type": "pattern", "pattern": "failure", "duration": 60}}
+{"command": "change_network_characteristics", "nodes": ["ARP_2"], "links": [],
+ "drop_function": {"type": "pattern", "pattern": "failure", "delay": 20, "duration": 60}}
+```
+
 In Argus, the Game Master applies these patterns from the IFL viewer: select a node or a link, choose an entry of the
 **Contingency** list, fill in its parameters and press **Apply**. On a link, the list offers the router outage with
 traffic rerouted (with a capacity factor for the backup path: 1 keeps the capacity) and with no backup path, applied
 to both directions unless **Both directions** is unticked; on a node, the outage of the node with and without a
-backup. **Clear all**, in the bar of the viewer, sends `clear_network_contingencies` after a second press. The entries
+backup. The other entries are the patterns of the table above, one by one; those that take a `recovery` have a
+**Recovery** field. **Clear all**, in the bar of the viewer, sends `clear_network_contingencies` after a second press. The entries
 of that list (label, patterns, parameters and their bounds) are described in
 `argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
 
