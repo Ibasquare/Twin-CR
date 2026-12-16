@@ -9,6 +9,7 @@ co-simulation of power systems.
 import {
   Component,
   createEffect,
+  createSignal,
   onCleanup,
   Show,
 } from "solid-js";
@@ -17,6 +18,11 @@ import { useIflContext } from "../hooks/useIflContext";
 import { applyCulling } from "../hooks/applyCulling";
 import { d3Zoom } from "../../network-area-diagram/directives/d3Zoom";
 import { IflTooltip } from "./IflTooltip";
+import { useAppMode } from "@/hooks/useAppMode";
+import { Mode } from "@/services/app-mode";
+import { backendPost } from "@/services/backend";
+import { applyMarks, readDiagramMarks, type MarksResult, type NetworkStateReply } from "../model/diagramMarks";
+import { startPolling, type Polling } from "../model/statePolling";
 
 false && d3Zoom;
 
@@ -29,6 +35,45 @@ export const IflCanvas: Component = () => {
   let currentTransform = d3.zoomIdentity;
   let cullingRafId: number | null = null;
   let lastProcessedSvg = "";
+
+  // Marks of the elements out of service or under a contingency. The state names the contingencies in force,
+  // so it is read in Game Master mode only.
+  const [mode] = useAppMode();
+  const [marks, setMarks] = createSignal<MarksResult | null>(null);
+  let marksPolling: Polling | null = null;
+  let bothDirections = true;
+
+  async function readMarks() {
+    const svgEl = getSvgEl();
+    if (!svgEl) return;
+    try {
+      const result = await readDiagramMarks(
+        svgEl,
+        (body) => backendPost<NetworkStateReply>("/get-network-state?requester=argus", body),
+        { bothDirections },
+      );
+      bothDirections = result.bothDirections;
+      setMarks(result);
+    } catch (cause) {
+      // Without a state the diagram shows no mark, rather than those of the last reading
+      applyMarks(svgEl, null);
+      setMarks(null);
+      throw cause;
+    }
+  }
+
+  createEffect(() => {
+    const gameMaster = mode() !== Mode.Scada;
+    marksPolling?.();
+    marksPolling = null;
+    if (gameMaster) {
+      marksPolling = startPolling(readMarks, { everyMs: 2000, afterFailureMs: 5000 });
+    } else {
+      const svgEl = getSvgEl();
+      if (svgEl) applyMarks(svgEl, null);
+      setMarks(null);
+    }
+  });
 
   function getSvgEl(): SVGSVGElement | null {
     return svgWrapRef?.querySelector("svg") ?? null;
@@ -128,6 +173,8 @@ export const IflCanvas: Component = () => {
       applyTransform(currentTransform);
       scheduleCulling();
     }
+    // The diagram was drawn again without its marks
+    marksPolling?.now();
   });
 
   // Re-run culling when search query changes
@@ -138,12 +185,15 @@ export const IflCanvas: Component = () => {
 
   onCleanup(() => {
     if (cullingRafId !== null) cancelAnimationFrame(cullingRafId);
+    marksPolling?.();
   });
 
   return (
     <div class="flex-1 relative overflow-hidden bg-background flex flex-col">
       <style>{`
         .layer-hide-labels .ifl-text-nodes, .layer-hide-labels .ifl-text-edges { visibility: hidden !important; }
+        .ifl-diagram [data-ifm-mark] { stroke: #d946ef !important; stroke-width: 3px !important; vector-effect: non-scaling-stroke; }
+        .ifl-diagram [data-ifm-mark="out"] { stroke-dasharray: 6 4; }
       `}</style>
 
       <div class="flex flex-1 overflow-hidden relative">
@@ -156,7 +206,7 @@ export const IflCanvas: Component = () => {
             classList={{
               "layer-hide-labels": !ctx.layers.labels,
             }}
-            class="absolute inset-0"
+            class="absolute inset-0 ifl-diagram"
             use:d3Zoom={{
               onZoom: (t: d3.ZoomTransform) => {
                 currentTransform = t;
@@ -207,6 +257,31 @@ export const IflCanvas: Component = () => {
             <div class="absolute inset-0 bg-overlay backdrop-blur-sm grid place-content-center z-20 text-text-on-accent tracking-widest font-bold">
               Loading network...
             </div>
+          </Show>
+
+          <Show when={marks()}>
+            {(read) => (
+              <Show when={read().marked > 0 || read().asked < read().total}>
+                <div
+                  class="absolute bottom-3 left-3 z-30 bg-popover-bg border border-border rounded px-2 py-1 text-[11px] text-text space-y-0.5 pointer-events-none"
+                  data-testid="ifl-marks-legend"
+                >
+                  <Show when={read().marked > 0}>
+                    <div class="flex items-center gap-2">
+                      <svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#d946ef" stroke-width="3" /></svg>
+                      <span>contingency in force</span>
+                      <svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#d946ef" stroke-width="3" stroke-dasharray="6 4" /></svg>
+                      <span>out of service</span>
+                    </div>
+                  </Show>
+                  <Show when={read().asked < read().total}>
+                    <div class="text-text-muted">
+                      State read for {read().asked} of {read().total} elements on screen: zoom in for the others.
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+            )}
           </Show>
 
           <IflTooltip />
