@@ -4,6 +4,98 @@
   "description": "Drop function applied to links or nodes",
   "type": "object",
   "definitions": {
+    "selectiveTopics": {
+      "type": "array",
+      "description": "Topics (sources) of the messages selected; '*' stands for any text",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "selectiveSignals": {
+      "type": "array",
+      "description": "Identifiers of the messages selected; '*' stands for any text",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "selectiveKinds": {
+      "type": "array",
+      "description": "Kinds of the messages selected (default: all three); the general interrogation is never selected",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "analogue",
+          "status",
+          "control"
+        ]
+      }
+    },
+    "selectiveShare": {
+      "type": "number",
+      "description": "Share of the sources (per topic) or of the signals (per signal) selected, chosen from their names and a seed",
+      "exclusiveMinimum": 0,
+      "maximum": 1
+    },
+    "selectivePer": {
+      "enum": [
+        "topic",
+        "signal"
+      ],
+      "description": "What the share is taken over; needs share",
+      "default": "topic"
+    },
+    "selectiveRate": {
+      "type": "number",
+      "description": "Probability that a selected message is lost",
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "default": 1
+    },
+    "selectiveSelectionSeed": {
+      "type": "integer",
+      "description": "Seed of the choice made by share (default: the seed of the function on its element)",
+      "minimum": 0
+    },
+    "selectiveNeedsASelector": {
+      "anyOf": [
+        {
+          "required": [
+            "topics"
+          ]
+        },
+        {
+          "required": [
+            "signals"
+          ]
+        },
+        {
+          "required": [
+            "kinds"
+          ]
+        },
+        {
+          "required": [
+            "share"
+          ]
+        }
+      ]
+    },
+    "selectivePerNeedsAShare": {
+      "if": {
+        "required": [
+          "per"
+        ]
+      },
+      "then": {
+        "required": [
+          "share"
+        ]
+      }
+    },
     "fixed": {
       "title": "FixedDropFunction",
       "type": "object",
@@ -143,6 +235,50 @@
         }
       ]
     },
+    "selective": {
+      "title": "SelectiveDropFunction",
+      "type": "object",
+      "description": "Loses the messages that pass every selector given (at least one), with probability rate; the element stays in service",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "selective"
+        },
+        "topics": {
+          "$ref": "#/definitions/selectiveTopics"
+        },
+        "signals": {
+          "$ref": "#/definitions/selectiveSignals"
+        },
+        "kinds": {
+          "$ref": "#/definitions/selectiveKinds"
+        },
+        "share": {
+          "$ref": "#/definitions/selectiveShare"
+        },
+        "per": {
+          "$ref": "#/definitions/selectivePer"
+        },
+        "rate": {
+          "$ref": "#/definitions/selectiveRate"
+        },
+        "selection_seed": {
+          "$ref": "#/definitions/selectiveSelectionSeed"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/definitions/selectiveNeedsASelector"
+        },
+        {
+          "$ref": "#/definitions/selectivePerNeedsAShare"
+        }
+      ]
+    },
     "combined": {
       "title": "CombinedDropFunction",
       "type": "object",
@@ -210,6 +346,9 @@
           "$ref": "#/definitions/outage_repair"
         },
         {
+          "$ref": "#/definitions/selective"
+        },
+        {
           "$ref": "#/definitions/combined"
         }
       ]
@@ -231,6 +370,10 @@
     {
       "title": "OutageRepairDropFunction",
       "$ref": "#/definitions/outage_repair"
+    },
+    {
+      "title": "SelectiveDropFunction",
+      "$ref": "#/definitions/selective"
     },
     {
       "title": "CombinedDropFunction",
@@ -413,6 +556,65 @@
             "rate"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "The drop function selective for a while, laid over the drop function of the element",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "selective_loss"
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if not given",
+              "exclusiveMinimum": 0
+            },
+            "topics": {
+              "$ref": "#/definitions/selectiveTopics"
+            },
+            "signals": {
+              "$ref": "#/definitions/selectiveSignals"
+            },
+            "kinds": {
+              "$ref": "#/definitions/selectiveKinds"
+            },
+            "share": {
+              "$ref": "#/definitions/selectiveShare"
+            },
+            "per": {
+              "$ref": "#/definitions/selectivePer"
+            },
+            "rate": {
+              "$ref": "#/definitions/selectiveRate"
+            },
+            "selection_seed": {
+              "$ref": "#/definitions/selectiveSelectionSeed"
+            }
+          },
+          "required": [
+            "type",
+            "pattern"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "$ref": "#/definitions/selectiveNeedsASelector"
+            },
+            {
+              "$ref": "#/definitions/selectivePerNeedsAShare"
+            }
+          ]
         },
         {
           "type": "object",
