@@ -25,6 +25,12 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface& dynawo_interface, double start_time = 0);
 
         /**
+         * Handler of a session without a power system simulator: a command that addresses the simulator is refused.
+         * The tests of the commands of the information flow model use it.
+         */
+        explicit ScenarioHandler(InformationFlowModel& information_flow_model, double start_time = 0);
+
+        /**
          * Apply a scenario based on a JSON scenario
          * If mode is set to Validate, the JSON is parsed (checking for errors), but not actually implemented
          * If mode is set to Execute, it is parsed and actually implemented
@@ -40,9 +46,13 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         }
 
     private:
-        Broker& broker_;
+        ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface* dynawo_interface, double start_time);
+
+        /** The power system simulator; throws std::invalid_argument in a session without one. */
+        DynawoInterface& dynawoInterface() const;
+
         InformationFlowModel& information_flow_model_;
-        DynawoInterface& dynawo_interface_;
+        DynawoInterface* dynawo_interface_;
         double start_time_;
 };
 

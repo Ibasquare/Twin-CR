@@ -36,3 +36,24 @@ target_link_libraries(scenariohandler PUBLIC
     dynawointerface
     informationflowmodel
     )
+
+# Tests of the commands of the information flow model, on the real handler and the real model (tests/). They run
+# with the other model tests (`make ifm-tests`, label ifm), without NATS, ClickHouse or Dynawo: tests/TestDoubles.cpp
+# stands for the three classes that would reach them.
+if(ORCHESTRATOR_BUILD_TESTS)
+    include(GoogleTest)
+    set(SCENARIO_HANDLER_TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    set(IFM_MODELS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../ifm-models)
+    add_executable(ifm_test_scenario_handler
+        ${SCENARIO_HANDLER_TESTS_DIR}/test_scenario_handler.cpp
+        ${SCENARIO_HANDLER_TESTS_DIR}/TestDoubles.cpp
+        ${IFM_MODELS_DIR}/Register.cpp
+    )
+    target_include_directories(ifm_test_scenario_handler PRIVATE ${SCENARIO_HANDLER_TESTS_DIR} ${IFM_MODELS_DIR})
+    target_link_libraries(ifm_test_scenario_handler PRIVATE scenariohandler GTest::gtest_main)
+    gtest_discover_tests(ifm_test_scenario_handler TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+    if(TARGET ifm-tests)
+        add_dependencies(ifm-tests ifm_test_scenario_handler)
+    endif()
+    set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} ifm_test_scenario_handler PARENT_SCOPE)
+endif()

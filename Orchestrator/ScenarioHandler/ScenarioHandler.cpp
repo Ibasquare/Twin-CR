@@ -87,7 +87,17 @@ Command stringToCommand(const std::string& name) {
 }  // namespace
 
 ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface& dynawo_interface, double start_time) :
-broker_(Broker::get()),
+ScenarioHandler(information_flow_model, &dynawo_interface, start_time) {}
+
+ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, double start_time) :
+ScenarioHandler(information_flow_model, nullptr, start_time) {}
+
+DynawoInterface& ScenarioHandler::dynawoInterface() const {
+    if (!dynawo_interface_) throw std::invalid_argument("This command addresses the power system simulator, and the session has none");
+    return *dynawo_interface_;
+}
+
+ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface* dynawo_interface, double start_time) :
 information_flow_model_(information_flow_model),
 dynawo_interface_(dynawo_interface),
 start_time_(start_time) {
@@ -231,7 +241,7 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                 double value = scenario["value"];
                 std::string attribute = scenario["attribute"];
                 std::string topic = "GameMaster";
-                std::string command_id = dynawo_interface_.getInputFromIidm(iidm_id, attribute);
+                std::string command_id = dynawoInterface().getInputFromIidm(iidm_id, attribute);
 
                 auto control_signal = ActualControl(command_id, value, t_start, topic);
 
@@ -244,7 +254,7 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                 double value = scenario["value"];
                 std::string attribute = scenario["attribute"];
                 std::string topic = "GameMaster";
-                std::string command_id = dynawo_interface_.getInputFromDynamicModel(dynamic_model, attribute);
+                std::string command_id = dynawoInterface().getInputFromDynamicModel(dynamic_model, attribute);
 
                 auto control_signal = ActualControl(command_id, value, t_start, topic);
 
@@ -256,15 +266,15 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                 std::string dynamic_model = scenario["dynamic_model"];
                 std::string attribute = scenario["attribute"];
                 double multiplier_increase = scenario["multiplier_increase"];
-                std::string command_id = dynawo_interface_.getInputFromDynamicModel(dynamic_model, attribute);
+                std::string command_id = dynawoInterface().getInputFromDynamicModel(dynamic_model, attribute);
 
                 if (mode == Mode::Execute) {
                     if (t_start <= Orchestrator::get().getCurrentTime() && Orchestrator::get().isMainThread()) {
-                        dynawo_interface_.scaleMultiplierBy(command_id, multiplier_increase);
+                        dynawoInterface().scaleMultiplierBy(command_id, multiplier_increase);
                     } else {
                         Orchestrator::get().scheduleEvent(
                             t_start,
-                            makeCallback<&DynawoInterface::scaleMultiplierBy>(&dynawo_interface_, command_id, multiplier_increase)
+                            makeCallback<&DynawoInterface::scaleMultiplierBy>(&dynawoInterface(), command_id, multiplier_increase)
                         );
                     }
                 }
@@ -277,15 +287,15 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                 std::string iidm_id = scenario["iidm_id"];
                 std::string attribute = scenario["attribute"];
                 double multiplier_increase = scenario["multiplier_increase"];
-                std::string command_id = dynawo_interface_.getInputFromIidm(iidm_id, attribute);
+                std::string command_id = dynawoInterface().getInputFromIidm(iidm_id, attribute);
 
                 if (mode == Mode::Execute) {
                     if (t_start <= Orchestrator::get().getCurrentTime() && Orchestrator::get().isMainThread()) {
-                        dynawo_interface_.scaleMultiplierBy(command_id, multiplier_increase);
+                        dynawoInterface().scaleMultiplierBy(command_id, multiplier_increase);
                     } else {
                         Orchestrator::get().scheduleEvent(
                             t_start,
-                            makeCallback<&DynawoInterface::scaleMultiplierBy>(&dynawo_interface_, command_id, multiplier_increase)
+                            makeCallback<&DynawoInterface::scaleMultiplierBy>(&dynawoInterface(), command_id, multiplier_increase)
                         );
                     }
                 }
@@ -385,16 +395,16 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
             case Command::AddDslSubscription: {
                 std::string id = scenario["id"];
                 if (mode == Mode::Execute) {
-                    broker_.add_dsl_subscription(id);
+                    Broker::get().add_dsl_subscription(id);
                 }
                 break;
             }
             case Command::AddDslSubscriptionFromIidm: {
                 std::string iidm_id = scenario["iidm_id"];
                 std::string attribute = scenario["attribute"];
-                std::string output_id = dynawo_interface_.getOutputFromIidm(iidm_id, attribute);
+                std::string output_id = dynawoInterface().getOutputFromIidm(iidm_id, attribute);
                 if (mode == Mode::Execute) {
-                    broker_.add_dsl_subscription(output_id);
+                    Broker::get().add_dsl_subscription(output_id);
                 }
                 reply["reply"] = output_id;
                 break;
@@ -402,16 +412,16 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
             case Command::RemoveDslSubscription: {
                 std::string id = scenario["id"];
                 if (mode == Mode::Execute) {
-                    broker_.remove_dsl_subscription(id);
+                    Broker::get().remove_dsl_subscription(id);
                 }
                 break;
             }
             case Command::RemoveDslSubscriptionFromIidm: {
                 std::string iidm_id = scenario["iidm_id"];
                 std::string attribute = scenario["attribute"];
-                std::string output_id = dynawo_interface_.getOutputFromIidm(iidm_id, attribute);
+                std::string output_id = dynawoInterface().getOutputFromIidm(iidm_id, attribute);
                 if (mode == Mode::Execute) {
-                    broker_.remove_dsl_subscription(output_id);
+                    Broker::get().remove_dsl_subscription(output_id);
                 }
                 reply["reply"] = output_id;
                 break;
