@@ -10,6 +10,7 @@ co-simulation of power systems.
 // The PSCC 2026 national case needs about 500 000 signals/s through paths of ~5 elements, i.e. a few million
 // element applications per second. Run: ./ifm_bench_functions
 
+#include "CommunicationLinks.h"
 #include "ContingencyPatterns.h"
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
@@ -30,6 +31,11 @@ struct BenchInfo : public InformationReceived {
     int constexpr getType() const override { return -1; }
     double getTime() const override { return time_received; }
     void serialize(ClickHouseBinaryBuffer&) const override {}
+};
+
+/** A link of the core given a drop function directly (no registry, no orchestrator). */
+struct BenchLink : public CommunicationLink {
+    explicit BenchLink(std::shared_ptr<DropFunction> function) : CommunicationLink("SUBSTATION_12", "SCADA", "bench") { drop_function_ = std::move(function); }
 };
 
 template <class F>
@@ -140,6 +146,32 @@ int main() {
                                std::make_shared<ifm::OutageRepairDrop>(OutageRepairProcess(ShiftedDistribution::fixed(8.0), ShiftedDistribution::fixed(2.0), 22, 0.0, true, 0.0)),
                                0.0, 500.0, "periodic_outage", 0.0);
     bench("Pattern periodic_outage over the WAN drops", [&](double t) { return periodic.apply(t) ? 1.0 : 0.0; });
+
+    // Drop functions as an element applies them: a link of the core with the function, and a measurement or a control
+    // through CommunicationElement::apply (the whole path of an element without delay or corruption function).
+    const auto wan_drops = [](uint64_t seed) {
+        std::vector<std::shared_ptr<DropFunction>> drops;
+        drops.push_back(std::make_shared<ifm::GilbertElliottDrop>(GilbertElliottProcess(3600.0, 0.5, TimeFunction(1e-6), TimeFunction(0.7), seed)));
+        drops.push_back(std::make_shared<ifm::OutageRepairDrop>(
+            OutageRepairProcess(ShiftedDistribution::exponential(1e7), ShiftedDistribution::lognormal(300.0, 150.0), seed + 1)));
+        return std::make_shared<ifm::CombinedDrop>(std::move(drops));
+    };
+    const auto tm = tase2::Tase2Extension("id", tase2::SignalisationType::TM, tase2::CAUSE_SPONTANEOUS, tase2::QUALITY_VALIDITY_GOOD, false);
+    MeasurementReceived element_measurement(MeasurementSent("SUBSTATION_12_BAY_1_P_value", Value(100.0), 0.0, "SCADA", {}, "substation_12", tm), 0.0);
+    ControlReceived element_control(ControlSent("SUBSTATION_12_BAY_1_breaker", Value(true), 0.0, "SUBSTATION_12", {}, "SCADA", std::nullopt), 0.0);
+    auto element_drop = [&](const char* name, std::shared_ptr<DropFunction> function, bool control = false) {
+        BenchLink link(std::move(function));
+        if (control) {
+            bench(name, [&](double t) { element_control.time_received = t; return link.apply(element_control) ? 1.0 : 0.0; });
+        } else {
+            bench(name, [&](double t) { element_measurement.time_received = t; return link.apply(element_measurement) ? 1.0 : 0.0; });
+        }
+    };
+    element_drop("Element: random drop 1 %", std::make_shared<ifm::TimeVaryingRandomDrop>(TimeFunction(0.01), 23));
+    element_drop("Element: random drop 1 %, a control", std::make_shared<ifm::TimeVaryingRandomDrop>(TimeFunction(0.01), 23), true);
+    element_drop("Element: WAN profile combined drops", wan_drops(24));
+    element_drop("Element: packet_loss over the WAN drops",
+                 std::make_shared<ifm::WindowedDrop>(wan_drops(26), std::make_shared<ifm::TimeVaryingRandomDrop>(TimeFunction(0.01), 28), 0.0, 500.0, "packet_loss", 0.0));
 
     // Corruption functions. Sixty-four measurements with their own identifiers cross the function in turn; the first
     // row is the loop alone (no function), to subtract from the others.
