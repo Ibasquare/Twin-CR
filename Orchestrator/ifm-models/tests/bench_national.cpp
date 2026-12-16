@@ -88,6 +88,7 @@ struct Scenario {
     bool spread = false; // every link is told the coupling step only: simulated with arrivals spread over the step
     int corrupted_links = 0; // number of RTU links whose signals are falsified from t = 5 s (0: none)
     bool contingency = false; // they are falsified by integrity contingencies, sent at t = 5 s as a live command and removed at their end
+    bool stall = false; // the live command is a stall of 10 s (the links forward nothing and keep what their buffer holds) instead of a flood
 };
 
 Function make(const json& config, uint64_t seed) {
@@ -239,10 +240,11 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     const int steps = static_cast<int>(seconds / period);
     for (int k = 0; k < steps; k++) {
         const double t = k * period;
-        if (s.live && k == 5) {  // the trainer applies the named DDoS pattern for 10 s, without restating the links
+        if (s.live && k == 5) {  // the trainer applies the named DDoS pattern, or a stall, for 10 s, without restating the links
             auto begin = std::chrono::steady_clock::now();
             for (size_t r = 0; r < live_configs.size(); r++) {
                 json command = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 0.0}, {"duration", 10.0}};
+                if (s.stall) command = {{"type", "pattern"}, {"pattern", "stall"}, {"duration", 10.0}};
                 if (!rtu_links[r]->reconfigure(command, live_configs[r], t, true)) std::abort();
             }
             live_us_per_command = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() * 1e6 / static_cast<double>(live_configs.size());
@@ -341,6 +343,9 @@ std::vector<Scenario> scenarios() {
         {"tree-queue-steady", "tree, every RTU and ARP link a queue in steady state", true, false, rtu_queue, arp_queue, nullptr, 0, false, true},
         {"tree-queue-steady-flood", "same, 600 RTU links flooded by a live command at t = 5 s and simulated meanwhile", true, false, rtu_queue_backlog, arp_queue, nullptr, 600, true, true},
         {"star-queue-contingency", "star, queue on every RTU link, the signals of 600 of them falsified by integrity contingencies sent at t = 5 s", false, false, rtu_queue, nullptr, nullptr, 0, false, false, false, 600, true},
+        {"star-queue-live-stall", "star, queue with a 2 s buffer on every RTU link, 600 of them stalled for 10 s by a live command at t = 5 s", false, false, rtu_queue_backlog, nullptr, nullptr, 600, true, false, false, 0, false, true},
+        {"tree-queue-steady-stall", "tree, queues in steady state, 600 RTU links stalled for 10 s by a live command at t = 5 s and simulated meanwhile", true, false, rtu_queue_backlog, arp_queue, nullptr, 600, true, true, false, 0, false, true},
+        {"tree-queue-spread-stall", "tree, arrivals spread over the step, 600 RTU links stalled for 10 s by a live command at t = 5 s", true, false, rtu_queue_backlog, arp_queue, nullptr, 600, true, false, true, 0, false, true},
     };
 }
 

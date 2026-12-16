@@ -649,6 +649,19 @@ TEST(Stall, CombinesWithAFlood) {
     }
 }
 
+TEST(Stall, AFloodSentDuringItDoesNotEndIt) {
+    // Stalled from t = 20 to t = 25; at t = 22 a flood at 80 % of the capacity starts. At t = 24 it has brought 1.6 s
+    // of work, which the server takes up at t = 25, before the message that arrived behind it
+    json description = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}};
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("stall", {{"duration", 5}}), 20.0);
+    EXPECT_NEAR(21.0 + delayAt(*q, 21.0), 25.0 + 0.01, 1e-9);
+    sendCommand(*q, description, pattern("ddos", {{"intensity", 0.8}, {"ramp", 0}, {"duration", 30}}), 22.0);
+    EXPECT_EQ(q->state(22.0).at("paused_until"), 25.0);
+    EXPECT_NEAR(24.0 + delayAt(*q, 24.0), 25.0 + 1.6 + 0.01, 1e-9);   // behind the work of the flood
+    EXPECT_NEAR(q->state(24.0).at("background_backlog_seconds").get<double>(), 1.6, 1e-9);
+}
+
 TEST(Stall, CombinesWithAFloodInBurstsAndWithALatency) {
     // A latency of 0.2 s from t = 10 on, bursts of flood at twice the capacity for 1 s every 4 s from t = 12 on, and a
     // stall from t = 20 to t = 24, over a whole period of the bursts: none ends another
