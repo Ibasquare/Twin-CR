@@ -600,14 +600,18 @@ stall:
 A stall works on a queue with any number of servers, which all pause, and with any `duration`. A flood in force
 during the stall (`ddos`, `pulsed_flood`) keeps arriving: its backlog grows faster, fills the buffer, and is served
 from the end before the messages behind it. A `stall` sent during a stall takes its place: the first one ends at the
-command.
+command and the new one starts there, so what the element holds leaves at the new end.
 
-`clear` ends a stall at once: the servers work again from that instant, first on what the element holds. The delivery
-time of a message is fixed when the element processes it, so the messages already held at the `clear` are delivered
-at the end that the stall had, after the messages that arrived behind them; the delays of the messages that follow
-the `clear` are those of a queue that started again at that instant. For the same reason a message that the element
-processed before it received the stall keeps its delivery time. During a stall the state of the queue gives its end
-as `paused_until`.
+The element holds the messages that wait for the end of a stall: their delivery time is set when the stall is over,
+not when they arrive. At the end of the stall they leave at the times they would have had without holding. `clear`
+ends a stall at once: the servers work again from that instant, and what the element holds leaves first, in its
+order, each message after the work ahead of it and before the messages that arrive after the `clear`. A shorter or a
+longer stall sent during the stall moves their departure in the same way, and so does a `clear` of the whole network.
+When a held message leaves, the integrity functions of the element act on it as they are at that time, and it goes on
+along its path. If the `delay_function` of the element is replaced (a function of another type, or a queue with
+`"reset": true`), what it held leaves at the command. A message that the element processed before it received the stall keeps its delivery time.
+During a stall the state of the queue gives its end as `paused_until`, and the state of the element gives the number
+of messages it holds as `held_messages`; the held messages are part of the dump of the model.
 
 On a queue in steady state the element is simulated from the command until what the stall held has left. With
 `coupling_step` the messages that a step sends at its end are held when that step lies in the stall

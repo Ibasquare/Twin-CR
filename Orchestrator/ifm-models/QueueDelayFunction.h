@@ -88,8 +88,11 @@ co-simulation of power systems.
  * arriving and fills the buffer. The queue follows the clock of its servers, which stops during a pause
  * (ServerPauses): a queue without a pause does nothing of this. A delivery time that the queue has given cannot move:
  * a message that it processed before it knew of the pause keeps its time, its work staying ahead of what arrives
- * during the pause, and so does a message held when a pause is ended early. An element in steady state is simulated
- * from the command that brings the pause until what was held has left.
+ * during the pause. A message whose work waits for a pause that is not over is held instead, when the owner of the
+ * queue can keep it (setHolding(), on for the elements of a network): its time is given when the pause is over, by
+ * release(), so a pause ended early, shortened or lengthened moves it as it moves the messages that arrive later. At
+ * the natural end it is the time that a queue that does not hold gives. An element in steady state is simulated from
+ * the command that brings the pause until what was held has left.
  *
  * Message sizes. 'message_sizes_bytes' gives a size per class of message; a class is a TASE.2 signalisation type
  * ("TS", "TC", "TVC", "TM", "CG") or a kind ("measurement", "control"). A message takes the size of its signalisation

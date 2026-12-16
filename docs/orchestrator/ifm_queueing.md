@@ -281,15 +281,22 @@ the same number of messages as without `coupling_step`, to one or two messages.
 An element in steady state (section 1.7) is simulated from the command that brings the pause until what was held has
 left, then goes back to its steady state and keeps nothing of the pause.
 
-**A delivery time that the queue has given does not move.** Two cases follow from it:
+**A delivery time that the queue has given does not move, and the queue does not give one that waits for a pause.**
 
 - A message that the element processed before it received the pause keeps its delivery time, also when that time
   falls in the pause. Its work stays ahead of what arrives during the pause.
+- A message whose work meets a pause that is not over at the latest send time the queue has seen is held: it counts
+  in the buffer and takes its place in the schedule of the servers like any message, and only its delivery time stays
+  open. The element keeps it and asks the queue again at the end of the pause (`release()`). At the natural end the
+  time is, to the last bit, the one that a queue that does not hold gives at once.
 - A pause can be ended early, by `"pause": null` in an `update` or by the pattern `clear`. The servers work again
-  from that instant, first on what the element holds, then on what arrives. The messages that were held when the pause
-  was ended keep the delivery time they were given for its first end: they reach the next element then, after
-  messages that arrived behind them. The queue counts their work from the instant the pause is ended, so the delays of
-  the messages that follow are those of a queue that started again at that instant.
+  from that instant, first on what the element holds, then on what arrives. The held messages leave in their order,
+  each after the work ahead of it and before the messages that arrive after the end, as from a queue whose pause ended
+  at that instant; a new pause sent during the pause moves them in the same way. When the element leaves the
+  messages, it applies its integrity functions as they are then and passes each one on along its path.
+
+The queue holds only when its owner asks for it (`setHolding()`): the elements of a network do, a queue used on its
+own (the benchmarks) does not and gives every time at once.
 
 A description has one pause. A new one sent while a pause is in progress ends it at the command and starts at its own
 `start`, or at the command when `start` is earlier. `state()` gives `paused_until` during a pause, and `busy_until` is
@@ -348,6 +355,8 @@ then the instant at which the servers will have done the work they hold.
 | Pause, out-of-order arrivals | 2000 messages, every other one 0.4 s late, around a pause of 3 s | plain schedule with the pause reserved as a busy period | 1e-9 |
 | Pause under a flood | 80 % of the capacity, pause of 5 s that ends while the flood is still in force, 3 s buffer; start between two steps of the integration | backlog 0.8 s per second of pause, full buffer, drained at 0.2 s per second | 1e-9; one step of the integration |
 | Pause ended early | `"pause": null` in the middle; a pause replaced; a pause not started given up | servers busy from that instant with what was held; computed delays | 1e-9 |
+| Pause, held messages | the link above and eight other queues (three servers, spread arrivals, steady state, steady state with spread arrivals, flood with a buffer, message buffer, batches, out-of-order arrivals); a pause that ends by itself, ended by `clear`, shortened, lengthened, given with a delay; messages whose work ends before a later pause | at the end, the same queue that does not hold; otherwise a queue that does not hold, whose pause ended at that instant (out-of-order arrivals: the losses and the times of what is not held); held messages in the dump | exact at the end; 1e-9 |
+| Pause, held messages on a network | a link of the 4-bus network under the event loop: end of the stall, `clear` of the link and of the network, a shorter and a longer stall, a stall that starts after the command, a measurement and a command held by a node, two elements in a row, an integrity contingency at the departure, dump and restart, another delay function, a command from another thread, an RTU that keeps a state | the times of a queue that does not hold; computed times; nothing left armed | exact; 1e-9 |
 | After a pause | 7000 Poisson arrivals, exponential service, pause of 3 s | the same queue without a pause, once what was held has left; nothing kept | 1e-9 |
 | Pause, history | 60 s of pause at 1000 messages/s with a 500-message buffer; out-of-order arrivals around two pauses with and without forgetting | at most 2500 entries kept; same delivery times | exact; 1e-9 |
 | Pause, spread arrivals | the link above with `coupling_step`, 20 seeds | no loss before, 168 messages held to within 2, every message lost while the buffer is full; each held message leaves after the end, behind the work ahead of it | 3 services |
