@@ -142,16 +142,17 @@
         {
             "id": "selective_loss",
             "label": "Selective loss",
-            "help": "Only the selected messages are lost: those of some sources, some signals or some kinds, or of a share of the sources. Give at least one of them. The element stays in service.",
+            "help": "Only the selected messages are lost: those of some sources, destinations, signals or kinds, or of a share of them. Give at least one. A command has the topic of its sender (HMI): select the commands of some substations by their destination. The element stays in service.",
             "pattern": "selective_loss",
             "functionKey": "drop_function",
             "elementKinds": ["node", "edge"],
             "parameters": [
                 { "name": "topics", "label": "Sources (topics)", "type": "list", "optional": true, "placeholder": "all; a comma between two, * for any text" },
+                { "name": "destinations", "label": "Destinations", "type": "list", "optional": true, "placeholder": "all; a comma between two, * for any text" },
                 { "name": "signals", "label": "Signals", "type": "list", "optional": true, "placeholder": "all; a comma between two, * for any text" },
                 { "name": "kinds", "label": "Kinds", "type": "list", "optional": true, "choices": ["analogue", "status", "control"], "placeholder": "all" },
                 { "name": "share", "label": "Share", "type": "double", "optional": true, "exclusiveMin": 0, "max": 1, "placeholder": "all" },
-                { "name": "per", "label": "Share of the", "type": "choice", "optional": true, "choices": ["", "signal"], "choiceLabels": ["sources", "signals"] },
+                { "name": "per", "label": "Share of the", "type": "choice", "optional": true, "choices": ["", "destination", "signal"], "choiceLabels": ["sources", "destinations", "signals"] },
                 { "name": "rate", "label": "Loss probability", "type": "double", "optional": true, "exclusiveMin": 0, "max": 1, "placeholder": "1" }
             ]
         },

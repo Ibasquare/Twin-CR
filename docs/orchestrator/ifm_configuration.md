@@ -120,33 +120,46 @@ Details: [ifm_queueing.md](ifm_queueing.md); steady state and spread arrivals in
 | `random` | `value`: loss probability, constant or time function | when the rate is constant and at least 0.99 |
 | `gilbert_elliott` | `mean_good_duration`, `mean_bad_duration`, `p_loss_good` (default 0), `p_loss_bad` (default 1), `start_bad` (default false) | never |
 | `outage_repair` | `up_duration`, `down_duration` (distributions of section 4), `first_transition_at`, `start_up` (default true) | while down |
-| `selective` | `topics`, `signals`, `kinds`, `share` (at least one of the four), `per` (`topic` or `signal`, default `topic`), `rate` (default 1), `selection_seed` | never |
+| `selective` | `topics`, `destinations`, `signals`, `kinds`, `share` below 1 (at least one of the five), `per` (`topic`, `destination` or `signal`, default `topic`), `rate` (default 1), `selection_seed` (default 0) | never |
 | `combined` | `functions`: a list of drop functions | when one of them reports it |
 | `pattern` | see section 7.2 | only in a command |
 
 `"relative_times": true` is accepted by `random`, `gilbert_elliott` and `outage_repair` (section 6). An element that
 becomes available again triggers the general interrogation of the paths through it.
 
-`selective` loses only the messages that pass every selector given: those of some sources (`topics`, the topic of a
-message being its source), of some signals (`signals`), of some kinds (`kinds`: `analogue`, `status`, `control`;
-default all three), or of a `share` of the sources. The selectors have the words, the meaning and the checks of the
-selection of an integrity function (section 5.2): `*` stands for any text, and the general interrogation is never
-selected. With `share`, a source is in or out as a whole for the whole run, chosen from its topic and a seed, not by
-a draw per message; with `"per": "signal"` the choice is made per signal, and an integrity function with the same
-`share` and `selection_seed` chooses the same signals. The seed is that of the function on its element, or
-`selection_seed` when given. `rate` is the probability that a selected message is lost: 1 loses every one, below 1
-each selected message is drawn from the function's own random stream, and a message that is not selected takes no
-draw. The element stays in service. A description with none of `topics`, `signals`, `kinds`, `share` is refused (it
-would be `random`), and so is `per` without `share`.
+`selective` loses only the messages that pass every selector given: those of some topics (`topics`), of some
+destinations (`destinations`), of some signals (`signals`), of some kinds (`kinds`: `analogue`, `status`, `control`;
+default all three), or of a `share` of them. `signals`, `topics` and `kinds` have the words, the meaning and the
+checks of the selection of an integrity function (section 5.2): `*` stands for any text, and the general
+interrogation is never selected.
+
+The topic of a measurement is its source, so `topics` selects the measurements of some substations. The topic of a
+command is its sender, and every command of the HMI or of a scenario has the topic `HMI`: the commands sent to some
+substations are selected by `destinations`, the name of the element a message is sent to.
+
+With `share`, a topic is in or out as a whole for the whole run, chosen from its name and `selection_seed`, not by a
+draw per message; with `"per": "destination"` the choice is made per destination (a share of the substations for the
+commands), with `"per": "signal"` per signal. The choice depends on nothing else: the same `share` chooses the same
+names on every element and each time it is sent, and a larger share keeps the names of a smaller one. The two
+elements of a path, or the two directions of a link, given the same share then lose the same sources. Another
+`selection_seed` chooses other names; with `"per": "signal"`, an integrity function with the same `share` and
+`selection_seed` chooses the same signals.
+
+`rate` is the probability that a selected message is lost: 1 loses every one, below 1 each selected message is drawn
+from the function's own random stream, and a message that is not selected takes no draw. The element stays in
+service. A description that selects every message is refused (none of `topics`, `destinations`, `signals`, `kinds`
+and no `share` below 1: it would be `random`), and so are `per` or `selection_seed` without `share`.
 
 ```json
 {"type": "selective", "kinds": ["control"]}
+{"type": "selective", "kinds": ["control"], "share": 0.3, "per": "destination"}
 {"type": "selective", "topics": ["substation_*"], "share": 0.2, "rate": 0.5}
 ```
 
-The first loses every command that crosses the element, the second half of the messages of one substation in five.
-A message is tested on its kind first, then on its topic, then on its identifier, and hashed only when a share needs
-it. A `combined` function may hold a `selective` one with other drop functions.
+The first loses every command that crosses the element, the second the commands sent to three substations in ten,
+the third half of the measurements of one substation in five. A message is tested on its kind first, then on its
+destination, its topic and its identifier, and hashed only when a share needs it. A `combined` function may hold a
+`selective` one with other drop functions.
 
 Details: [ifm_stochastic_processes.md, section 2.4](ifm_stochastic_processes.md#24-drop-functions).
 
@@ -384,7 +397,7 @@ until cleared) are in seconds from the moment the command takes effect.
 | `drop_function` | `flapping` | `mean_up` (default 20), `mean_down` (default 5) | alternating outages |
 | `drop_function` | `periodic_outage` | `down`, `period` (mandatory), `cycles` | out of service for `down` seconds at the start of every `period`, element unavailable meanwhile |
 | `drop_function` | `packet_loss` | `rate` (mandatory, in ]0, 1]), `mean_burst` | random or bursty loss |
-| `drop_function` | `selective_loss` | `topics`, `signals`, `kinds`, `share` (at least one of the four), `per`, `rate` (default 1), `selection_seed`: those of the drop function `selective` (section 5.1) | only the selected messages are lost; the element stays in service |
+| `drop_function` | `selective_loss` | `topics`, `destinations`, `signals`, `kinds`, `share` below 1 (at least one of the five), `per`, `rate` (default 1), `selection_seed`: those of the drop function `selective` (section 5.1) | only the selected messages are lost; the element stays in service |
 | `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5), `recovery` | background load of the queue, as a multiple of its capacity; single server |
 | `delay_function` | `pulsed_flood` (alias `pulsed_ddos`) | `period` (mandatory), `duty` (default 0.5), `intensity` (default 3), `ramp` (default 0) | background load of the queue in bursts: `intensity` times its capacity for a share `duty` of every `period`; single server |
 | `delay_function` | `stall` | `duration` (mandatory) | the servers of the queue pause: it forwards nothing, keeps what its buffer holds and delivers it from the end on |
@@ -671,7 +684,7 @@ function.
 | `random` | `drop_rate` when it varies with time; else empty |
 | `gilbert_elliott` | `state` (`good` or `bad`), `next_transition`, `stationary_loss_probability` |
 | `outage_repair` | `state` (`up` or `down`), `next_transition`, `availability` |
-| `selective` | the selectors as given, `selected` (the messages it selected) and `lost` (those it lost) |
+| `selective` | the selectors as given, `selected` (the messages it selected) and `lost` (those of them it lost; a message that another drop function of the element loses as well is counted) |
 | a drop pattern | `pattern`, `from`, `to` (absent for a pattern without an end) and, under `base`, the state of the function it is laid over; for `selective_loss`, under `overlay`, the state of its `selective` function |
 | `combined` | `functions`: the state of each of its functions |
 | an integrity function | section 5.2 |

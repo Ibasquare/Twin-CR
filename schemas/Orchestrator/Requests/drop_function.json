@@ -6,7 +6,16 @@
   "definitions": {
     "selectiveTopics": {
       "type": "array",
-      "description": "Topics (sources) of the messages selected; '*' stands for any text",
+      "description": "Topics of the messages selected; '*' stands for any text. The topic of a measurement is its source; every command of the HMI or of a scenario has the topic HMI",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "selectiveDestinations": {
+      "type": "array",
+      "description": "Elements the messages selected are sent to (for a command, the substation); '*' stands for any text",
       "minItems": 1,
       "items": {
         "type": "string",
@@ -36,13 +45,14 @@
     },
     "selectiveShare": {
       "type": "number",
-      "description": "Share of the sources (per topic) or of the signals (per signal) selected, chosen from their names and a seed",
+      "description": "Share of the topics, of the destinations or of the signals (see per) selected, chosen from their names and selection_seed: the same on every element",
       "exclusiveMinimum": 0,
       "maximum": 1
     },
     "selectivePer": {
       "enum": [
         "topic",
+        "destination",
         "signal"
       ],
       "description": "What the share is taken over; needs share",
@@ -57,14 +67,20 @@
     },
     "selectiveSelectionSeed": {
       "type": "integer",
-      "description": "Seed of the choice made by share (default: the seed of the function on its element)",
-      "minimum": 0
+      "description": "Seed of the choice made by share; needs share",
+      "minimum": 0,
+      "default": 0
     },
     "selectiveNeedsASelector": {
       "anyOf": [
         {
           "required": [
             "topics"
+          ]
+        },
+        {
+          "required": [
+            "destinations"
           ]
         },
         {
@@ -80,14 +96,28 @@
         {
           "required": [
             "share"
-          ]
+          ],
+          "properties": {
+            "share": {
+              "exclusiveMaximum": 1
+            }
+          }
         }
       ]
     },
     "selectivePerNeedsAShare": {
       "if": {
-        "required": [
-          "per"
+        "anyOf": [
+          {
+            "required": [
+              "per"
+            ]
+          },
+          {
+            "required": [
+              "selection_seed"
+            ]
+          }
         ]
       },
       "then": {
@@ -246,6 +276,9 @@
         },
         "topics": {
           "$ref": "#/definitions/selectiveTopics"
+        },
+        "destinations": {
+          "$ref": "#/definitions/selectiveDestinations"
         },
         "signals": {
           "$ref": "#/definitions/selectiveSignals"
@@ -582,6 +615,9 @@
             },
             "topics": {
               "$ref": "#/definitions/selectiveTopics"
+            },
+            "destinations": {
+              "$ref": "#/definitions/selectiveDestinations"
             },
             "signals": {
               "$ref": "#/definitions/selectiveSignals"

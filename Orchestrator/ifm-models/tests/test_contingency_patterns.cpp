@@ -1246,9 +1246,9 @@ TEST(SelectiveLoss, DumpAndRestoreInTheMiddleOfTheWindowContinuesIdenticallyWith
 }
 
 TEST(SelectiveLoss, InvalidParametersAreRefusedWithWhatToWrite) {
-    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"rate", 0.5}}), true), "Pattern 'selective_loss': give at least one of 'topics', 'signals', 'kinds', 'share'"));
+    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"rate", 0.5}}), true), "Pattern 'selective_loss': give at least one of 'topics', 'destinations', 'signals', 'kinds', or a 'share' below 1"));
     EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"kinds", {"control"}}, {"source", "x"}}), true),
-                         "Pattern 'selective_loss': unknown parameter 'source' (delay, duration, topics, signals, kinds, share, per, rate, selection_seed)"));
+                         "Pattern 'selective_loss': unknown parameter 'source' (delay, duration, topics, destinations, signals, kinds, share, per, rate, selection_seed)"));
     EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"kinds", {"command"}}}), true), "Pattern 'selective_loss': unknown kind 'command'"));
     EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"share", 2}}), true), "Pattern 'selective_loss': 'share' must be in ]0, 1]"));
     EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"kinds", {"control"}}, {"rate", 0}}), true), "Pattern 'selective_loss': 'rate' must be in ]0, 1]"));

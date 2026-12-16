@@ -299,6 +299,11 @@ bool losesControl(DropFunction& f, const std::string& topic, const std::string& 
     return f.drops(control(id, t, topic), true);
 }
 
+/** Whether the function loses a command as the HMI or a scenario sends it: its topic is "HMI", whatever its destination. */
+bool losesCommandTo(DropFunction& f, const std::string& destination, const std::string& id = "C", double t = 1.0) {
+    return f.drops(ControlReceived(ControlSent(id, Value(true), t, destination, {}, "HMI", std::nullopt), t), true);
+}
+
 std::string refusal(const json& config) {
     try {
         makeDrop(config);
@@ -331,6 +336,40 @@ TEST(Selective, ByTopics) {
     EXPECT_FALSE(loses(*f, "XPL7", "A"));
     EXPECT_TRUE(losesControl(*f, "PL2", "B"));  // every kind by default
     EXPECT_TRUE(loses(*f, "PL2", "S", tase2::SignalisationType::TS));
+}
+
+TEST(Selective, ByDestinationsItLosesTheCommandsSentToSomeSubstations) {
+    auto f = makeDrop(selective({{"kinds", {"control"}}, {"destinations", {"substation_1", "PL*"}}}));
+    EXPECT_TRUE(losesCommandTo(*f, "substation_1"));
+    EXPECT_TRUE(losesCommandTo(*f, "PL7"));
+    EXPECT_FALSE(losesCommandTo(*f, "substation_10"));
+    EXPECT_FALSE(loses(*f, "substation_1", "A"));  // a measurement of that substation: not a control, and sent to SCADA
+    // The topic of a command is its sender: 'topics' cannot tell the substations apart
+    auto by_topic = makeDrop(selective({{"kinds", {"control"}}, {"topics", {"substation_1"}}}));
+    EXPECT_FALSE(losesCommandTo(*by_topic, "substation_1"));
+    // Without 'kinds' the measurements sent to a destination are selected as well
+    auto to_scada = makeDrop(selective({{"destinations", {"SCADA"}}}));
+    EXPECT_TRUE(loses(*to_scada, "substation_1", "A"));
+    EXPECT_FALSE(losesCommandTo(*to_scada, "substation_1"));
+}
+
+TEST(Selective, AShareOfTheDestinationsLosesTheCommandsOfThatShareOfTheSubstations) {
+    constexpr int kSubstations = 4000;
+    constexpr double kShare = 0.3;
+    auto f = makeDrop(selective({{"kinds", {"control"}}, {"share", kShare}, {"per", "destination"}}));
+    int lost = 0;
+    for (int k = 0; k < kSubstations; k++) {
+        const std::string substation = "substation_" + std::to_string(k);
+        const bool first = losesCommandTo(*f, substation);
+        for (int m = 0; m < 3; m++) ASSERT_EQ(losesCommandTo(*f, substation, "C" + std::to_string(m), 10.0 * m), first) << substation;
+        lost += first ? 1 : 0;
+    }
+    const double sigma = std::sqrt(kShare * (1 - kShare) / kSubstations);
+    EXPECT_NEAR(static_cast<double>(lost) / kSubstations, kShare, 4 * sigma);
+    // Per topic, the commands have one topic: all or none
+    auto per_topic = makeDrop(selective({{"kinds", {"control"}}, {"share", kShare}}));
+    const bool all = losesCommandTo(*per_topic, "substation_0");
+    for (int k = 1; k < 50; k++) ASSERT_EQ(losesCommandTo(*per_topic, "substation_" + std::to_string(k)), all);
 }
 
 TEST(Selective, BySignalsShortAndLongLists) {
@@ -383,7 +422,7 @@ TEST(Selective, AMessageMustPassEverySelectorGiven) {
 }
 
 TEST(Selective, TheGeneralInterrogationIsNeverSelected) {
-    for (const json& config : {selective({{"topics", {"*"}}}), selective({{"kinds", {"analogue", "status", "control"}}}), selective({{"share", 1.0}})}) {
+    for (const json& config : {selective({{"topics", {"*"}}}), selective({{"kinds", {"analogue", "status", "control"}}}), selective({{"destinations", {"*"}}, {"share", 1.0}})}) {
         auto f = makeDrop(config);
         EXPECT_FALSE(loses(*f, "substation_1", "CG", tase2::SignalisationType::CG)) << config.dump();
         ControlReceived cg(ControlSent("CG", Value(true), 1.0, "RTU", {}, "SCADA", extension(tase2::SignalisationType::CG)), 1.0);
@@ -429,18 +468,27 @@ TEST(Selective, AShareOfTheSignalsIsDecidedByTheIdentifier) {
     EXPECT_NEAR(static_cast<double>(lost) / kSignals, kShare, 4 * sigma);
 }
 
-TEST(Selective, TheSameSelectionSeedChoosesTheSameSourcesOnTwoElements) {
-    const auto chosen = [](const json& config, uint64_t seed) {
-        auto f = makeDrop(config, 0.0, nullptr, seed);
+TEST(Selective, AShareChoosesTheSameSourcesOnEveryElementAndAnotherSelectionSeedChoosesOthers) {
+    const auto chosen = [](const json& config, uint64_t seed, double now = 0.0) {
+        auto f = makeDrop(config, now, nullptr, seed);
         std::vector<bool> lost;
         for (int k = 0; k < 500; k++) lost.push_back(loses(*f, "substation_" + std::to_string(k), "A"));
         return lost;
     };
+    // Two elements of a path, or the two directions of a link, lose the same sources: the share is that of the path
+    const json without = selective({{"share", 0.5}});
+    EXPECT_EQ(chosen(without, 1), chosen(without, 2));
+    EXPECT_EQ(chosen(without, 1), chosen(selective({{"share", 0.5}, {"selection_seed", 0}}), 3));
     const json with_seed = selective({{"share", 0.5}, {"selection_seed", 7}});
     EXPECT_EQ(chosen(with_seed, 1), chosen(with_seed, 2));
-    const json without = selective({{"share", 0.5}});
-    EXPECT_NE(chosen(without, 1), chosen(without, 2));
+    EXPECT_NE(chosen(with_seed, 1), chosen(without, 1));
     EXPECT_NE(chosen(with_seed, 1), chosen(selective({{"share", 0.5}, {"selection_seed", 8}}), 1));
+    // A larger share on another element keeps the sources of the smaller one
+    const auto small = chosen(selective({{"share", 0.2}}), 1), large = chosen(selective({{"share", 0.6}}), 2);
+    for (size_t k = 0; k < small.size(); k++) ASSERT_TRUE(!small[k] || large[k]) << k;
+    // As a pattern too, on two elements and at two moments
+    const json pattern = {{"type", "pattern"}, {"pattern", "selective_loss"}, {"share", 0.5}, {"duration", 100}};
+    EXPECT_EQ(chosen(pattern, 1, 0.0), chosen(pattern, 2, 0.5));
 }
 
 TEST(Selective, PerSignalItChoosesTheSignalsAnIntegrityFunctionWithTheSameSeedChooses) {
@@ -528,9 +576,15 @@ TEST(Selective, DumpAndRestoreContinueIdenticallyWithTheCounters) {
 }
 
 TEST(Selective, WrongDescriptionsAreRefusedWithWhatToWrite) {
-    EXPECT_TRUE(contains(refusal(selective(json::object())), "give at least one of 'topics', 'signals', 'kinds', 'share'"));
+    EXPECT_TRUE(contains(refusal(selective(json::object())), "give at least one of 'topics', 'destinations', 'signals', 'kinds', or a 'share' below 1"));
+    EXPECT_TRUE(contains(refusal(selective({{"share", 1}})), "give at least one of"));  // a share of 1 selects everything
+    EXPECT_TRUE(contains(refusal(selective({{"share", 1}, {"rate", 0.2}})), "'random'"));
+    EXPECT_TRUE(contains(refusal(selective({{"kinds", {"control"}}, {"selection_seed", 3}})), "'selection_seed' says how the 'share' is chosen: give 'share' too"));
+    EXPECT_TRUE(contains(refusal(selective({{"destinations", json::array()}})), "'destinations' must not be empty"));
+    EXPECT_EQ(refusal(selective({{"share", 0.5}, {"per", "destination"}})), "");
+    EXPECT_EQ(refusal(selective({{"destinations", {"substation_*"}}})), "");
     EXPECT_TRUE(contains(refusal(selective({{"rate", 0.5}})), "'random'"));
-    EXPECT_TRUE(contains(refusal(selective({{"kinds", {"control"}}, {"topic", {"a"}}})), "unknown parameter 'topic' (topics, signals, kinds, share, per, rate, selection_seed)"));
+    EXPECT_TRUE(contains(refusal(selective({{"kinds", {"control"}}, {"topic", {"a"}}})), "unknown parameter 'topic' (topics, destinations, signals, kinds, share, per, rate, selection_seed)"));
     EXPECT_TRUE(contains(refusal(selective({{"kinds", "control"}})), "'kinds' must be a list of analogue, status, control"));
     EXPECT_TRUE(contains(refusal(selective({{"kinds", json::array()}})), "'kinds' must not be empty"));
     EXPECT_TRUE(contains(refusal(selective({{"kinds", {"command"}}})), "unknown kind 'command' (analogue, status, control)"));
@@ -541,7 +595,7 @@ TEST(Selective, WrongDescriptionsAreRefusedWithWhatToWrite) {
     EXPECT_TRUE(contains(refusal(selective({{"share", 0}})), "'share' must be in ]0, 1]"));
     EXPECT_TRUE(contains(refusal(selective({{"share", 1.5}})), "'share' must be in ]0, 1]"));
     EXPECT_TRUE(contains(refusal(selective({{"share", "half"}})), "'share' must be in ]0, 1]"));
-    EXPECT_TRUE(contains(refusal(selective({{"share", 0.5}, {"per", "source"}})), "'per' must be \"topic\""));
+    EXPECT_TRUE(contains(refusal(selective({{"share", 0.5}, {"per", "source"}})), "'per' must be \"topic\" (a source is in or out as a whole), \"destination\""));
     EXPECT_TRUE(contains(refusal(selective({{"kinds", {"control"}}, {"per", "signal"}})), "give 'share' too"));
     EXPECT_TRUE(contains(refusal(selective({{"kinds", {"control"}}, {"rate", 0}})), "'rate' must be in ]0, 1]"));
     EXPECT_TRUE(contains(refusal(selective({{"kinds", {"control"}}, {"rate", 1.5}})), "'rate' must be in ]0, 1]"));
@@ -549,7 +603,7 @@ TEST(Selective, WrongDescriptionsAreRefusedWithWhatToWrite) {
     EXPECT_TRUE(contains(refusal(selective({{"share", 0.5}, {"selection_seed", -1}})), "'selection_seed' must be a non-negative integer"));
     EXPECT_TRUE(contains(refusal(selective({{"share", 0.5}, {"selection_seed", 1.5}})), "'selection_seed' must be a non-negative integer"));
     EXPECT_EQ(refusal(selective({{"kinds", {"control"}}})), "");
-    EXPECT_EQ(refusal(selective({{"share", 1}, {"per", "signal"}, {"rate", 1}})), "");
+    EXPECT_EQ(refusal(selective({{"kinds", {"status"}}, {"share", 1}, {"per", "signal"}, {"rate", 1}})), "");
     EXPECT_TRUE(contains(refusal(selective({{"kinds", {"x"}}})), "Drop function 'selective': "));
 }
 
@@ -713,7 +767,8 @@ TEST_F(SelectiveOnElements, APatternLosesForItsWindowAndSurvivesADump) {
 }
 
 TEST_F(SelectiveOnElements, ARefusedSelectionSaysWhatToWrite) {
-    EXPECT_NE(refusal({{"drop_function", lossPattern({{"rate", 0.5}})}}).find("give at least one of 'topics', 'signals', 'kinds', 'share'"), std::string::npos);
+    EXPECT_NE(refusal({{"drop_function", lossPattern({{"rate", 0.5}})}}).find("give at least one of 'topics', 'destinations', 'signals', 'kinds', or a 'share' below 1"), std::string::npos);
+    EXPECT_EQ(refusal({{"drop_function", lossPattern({{"kinds", {"control"}}, {"destinations", {"substation_1"}}, {"duration", 5}})}}), "");
     EXPECT_NE(refusal({{"drop_function", selective({{"per", "signal"}, {"kinds", {"status"}}})}}).find("give 'share' too"), std::string::npos);
     EXPECT_EQ(refusal({{"drop_function", lossPattern({{"kinds", {"control"}}, {"duration", 5}})}}), "");
 }

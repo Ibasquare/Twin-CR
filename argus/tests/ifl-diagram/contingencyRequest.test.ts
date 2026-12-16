@@ -431,6 +431,15 @@ describe("buildContingencyRequest", () => {
       body: { drop_function: { type: "pattern", pattern: "selective_loss", share: 0.3, per: "signal", rate: 0.5 } },
     });
 
+    // The commands of a share of the substations: by their destination, since their topic is their sender
+    expect(buildContingencyRequest({
+      patternId: "selective_loss", elementKind: "node", hasQueue: false, duration: 30,
+      values: { destinations: "substation_1, substation_2", kinds: "control", share: "0.5", per: "destination" },
+    })).toMatchObject({
+      ok: true,
+      body: { drop_function: { pattern: "selective_loss", destinations: ["substation_1", "substation_2"], kinds: ["control"], share: 0.5, per: "destination" } },
+    });
+
     expect(buildContingencyRequest({
       patternId: "selective_loss", elementKind: "edge", hasQueue: false, values: { kinds: "command" },
     })).toMatchObject({ ok: false });

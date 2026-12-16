@@ -53,7 +53,7 @@ co-simulation of power systems.
  *                  'period', for a number of 'cycles' or a 'duration' (a fault that comes back, a periodic jammer).
  *   packet_loss    a share 'rate' of the messages is lost; with 'mean_burst' (seconds) the losses come in bursts of
  *                  that mean length (Gilbert-Elliott) with the same average rate.
- *   selective_loss the messages selected by 'topics', 'signals', 'kinds', 'share' (with 'per' and 'selection_seed')
+ *   selective_loss the messages selected by 'topics', 'destinations', 'signals', 'kinds', 'share' (with 'per' and 'selection_seed')
  *                  are lost, with probability 'rate' (default 1): the drop function "selective" (SelectiveDrop.h).
  *                  The element stays in service.
  *   clear          ends every drop pattern on the element.
@@ -195,7 +195,7 @@ inline DropPattern expandDropPattern(const nlohmann::json& pattern, double now) 
             p.function = {{"type", "random"}, {"value", rate}};
         }
     } else if (p.name == "selective_loss") {
-        patterns::checkKeys(pattern, p.name, {"topics", "signals", "kinds", "share", "per", "rate", "selection_seed"});
+        patterns::checkKeys(pattern, p.name, {"topics", "destinations", "signals", "kinds", "share", "per", "rate", "selection_seed"});
         p.function = {{"type", "selective"}};
         for (const char* key : SelectiveDrop::kKeys)
             if (pattern.contains(key)) p.function[key] = pattern.at(key);
