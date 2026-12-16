@@ -18,6 +18,7 @@ import { useIflContext } from "../hooks/useIflContext";
 import { applyCulling } from "../hooks/applyCulling";
 import { d3Zoom } from "../../network-area-diagram/directives/d3Zoom";
 import { IflTooltip } from "./IflTooltip";
+import { ReceivedPanel } from "./ReceivedPanel";
 import { useAppMode } from "@/hooks/useAppMode";
 import { Mode } from "@/services/app-mode";
 import { backendPost } from "@/services/backend";
@@ -282,6 +283,11 @@ export const IflCanvas: Component = () => {
                 </div>
               </Show>
             )}
+          </Show>
+
+          {/* What the destinations received tells which contingencies act: the Game Master's to see */}
+          <Show when={mode() !== Mode.Scada}>
+            <ReceivedPanel svg={getSvgEl} />
           </Show>
 
           <IflTooltip />
