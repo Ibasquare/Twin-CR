@@ -239,6 +239,106 @@ INSTANTIATE_TEST_SUITE_P(Workloads, ChunkedSchedule, ::testing::Values(
     ScheduleWorkload{"sparse with pruning", 50.0, 0.5, 0.004, true}
 ));
 
+TEST_P(ChunkedSchedule, PositionalCommitMatchesTheReferenceExactly) {
+    // The queue hands commit() the position plan() found, so that nothing is searched twice
+    const auto w = GetParam();
+    ServerSchedule chunked;
+    ReferenceSchedule reference;
+    ServerSchedule::Fragments f1, f2;
+    ServerSchedule::Position where;
+    Rng rng(4343);
+    std::exponential_distribution<double> gap(w.rate), service(1.0 / w.service);
+    std::uniform_real_distribution<double> jitter(0.0, 1.0);
+    double t = 0;
+    for (int i = 0; i < 60000; i++) {
+        t += gap(rng);
+        const double arrival = t + w.disorder * jitter(rng);
+        const double s = i % 50 == 0 ? 40 * service(rng) : service(rng);   // a long service now and then fills many gaps
+        const double d1 = chunked.plan(arrival, s, f1, &where);
+        const double d2 = reference.plan(arrival, s, f2);
+        ASSERT_EQ(d1, d2) << w.name << " message " << i;
+        ASSERT_EQ(f1, f2) << w.name << " message " << i;
+        chunked.commit(f1, &where);
+        reference.commit(f2);
+        if (w.prune) chunked.forgetBefore(t);
+        if (i % 997 == 0) {
+            ASSERT_EQ(chunked.busyUntil(), reference.busyUntil());
+            if (!w.prune) ASSERT_EQ(chunked.periods(), reference.periodsEndingAfter(-1.0));
+        }
+    }
+}
+
+namespace {
+
+/** One coupling step after the other on a shared element, as the orchestrator feeds it: one source after the other,
+ *  each with increasing arrivals ('spread' false), or every message at an instant drawn in the step ('spread'). */
+void compareOnBatches(bool spread, bool positional, double load) {
+    ServerSchedule chunked;
+    ReferenceSchedule reference;
+    ServerSchedule::Fragments f1, f2;
+    ServerSchedule::Position where;
+    Rng rng(99);
+    const int sources = 60, per_source = 80, steps = 6;
+    double forgotten = -1e300;
+    std::exponential_distribution<double> gap(per_source / 0.5), service(sources * per_source / load);
+    std::uniform_real_distribution<double> uniform(0.0, 1.0);
+    for (int step = 0; step < steps; step++) {
+        for (int source = 0; source < sources; source++) {
+            double arrival = step;
+            for (int i = 0; i < per_source; i++) {
+                arrival += gap(rng);
+                const double ready = spread ? step - uniform(rng) : arrival;
+                const double s = service(rng);
+                const double d1 = positional ? chunked.plan(ready, s, f1, &where) : chunked.plan(ready, s, f1);
+                const double d2 = reference.plan(ready, s, f2);
+                ASSERT_EQ(d1, d2) << "step " << step << " source " << source << " message " << i;
+                ASSERT_EQ(f1, f2) << "step " << step << " source " << source << " message " << i;
+                if (positional) chunked.commit(f1, &where);
+                else chunked.commit(f1);
+                reference.commit(f2);
+            }
+        }
+        ASSERT_EQ(chunked.busyUntil(), reference.busyUntil());
+        // The reference forgets nothing: the chunked schedule keeps at least what can still matter, at most everything
+        ASSERT_GE(chunked.periods(), reference.periodsEndingAfter(forgotten));
+        ASSERT_LE(chunked.periods(), reference.periodsEndingAfter(-1e300));
+        forgotten = step - 1.0;
+        chunked.forgetBefore(forgotten);
+    }
+}
+
+}  // namespace
+
+TEST(ServerSchedule, BatchesOfACouplingStepMatchTheReference) {
+    for (double load : {0.3, 0.7, 0.95}) {
+        compareOnBatches(false, false, load);
+        compareOnBatches(false, true, load);
+    }
+}
+
+TEST(ServerSchedule, SpreadArrivalsMatchTheReference) {
+    for (double load : {0.3, 0.7, 0.95}) {
+        compareOnBatches(true, false, load);
+        compareOnBatches(true, true, load);
+    }
+}
+
+TEST(ServerSchedule, APositionFromAnEarlierPlanIsNotNeeded) {
+    // commit() without a position, and with the position of a plan on the fast paths, reserve the same periods
+    ServerSchedule a, b;
+    ServerSchedule::Fragments f;
+    ServerSchedule::Position where;
+    for (double ready : {0.0, 0.5, 3.0, 1.2, 1.1, 2.0, 0.2}) {
+        const double da = a.plan(ready, 0.4, f, &where);
+        a.commit(f, &where);
+        const double db = b.plan(ready, 0.4, f);
+        b.commit(f);
+        EXPECT_EQ(da, db) << ready;
+        EXPECT_EQ(a.periods(), b.periods()) << ready;
+        EXPECT_EQ(a.busyUntil(), b.busyUntil()) << ready;
+    }
+}
+
 struct RankWorkload {
     const char* name;
     double rate;        // instants per second

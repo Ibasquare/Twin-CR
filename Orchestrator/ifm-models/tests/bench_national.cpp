@@ -77,6 +77,7 @@ struct Scenario {
     int flooded_links; // number of RTU links given a 150 % flood from t = 5 s (0: none)
     bool live = false; // the flood is sent at t = 5 s as a live command ("update": true) instead of being configured
     bool steady = false; // every link is told its load and the coupling step: steady state, simulated only while flooded
+    bool spread = false; // every link is told the coupling step only: simulated with arrivals spread over the step
 };
 
 Function make(const json& config, uint64_t seed) {
@@ -127,6 +128,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
             config["offered_messages_per_second"] = batch[static_cast<size_t>(r)] / period;
             config["coupling_step"] = period;
         }
+        if (s.spread) config["coupling_step"] = period;
         if (r < s.flooded_links && !s.live) config["background_load"] = {{"type", "hold"}, {"times", {5.0, 15.0}}, {"values", {0.0, 1.5, 0.0}}};
         rtu_links[static_cast<size_t>(r)] = make(config, 1000 + static_cast<uint64_t>(r));
         if (r < s.flooded_links && s.live) live_configs.push_back(config);
@@ -139,6 +141,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
             config["offered_messages_per_second"] = messages_per_step / period;
             config["coupling_step"] = period;
         }
+        if (s.spread) config["coupling_step"] = period;
         arp_links[static_cast<size_t>(a)] = make(config, 500000 + static_cast<uint64_t>(a));
     }
     Function scada = make(s.scada_node, 7);
@@ -238,6 +241,7 @@ std::vector<Scenario> scenarios() {
         {"tree-queue-interleaved", "same, interleaved emission", true, true, rtu_queue, arp_queue, nullptr, 0},
         {"tree-queue-sizes", "tree, queues with sizes per class on every RTU and ARP link", true, false, rtu_queue_sizes, arp_queue_sizes, nullptr, 0},
         {"tree-queue-messages", "tree, buffers counted in messages on every RTU and ARP link", true, false, rtu_queue_buffer, arp_queue_messages, nullptr, 0},
+        {"tree-queue-spread", "tree, every RTU and ARP link simulated with arrivals spread over the step", true, false, rtu_queue, arp_queue, nullptr, 0, false, false, true},
         {"tree-queue-steady", "tree, every RTU and ARP link a queue in steady state", true, false, rtu_queue, arp_queue, nullptr, 0, false, true},
         {"tree-queue-steady-flood", "same, 600 RTU links flooded by a live command at t = 5 s and simulated meanwhile", true, false, rtu_queue_backlog, arp_queue, nullptr, 600, true, true},
     };

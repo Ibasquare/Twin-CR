@@ -145,11 +145,12 @@ class QueueDelay: public DelayFunction {
             size_t best = 0;
             double departure = std::numeric_limits<double>::infinity();
             for (size_t k = 0; k < schedules_.size(); k++) {
-                double d = schedules_[k].plan(ready, service, candidate_);
+                double d = schedules_[k].plan(ready, service, candidate_, &candidate_position_);
                 if (d < departure) {
                     departure = d;
                     best = k;
                     best_fragments_.swap(candidate_);
+                    best_position_ = candidate_position_;
                 }
             }
 
@@ -162,7 +163,7 @@ class QueueDelay: public DelayFunction {
                 return true;
             }
 
-            schedules_[best].commit(best_fragments_);
+            schedules_[best].commit(best_fragments_, &best_position_);
             if (p_.max_queue_messages > 0) {
                 arrivals_.insert(instant);
                 departures_.insert(departure);
@@ -576,6 +577,7 @@ class QueueDelay: public DelayFunction {
         Rng rng_;
         ServerSchedule::Fragments candidate_;       // scratch buffers (not state)
         ServerSchedule::Fragments best_fragments_;
+        ServerSchedule::Position candidate_position_, best_position_;
 };
 
 }  // namespace ifm

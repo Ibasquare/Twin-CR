@@ -48,19 +48,31 @@ namespace ifm {
 /**
  * The busy periods are kept sorted, non-overlapping and merged, in chunks of at most kChunkMax periods. A shared
  * element of a national-size graph receives hundreds of thousands of messages per second far out of order (one
- * substation's batch after the other): each insertion then costs a binary search over the chunks plus a move inside
- * one chunk, instead of a move of every later period. In-order arrivals take O(1) paths at the back.
+ * substation's batch after the other): each insertion then costs one search over the chunks and one inside a chunk,
+ * both without a data-dependent branch, plus a move inside one chunk, instead of a move of every later period.
+ * In-order arrivals take O(1) paths at the back.
  */
 class ServerSchedule {
     public:
         using Fragments = std::vector<std::pair<double, double>>;
 
         /**
+         * Where plan() found the first busy period ending after 'ready'. Given back to commit(), it lets the fragments
+         * be reserved without a second search. Valid until the schedule changes.
+         */
+        struct Position {
+            static constexpr size_t kNone = std::numeric_limits<size_t>::max();
+            size_t chunk = kNone;  // kNone: the message is served after everything committed, nothing to find
+            size_t index = 0;
+        };
+
+        /**
          * Departure of a message ready at 'ready' needing 'service' seconds, served in the idle time after 'ready'.
          * 'fragments' receives the intervals it would occupy. Reserves nothing (see commit()).
          */
-        double plan(double ready, double service, Fragments& fragments) const {
+        double plan(double ready, double service, Fragments& fragments, Position* where = nullptr) const {
             fragments.clear();
+            if (where) where->chunk = Position::kNone;
             if (!(service > 0)) return ready;
             if (chunks_.empty() || ready >= ends_.back()) {  // after everything committed: the server is free
                 fragments.emplace_back(ready, ready + service);
@@ -73,10 +85,13 @@ class ServerSchedule {
             }
 
             // First period ending after 'ready', then every idle fragment until the service is complete
-            size_t c = static_cast<size_t>(std::upper_bound(ends_.begin(), ends_.end(), ready) - ends_.begin());
+            size_t c = firstAfter(ends_.data(), ends_.size(), ready);
             const Chunk* chunk = &chunks_[c];
-            size_t i = static_cast<size_t>(std::upper_bound(chunk->begin(), chunk->end(), ready,
-                                                            [](double value, const Period& p) { return value < p.end; }) - chunk->begin());
+            size_t i = firstEndingAfter(chunk->data(), chunk->size(), ready);
+            if (where) {
+                where->chunk = c;
+                where->index = i;
+            }
             double t = ready;
             double remaining = service;
             for (;;) {
@@ -98,9 +113,38 @@ class ServerSchedule {
             return t + remaining;
         }
 
-        /** Commit the intervals returned by plan(). */
-        void commit(const Fragments& fragments) {
-            for (const auto& [start, end] : fragments) reserve(start, end);
+        /**
+         * Commit the intervals returned by plan(). With the position that plan() gave for them, and no change of the
+         * schedule in between, the periods are reached directly: a fragment starts where a busy period ends, so the
+         * period that takes it is the one before, or the one reached by the fragment before it.
+         */
+        void commit(const Fragments& fragments, const Position* where = nullptr) {
+            if (!where || where->chunk == Position::kNone) {
+                for (const auto& [start, end] : fragments) reserve(start, end);
+                return;
+            }
+            size_t c = where->chunk, i = where->index;
+            bool first = true;
+            for (const auto& [start, end] : fragments) {
+                if (first) {
+                    // Every period before the one plan() found ends at or before 'ready': only the one right before
+                    // it can end exactly where the first fragment starts, and it then takes the fragment
+                    first = false;
+                    if (i > 0) {
+                        if (chunks_[c][i - 1].end == start) i--;
+                    } else if (c > 0 && ends_[c - 1] == start) {
+                        c--;
+                        i = chunks_[c].size() - 1;
+                    }
+                } else if (chunks_[c][i].end < start) {  // the period after the gap was not absorbed: it takes this fragment
+                    if (++i == chunks_[c].size()) {
+                        c++;
+                        i = 0;
+                    }
+                }
+                if (end <= start) continue;
+                reserveAt(c, i, start, end);
+            }
         }
 
         /** Commit [start, end), which must not overlap a committed period; contiguous periods are merged. */
@@ -121,60 +165,24 @@ class ServerSchedule {
                 ends_.back() = end;
                 return;
             }
-
-            // First period q ending at or after 'start' (it exists: start < ends_.back()).
-            // chunks_ is indexed at every use: erasing or inserting a chunk invalidates references into the deque.
-            const size_t c = static_cast<size_t>(std::lower_bound(ends_.begin(), ends_.end(), start) - ends_.begin());
-            const size_t i = static_cast<size_t>(std::lower_bound(chunks_[c].begin(), chunks_[c].end(), start,
-                                                                  [](const Period& p, double value) { return p.end < value; }) - chunks_[c].begin());
-            if (chunks_[c][i].start <= start) {
-                chunks_[c][i].end = std::max(chunks_[c][i].end, end);  // contiguous to q: extend it
-            } else {
-                chunks_[c].insert(chunks_[c].begin() + static_cast<std::ptrdiff_t>(i), Period{start, end});
-                count_++;
-            }
-            // Absorb the following periods that the new end touches
-            for (;;) {
-                if (i + 1 < chunks_[c].size()) {  // next period in the same chunk
-                    if (chunks_[c][i + 1].start > chunks_[c][i].end) break;
-                    chunks_[c][i].end = std::max(chunks_[c][i].end, chunks_[c][i + 1].end);
-                    chunks_[c].erase(chunks_[c].begin() + static_cast<std::ptrdiff_t>(i + 1));
-                    count_--;
-                } else {                          // next period is the first of the next chunk
-                    if (c + 1 == chunks_.size() || chunks_[c + 1].front().start > chunks_[c][i].end) break;
-                    chunks_[c][i].end = std::max(chunks_[c][i].end, chunks_[c + 1].front().end);
-                    chunks_[c + 1].erase(chunks_[c + 1].begin());
-                    count_--;
-                    if (chunks_[c + 1].empty()) {
-                        chunks_.erase(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1));
-                        ends_.erase(ends_.begin() + static_cast<std::ptrdiff_t>(c + 1));
-                    }
-                }
-            }
-            ends_[c] = chunks_[c].back().end;
-            if (chunks_[c].size() > kChunkMax) {  // split in two halves
-                const size_t half = chunks_[c].size() / 2;
-                Chunk second(chunks_[c].begin() + static_cast<std::ptrdiff_t>(half), chunks_[c].end());
-                chunks_[c].resize(half);
-                const double second_end = ends_[c];
-                ends_[c] = chunks_[c].back().end;
-                chunks_.insert(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1), std::move(second));
-                ends_.insert(ends_.begin() + static_cast<std::ptrdiff_t>(c + 1), second_end);
-            }
+            // First period ending at or after 'start' (it exists: start < ends_.back())
+            size_t c = firstAtOrAfter(ends_.data(), ends_.size(), start);
+            size_t i = firstEndingAtOrAfter(chunks_[c].data(), chunks_[c].size(), start);
+            reserveAt(c, i, start, end);
         }
 
         /** Forget busy periods that ended at or before t (no message can arrive that early any more). O(1) when none did. */
         void forgetBefore(double t) {
             if (chunks_.empty() || chunks_.front().front().end > t) return;
-            while (!chunks_.empty() && ends_.front() <= t) {  // whole chunks
-                count_ -= chunks_.front().size();
-                chunks_.pop_front();
-                ends_.pop_front();
+            const size_t whole = firstAfter(ends_.data(), ends_.size(), t);  // chunks that ended at or before t
+            if (whole > 0) {
+                for (size_t c = 0; c < whole; c++) count_ -= chunks_[c].size();
+                chunks_.erase(chunks_.begin(), chunks_.begin() + static_cast<std::ptrdiff_t>(whole));
+                ends_.erase(ends_.begin(), ends_.begin() + static_cast<std::ptrdiff_t>(whole));
             }
             if (chunks_.empty()) return;
             Chunk& first = chunks_.front();  // then the stale head of the first chunk, when it is worth a move
-            size_t stale = static_cast<size_t>(std::upper_bound(first.begin(), first.end(), t,
-                                                                [](double value, const Period& p) { return value < p.end; }) - first.begin());
+            const size_t stale = firstEndingAfter(first.data(), first.size(), t);
             if (stale >= kChunkMax / 8 || (stale > 0 && 2 * stale >= first.size())) {
                 first.erase(first.begin(), first.begin() + static_cast<std::ptrdiff_t>(stale));
                 count_ -= stale;
@@ -204,8 +212,102 @@ class ServerSchedule {
         };
         using Chunk = std::vector<Period>;
 
-        std::deque<Chunk> chunks_;  // non-empty chunks; periods sorted, non-overlapping and merged across chunks
-        std::deque<double> ends_;   // ends_[c] == chunks_[c].back().end: contiguous search keys
+        // Binary searches without a data-dependent branch: the instants searched for are far out of order on a shared
+        // element, so a branch per step would be mispredicted half of the time.
+        /** Index of the first value greater than x in the sorted array, n when there is none. */
+        static size_t firstAfter(const double* values, size_t n, double x) {
+            const double* base = values;
+            while (n > 1) {
+                const size_t half = n / 2;
+                base += half & (0 - static_cast<size_t>(base[half - 1] <= x));
+                n -= half;
+            }
+            return static_cast<size_t>(base - values) + static_cast<size_t>(n == 1 && *base <= x);
+        }
+        /** Index of the first value at or after x. */
+        static size_t firstAtOrAfter(const double* values, size_t n, double x) {
+            const double* base = values;
+            while (n > 1) {
+                const size_t half = n / 2;
+                base += half & (0 - static_cast<size_t>(base[half - 1] < x));
+                n -= half;
+            }
+            return static_cast<size_t>(base - values) + static_cast<size_t>(n == 1 && *base < x);
+        }
+        /** Index of the first period ending after x. */
+        static size_t firstEndingAfter(const Period* periods, size_t n, double x) {
+            const Period* base = periods;
+            while (n > 1) {
+                const size_t half = n / 2;
+                base += half & (0 - static_cast<size_t>(base[half - 1].end <= x));
+                n -= half;
+            }
+            return static_cast<size_t>(base - periods) + static_cast<size_t>(n == 1 && base->end <= x);
+        }
+        /** Index of the first period ending at or after x. */
+        static size_t firstEndingAtOrAfter(const Period* periods, size_t n, double x) {
+            const Period* base = periods;
+            while (n > 1) {
+                const size_t half = n / 2;
+                base += half & (0 - static_cast<size_t>(base[half - 1].end < x));
+                n -= half;
+            }
+            return static_cast<size_t>(base - periods) + static_cast<size_t>(n == 1 && base->end < x);
+        }
+
+        /**
+         * Commit [start, end) on the period at (c, i), the first one ending at or after 'start': extend it when the
+         * interval is contiguous to it, else insert a period before it; then absorb the following periods that the
+         * new end touches. (c, i) is left on the period that holds the interval.
+         */
+        void reserveAt(size_t& c, size_t& i, double start, double end) {
+            Chunk* chunk = &chunks_[c];
+            if ((*chunk)[i].start <= start) {
+                (*chunk)[i].end = std::max((*chunk)[i].end, end);  // contiguous: extend it
+            } else {
+                chunk->insert(chunk->begin() + static_cast<std::ptrdiff_t>(i), Period{start, end});
+                count_++;
+            }
+            for (;;) {
+                Period& current = (*chunk)[i];
+                if (i + 1 < chunk->size()) {  // next period in the same chunk
+                    const Period& following = (*chunk)[i + 1];
+                    if (following.start > current.end) break;
+                    current.end = std::max(current.end, following.end);
+                    chunk->erase(chunk->begin() + static_cast<std::ptrdiff_t>(i + 1));
+                    count_--;
+                } else {                      // next period is the first of the next chunk
+                    if (c + 1 == chunks_.size()) break;
+                    Chunk& next = chunks_[c + 1];
+                    if (next.front().start > current.end) break;
+                    current.end = std::max(current.end, next.front().end);
+                    next.erase(next.begin());
+                    count_--;
+                    if (next.empty()) {
+                        chunks_.erase(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1));
+                        ends_.erase(ends_.begin() + static_cast<std::ptrdiff_t>(c + 1));
+                        chunk = &chunks_[c];
+                    }
+                }
+            }
+            ends_[c] = chunk->back().end;
+            if (chunk->size() > kChunkMax) {  // split in two halves
+                const size_t half = chunk->size() / 2;
+                Chunk second(chunk->begin() + static_cast<std::ptrdiff_t>(half), chunk->end());
+                chunk->resize(half);
+                const double second_end = ends_[c];
+                ends_[c] = chunk->back().end;
+                chunks_.insert(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1), std::move(second));
+                ends_.insert(ends_.begin() + static_cast<std::ptrdiff_t>(c + 1), second_end);
+                if (i >= half) {
+                    c++;
+                    i -= half;
+                }
+            }
+        }
+
+        std::vector<Chunk> chunks_;  // non-empty chunks; periods sorted, non-overlapping and merged across chunks
+        std::vector<double> ends_;   // ends_[c] == chunks_[c].back().end: contiguous search keys
         size_t count_ = 0;
 };
 
