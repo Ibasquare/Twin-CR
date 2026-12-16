@@ -6,19 +6,24 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-// Tests of the corruption functions: the types of the core on a recorded sequence.
+// Tests of the corruption functions: the types of the core on a recorded sequence, through their classes and through
+// the registry.
 
 #include "CorruptionFunctions.h"
+#include "FunctionRegistry.h"
 #include "Seeding.h"
 #include "../utils/JsonExtension.h"
 
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
 using json = nlohmann::json;
+using ifm::CorruptionFunctionRegistry;
+using ifm::FunctionContext;
 
 namespace {
 
@@ -114,6 +119,25 @@ const std::vector<Recorded>& recorded() {
     return cases;
 }
 
+template <class T>
+std::string saveToString(const T& object) {
+    std::ostringstream os(std::ios::binary);
+    {
+        ser20::BinaryOutputArchive ar(os);
+        ar(object);
+    }
+    return os.str();
+}
+
+template <class T>
+T loadFromString(const std::string& data) {
+    std::istringstream is(data, std::ios::binary);
+    ser20::BinaryInputArchive ar(is);
+    T object;
+    ar(object);
+    return object;
+}
+
 void expectSequence(const Sequence& actual, const Sequence& expected, const std::string& what) {
     ASSERT_EQ(actual.measurements.size(), expected.measurements.size()) << what;
     ASSERT_EQ(actual.controls.size(), expected.controls.size()) << what;
@@ -128,4 +152,37 @@ TEST(LegacyCorruption, TheClassesOfTheCoreGiveTheRecordedSequence) {
         auto function = legacyFunction(c.config, kLegacySeed);
         expectSequence(run(*function), c.expected, c.config.dump());
     }
+}
+
+TEST(LegacyCorruption, TheRegistryBuildsTheSameFunctions) {
+    auto& registry = CorruptionFunctionRegistry::get();
+    for (const char* type : {"NoCorruption", "RandomNoiseMeasurementCorruption", "RandomNoiseControlCorruption", "ZeroOutMeasurementCorruption",
+                             "ShiftMeasurementCorruption", "InvertControlCorruption"}) {
+        EXPECT_TRUE(registry.has(type)) << type;
+        EXPECT_EQ(registry.provider(type), "core") << type;
+    }
+    for (const auto& c : recorded()) {
+        auto function = registry.create(c.config, FunctionContext{kLegacySeed, 0.0});
+        ASSERT_NE(function, nullptr);
+        expectSequence(run(*function), c.expected, c.config.dump());
+        EXPECT_TRUE(function->state(0.0).empty());
+    }
+}
+
+TEST(LegacyCorruption, AWrongDescriptionIsRefused) {
+    auto& registry = CorruptionFunctionRegistry::get();
+    const FunctionContext context{kLegacySeed, 0.0};
+    try {
+        registry.create(json{{"type", "ShiftMeasurmentCorruption"}}, context);
+        FAIL() << "expected invalid_argument";
+    } catch (const std::invalid_argument& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("ShiftMeasurmentCorruption"), std::string::npos) << what;
+        EXPECT_NE(what.find("ShiftMeasurementCorruption (core)"), std::string::npos) << what;  // what to write instead
+    }
+    EXPECT_THROW(registry.create(json{{"likelihood", 0.5}}, context), std::invalid_argument);  // no type
+    EXPECT_THROW(registry.create(json{{"type", "RandomNoiseMeasurementCorruption"}, {"noise_min", 0.0}}, context), std::invalid_argument);  // no noise_max
+    // The registries are separate: a delay or drop type is not a corruption type
+    EXPECT_FALSE(registry.has("fixed"));
+    EXPECT_FALSE(ifm::DelayFunctionRegistry::get().has("ShiftMeasurementCorruption"));
 }

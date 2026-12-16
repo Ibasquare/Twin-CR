@@ -145,6 +145,14 @@ nlohmann::json CommunicationElement::getElementState() const {
     nlohmann::json state = {{"available", available_}};
     if (delay_function_) state["delay_function"] = (*delay_function_)->state(now);
     if (drop_function_) state["drop_function"] = (*drop_function_)->state(now);
+    // Corruption functions: listed when one of them has a state to show (the functions of the core have none)
+    nlohmann::json corruption_states = nlohmann::json::array();
+    bool any_state = false;
+    for (const auto& corruption_function : corruption_functions_) {
+        corruption_states.push_back(corruption_function->state(now));
+        any_state = any_state || !corruption_states.back().empty();
+    }
+    if (any_state) state["corruption_functions"] = std::move(corruption_states);
     return state;
 }
 
@@ -152,64 +160,16 @@ void CommunicationElement::addCorruptionFunction(const nlohmann::json::basic_jso
     if (config.empty())
         return;
     try {
-        std::string corruption_type = config["type"];
-        double corruption_likelihood = get_or_default(config, {"likelihood"}, 1.0);
-        size_t seed = streamSeed(3 + corruption_functions_.size());
-
-        switch (stringToCorruptionFunction(corruption_type)) {
-            case CorruptionFunctions::NoCorruption:
-                if (mode == Mode::Execute)
-                    corruption_functions_.push_back(std::make_shared<NoCorruption>(seed, corruption_likelihood));
-                break;
-
-            case CorruptionFunctions::RandomNoiseMeasurementCorruption: {
-                double noise_min = get_or_throw<double>(config, {"noise_min"});
-                double noise_max = get_or_throw<double>(config, {"noise_max"});
-                std::pair<double, double> noise_range = {noise_min, noise_max};
-
-                if (mode == Mode::Execute)
-                    corruption_functions_.push_back(std::make_shared<RandomNoiseMeasurementCorruption>(seed, corruption_likelihood, noise_range));
-                break;
-            }
-            case CorruptionFunctions::RandomNoiseControlCorruption: {
-                double noise_min = get_or_throw<double>(config, {"noise_min"});
-                double noise_max = get_or_throw<double>(config, {"noise_max"});
-                std::pair<double, double> noise_range = {noise_min, noise_max};
-
-                if (mode == Mode::Execute)
-                    corruption_functions_.push_back(std::make_shared<RandomNoiseControlCorruption>(seed, corruption_likelihood, noise_range));
-                break;
-            }
-            case CorruptionFunctions::ZeroOutMeasurementCorruption: {
-                double zero_value = get_or_default(config, {"zero_value"}, 0);
-
-                if (mode == Mode::Execute)
-                    corruption_functions_.push_back(std::make_shared<ZeroOutMeasurementCorruption>(seed, corruption_likelihood, zero_value));
-                break;
-            }
-            case CorruptionFunctions::ShiftMeasurementCorruption: {
-                double shift_value = get_or_default(config, {"shift_value"}, 0);
-
-                if (mode == Mode::Execute)
-                    corruption_functions_.push_back(std::make_shared<ShiftMeasurementCorruption>(seed, corruption_likelihood, shift_value));
-                break;
-            }
-            case CorruptionFunctions::InvertControlCorruption: {
-                double invert_factor = get_or_default(config, {"invert_factor"}, -1);
-
-                if (mode == Mode::Execute)
-                    corruption_functions_.push_back(std::make_shared<InvertControlCorruption>(seed, corruption_likelihood, invert_factor));
-                break;
-            }
-            default:
-                throw;
+        // The registry (core legacy functions, bundled models or plugins) builds the function from its JSON "type".
+        // Each function of the list has its own random stream.
+        ifm::FunctionContext context{streamSeed(3 + corruption_functions_.size()), Orchestrator::get().getCurrentTime()};
+        auto corruption_function = ifm::CorruptionFunctionRegistry::get().create(config, context);
+        if (mode == Mode::Execute) {
+            corruption_functions_.push_back(std::move(corruption_function));
+            corruption_function_configs_.emplace_back(config);
         }
-    } catch (const nlohmann::detail::type_error& e) {
+    } catch (const nlohmann::detail::exception& e) {
         throw std::invalid_argument("Invalid config: " + std::string(e.what()) + " in:\n" + config.dump());
-    }
-
-    if (mode == Mode::Execute) {
-        corruption_function_configs_.emplace_back(config);
     }
 }
 

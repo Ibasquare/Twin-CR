@@ -12,12 +12,14 @@ co-simulation of power systems.
 #include "Information.h"
 #include "SerialisationHelper.h"
 
+#include <nlohmann/json.hpp>
 #include <random>
 
 /**
- * Abstract class for corruption functions. Any corruption function must have:
- * (i) a likelihood (i.e. how likely is it that the function is called when an information is received)
+ * Abstract class for corruption functions (part of the model interface, see FunctionRegistry.h). Any corruption function has:
+ * (i) a random stream and a likelihood (i.e. how likely is it that the function is called when an information is received)
  * (ii) a function that acts on MeasurementReceived and/or ControlReceived events (i.e. when a CommunicationElement.apply() function is called)
+ * A function may change the value and the quality information of the message, never its times.
  */
 class CorruptionFunction {
     public:
@@ -27,10 +29,16 @@ class CorruptionFunction {
         virtual ~CorruptionFunction() = default;
         CorruptionFunction() = default;  // Default constructor needed for deserialization
 
-        bool likely();
+        bool likely() {
+            std::uniform_real_distribution<> uniform(0, 1);
+            return uniform(random_generator_) < likelihood_;
+        }
 
         virtual void apply(MeasurementReceived& info) = 0;
         virtual void apply(ControlReceived& info) = 0;
+
+        /** Live state of the function at simulation time now (for the Game Master view and logs). Empty for memoryless functions. */
+        virtual nlohmann::json state(double now) const { (void) now; return nlohmann::json::object(); }
 
         template<class Archive>
         void serialize(Archive& ar) {
@@ -109,7 +117,14 @@ class RandomNoiseMeasurementCorruption: public MeasurementCorruptionFunction {
         /**
          * Add random noise to the measurement value
          */
-        void apply(MeasurementReceived& info) override;
+        void apply(MeasurementReceived& info) override {
+            if (likely()) {
+                std::uniform_real_distribution<> distrib(noise_range_.first, noise_range_.second);
+                // Cast the info.value to double, add the noise, then convert back to initial type
+                double new_value = info.value.to_double() + distrib(random_generator_);
+                info.value.update(new_value);
+            }
+        }
 
         template<class Archive>
         void serialize(Archive& ar) {
@@ -132,7 +147,14 @@ class RandomNoiseControlCorruption: public ControlCorruptionFunction {
         /**
          * Add random noise to the control value
          */
-        void apply(ControlReceived& info) override;
+        void apply(ControlReceived& info) override {
+            if (likely()) {
+                std::uniform_real_distribution<> distrib(noise_range_.first, noise_range_.second);
+                // Cast the info.value to double, add the noise, then convert back to initial type
+                double new_value = info.value.to_double() + distrib(random_generator_);
+                info.value.update(new_value);
+            }
+        }
 
         template<class Archive>
         void serialize(Archive& ar) {
@@ -155,7 +177,11 @@ class ZeroOutMeasurementCorruption: public MeasurementCorruptionFunction {
         /**
          * Zero out the measurement value
          */
-        void apply(MeasurementReceived& info) override;
+        void apply(MeasurementReceived& info) override {
+            if (likely()) {
+                info.value.update(zero_value_);
+            }
+        }
 
         template<class Archive>
         void serialize(Archive& ar) {
@@ -178,7 +204,13 @@ class ShiftMeasurementCorruption: public MeasurementCorruptionFunction {
         /**
          * Shift the measurement value by a constant factor
          */
-        void apply(MeasurementReceived& info) override;
+        void apply(MeasurementReceived& info) override {
+            if (likely()) {
+                // Cast the info.value to double, add the shift, then convert back to initial type
+                double new_value = info.value.to_double() + shift_value_;
+                info.value.update(new_value);
+            }
+        }
 
         template<class Archive>
         void serialize(Archive& ar) {
@@ -201,7 +233,13 @@ class InvertControlCorruption: public ControlCorruptionFunction {
         /**
          * Invert the control value
          */
-        void apply(ControlReceived& info) override;
+        void apply(ControlReceived& info) override {
+            if (likely()) {
+                // Cast the info.value to double, multiply by the factor, then convert back to initial type
+                double new_value = info.value.to_double() * invert_factor_;
+                info.value.update(new_value);
+            }
+        }
 
         template<class Archive>
         void serialize(Archive& ar) {
@@ -213,25 +251,5 @@ class InvertControlCorruption: public ControlCorruptionFunction {
 };
 SER20_REGISTER_TYPE(InvertControlCorruption);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(InvertControlCorruption);
-
-enum class CorruptionFunctions {
-    NoCorruption,
-    ControlNoCorruption,
-    RandomNoiseMeasurementCorruption,
-    RandomNoiseControlCorruption,
-    ZeroOutMeasurementCorruption,
-    ShiftMeasurementCorruption,
-    InvertControlCorruption
-};
-
-[[maybe_unused]] static CorruptionFunctions stringToCorruptionFunction(const std::string& str) {
-    if (str == "NoCorruption") return CorruptionFunctions::NoCorruption;
-    if (str == "RandomNoiseMeasurementCorruption")  return CorruptionFunctions::RandomNoiseMeasurementCorruption;
-    if (str == "RandomNoiseControlCorruption")  return CorruptionFunctions::RandomNoiseControlCorruption;
-    if (str == "ZeroOutMeasurementCorruption")  return CorruptionFunctions::ZeroOutMeasurementCorruption;
-    if (str == "ShiftMeasurementCorruption") return CorruptionFunctions::ShiftMeasurementCorruption;
-    if (str == "InvertControlCorruption")  return CorruptionFunctions::InvertControlCorruption;
-    throw std::invalid_argument("Unknown corruption function type " + str);
-}
 
 #endif // CORRUPTION_FUNCTIONS_H

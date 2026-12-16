@@ -9,6 +9,7 @@ co-simulation of power systems.
 #ifndef IFM_FUNCTION_REGISTRY_H
 #define IFM_FUNCTION_REGISTRY_H
 
+#include "CorruptionFunctions.h"
 #include "DelayFunctions.h"
 #include "DropFunctions.h"
 
@@ -23,15 +24,18 @@ co-simulation of power systems.
 /**
  * Model interface of the information flow model.
  *
- * The core knows nothing about particular delay or drop models: it asks the registries below to build a function from
- * the JSON object found in the cyber configuration file or in a Game Master command. Models register themselves under
- * the JSON "type" name with IFM_REGISTER_DELAY_FUNCTION / IFM_REGISTER_DROP_FUNCTION, from any translation unit:
- * the core's own legacy functions (FunctionRegistry.cpp), the models bundled in the executable (Orchestrator/ifm-models)
- * or a shared library listed in [information_flow_model] plugins and loaded with PluginLoader.
+ * The core knows nothing about particular delay, drop or corruption models: it asks the registries below to build a
+ * function from the JSON object found in the cyber configuration file or in a Game Master command. Models register
+ * themselves under the JSON "type" name with IFM_REGISTER_DELAY_FUNCTION / IFM_REGISTER_DROP_FUNCTION /
+ * IFM_REGISTER_CORRUPTION_FUNCTION, from any translation unit: the core's own legacy functions (FunctionRegistry.cpp),
+ * the models bundled in the executable (Orchestrator/ifm-models) or a shared library listed in
+ * [information_flow_model] plugins and loaded with PluginLoader. Each kind of function has its own registry, so a
+ * delay, a drop and a corruption function may share a type name.
  *
  * What a model must provide (the frozen interface):
- *   - a class deriving from DelayFunction or DropFunction (DelayFunctions.h, DropFunctions.h): apply(), state(now),
- *     and for drop functions makesUnavailable(), nextAvailabilityTransition(now), availableAt(t);
+ *   - a class deriving from DelayFunction, DropFunction or CorruptionFunction (DelayFunctions.h, DropFunctions.h,
+ *     CorruptionFunctions.h): apply(), state(now), and for drop functions makesUnavailable(),
+ *     nextAvailabilityTransition(now), availableAt(t);
  *   - ser20 serialisation of its whole state, RNGs included, registered with SER20_REGISTER_TYPE, so that dumps and
  *     replays work (a plugin must then be loaded before a dump is restored);
  *   - a factory taking the JSON object and a FunctionContext (seed of the function's random stream, derived as in
@@ -44,7 +48,8 @@ co-simulation of power systems.
 namespace ifm {
 
 struct FunctionContext {
-    uint64_t seed;  // Seed of the random stream reserved for this function (one stream per function and element)
+    uint64_t seed;  // Seed of the random stream reserved for this function (one stream per function and element;
+                    // an element gives each corruption function of its list a stream of its own)
     double now;     // Simulation time at creation (start of a stateful process)
     // Drop function that the new one replaces on the element, if any: a function may keep it and lay itself over it
     // for a while (see the patterns of Orchestrator/ifm-models). Null in the cyber configuration file.
@@ -86,6 +91,7 @@ class FunctionRegistry {
 
 using DelayFunctionRegistry = FunctionRegistry<DelayFunction>;
 using DropFunctionRegistry = FunctionRegistry<DropFunction>;
+using CorruptionFunctionRegistry = FunctionRegistry<CorruptionFunction>;
 
 /** Registers a factory at static-initialisation time (one statement, at namespace scope). */
 struct DelayFunctionRegistration {
@@ -98,6 +104,11 @@ struct DropFunctionRegistration {
         DropFunctionRegistry::get().add(type, std::move(factory), provider, priority);
     }
 };
+struct CorruptionFunctionRegistration {
+    CorruptionFunctionRegistration(const char* type, CorruptionFunctionRegistry::Factory factory, const char* provider, int priority = kModelPriority) {
+        CorruptionFunctionRegistry::get().add(type, std::move(factory), provider, priority);
+    }
+};
 
 #define IFM_REGISTRATION_CONCAT_(a, b) a##b
 #define IFM_REGISTRATION_CONCAT(a, b) IFM_REGISTRATION_CONCAT_(a, b)
@@ -106,11 +117,15 @@ struct DropFunctionRegistration {
     static const ::ifm::DelayFunctionRegistration IFM_REGISTRATION_CONCAT(ifm_delay_registration_, __LINE__)(type, factory, provider)
 #define IFM_REGISTER_DROP_FUNCTION(type, provider, factory) \
     static const ::ifm::DropFunctionRegistration IFM_REGISTRATION_CONCAT(ifm_drop_registration_, __LINE__)(type, factory, provider)
+#define IFM_REGISTER_CORRUPTION_FUNCTION(type, provider, factory) \
+    static const ::ifm::CorruptionFunctionRegistration IFM_REGISTRATION_CONCAT(ifm_corruption_registration_, __LINE__)(type, factory, provider)
 /** Same, with an explicit priority (the core uses ::ifm::kCorePriority for its legacy functions). */
 #define IFM_REGISTER_DELAY_FUNCTION_PRIORITY(type, provider, priority, factory) \
     static const ::ifm::DelayFunctionRegistration IFM_REGISTRATION_CONCAT(ifm_delay_registration_, __LINE__)(type, factory, provider, priority)
 #define IFM_REGISTER_DROP_FUNCTION_PRIORITY(type, provider, priority, factory) \
     static const ::ifm::DropFunctionRegistration IFM_REGISTRATION_CONCAT(ifm_drop_registration_, __LINE__)(type, factory, provider, priority)
+#define IFM_REGISTER_CORRUPTION_FUNCTION_PRIORITY(type, provider, priority, factory) \
+    static const ::ifm::CorruptionFunctionRegistration IFM_REGISTRATION_CONCAT(ifm_corruption_registration_, __LINE__)(type, factory, provider, priority)
 
 /**
  * Loads model plugins: shared libraries whose static initialisers register functions in the registries above.

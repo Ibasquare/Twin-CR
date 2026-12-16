@@ -69,7 +69,8 @@ class CommunicationElement {
         void setDropFunction(const nlohmann::json::basic_json::value_type& function_config, Mode mode=Mode::Execute);
 
         /**
-         * Set the corruption function of the element, based on the function_config json
+         * Add a corruption function to the list of the element, based on the function_config json: the registry of
+         * corruption functions (FunctionRegistry.h) builds it from its "type"
          * If mode is set to Validate, the function_config is parsed (checking for errors), but not actually implemented
          * If mode is set to Execute, it is parsed and actually implemented
          */
@@ -107,7 +108,7 @@ class CommunicationElement {
         bool isAvailable() const { return available_; }
 
         /**
-         * Live state of the element: availability and the internal state of its delay and drop functions
+         * Live state of the element: availability and the internal state of its delay, drop and corruption functions
          * (Markov state, next transition, last departure of a FIFO channel, ...). Configuration is in getElementConfig().
          */
         nlohmann::json getElementState() const;
