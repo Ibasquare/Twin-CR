@@ -452,8 +452,8 @@ In Argus, the Game Master applies these patterns from the IFL viewer: select a n
 **Contingency** list, fill in its parameters and press **Apply**. On a link, the list offers the router outage with
 traffic rerouted (with a capacity factor for the backup path: 1 keeps the capacity) and with no backup path, applied
 to both directions unless **Both directions** is unticked; on a node, the outage of the node with and without a
-backup. The other entries are the patterns of the table above, one by one; those that take a `recovery` have a
-**Recovery** field. **Clear all**, in the bar of the viewer, sends `clear_network_contingencies` after a second press. The entries
+backup. The other entries are the patterns of the table above, one by one, then the integrity contingencies
+(section 7.3); those that take a `recovery` have a **Recovery** field. **Clear all**, in the bar of the viewer, sends `clear_network_contingencies` after a second press. The entries
 of that list (label, patterns, parameters and their bounds) are described in
 `argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
 
