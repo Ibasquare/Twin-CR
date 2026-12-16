@@ -842,6 +842,32 @@ TEST(QueueConfig, RejectsInvalidConfigurations) {
     EXPECT_THROW(makeQueue(json{{"type", "queue"}, {"link_rate_bps", 64000}, {"max_backlog_seconds", 0}}), std::invalid_argument);
 }
 
+TEST(QueueFlood, TheBacklogIsInSecondsOfWorkWhateverTheCapacity) {
+    // The flood is a fraction of the capacity the element has, and a second of its backlog is served in one second:
+    // a link at half its rate shows the same backlog, and only the service of its own messages is longer
+    const json flood = {{"type", "hold"}, {"times", {10.0, 30.0}}, {"values", {0.0, 1.5, 0.0}}};
+    const json full = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 2.0}, {"background_load", flood}};
+    json half = full;
+    half["link_rate_bps"] = 24000;
+    json falling = full;  // the rate falls to a half when the flood ends, with 2 s of backlog in the buffer
+    falling["link_rate_bps"] = {{"type", "step"}, {"time", 30.0}, {"before", 48000}, {"after", 24000}};
+    auto a = makeQueue(full), b = makeQueue(half), c = makeQueue(falling);
+    auto delayOf = [](QueueDelay& q, double t) {
+        TestInfo info(t);
+        return q.applyWithLoss(info) ? -1.0 : info.time_received - t;
+    };
+    for (double t : {5.0, 12.0, 13.5, 25.0, 31.0, 33.0}) {  // one message at a time: it waits for the flood alone
+        if (t == 25.0) {  // the buffer is full, at any capacity
+            for (auto* q : {a.get(), b.get(), c.get()}) EXPECT_EQ(delayOf(*q, t), -1.0);
+            continue;
+        }
+        const double backlog = t < 10 ? 0.0 : t < 30 ? std::min(2.0, 0.5 * (t - 10)) : std::max(0.0, 2.0 - (t - 30));
+        EXPECT_NEAR(delayOf(*a, t), backlog + 0.01, 1e-9) << t;
+        EXPECT_NEAR(delayOf(*b, t), backlog + 0.02, 1e-9) << t;
+        EXPECT_NEAR(delayOf(*c, t), backlog + (t < 30 ? 0.01 : 0.02), 1e-9) << t;
+    }
+}
+
 TEST(QueueConfig, SameSeedSameTrajectoryAndDumpRestoreContinues) {
     json config = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"max_queue_messages", 20},
                    {"background_load", {{"type", "hold"}, {"times", {100, 110}}, {"values", {0.0, 1.3, 0.0}}}}};

@@ -75,6 +75,13 @@ The backlog *B(t)* of the background follows *dB/dt = rho(t) - 1*, reflected at 
 messages ahead of it. A fluid below capacity creates no backlog: it models a deterministic flood or bulk transfer, not
 the randomness of cross traffic (send such traffic through the IFM, or use a stochastic `service_time`).
 
+The backlog is counted in seconds of work, not in bytes: the background load is a fraction of the capacity the
+element has at that instant, and one second of backlog is served in one second. A reduced capacity (pattern
+`degraded_capacity`, a link rate or a `service_rate_factor` that varies in time) lengthens the service of the IFM
+messages that arrive under it; it changes neither the growth of the backlog of a flood nor the time that backlog
+takes to drain. A flood of intensity 1.5 on a link at half its rate is 150 % of that half rate, and a backlog built
+before the rate fell is not made longer by the fall (test `TheBacklogIsInSecondsOfWorkWhateverTheCapacity`).
+
 ### 1.3. Message sizes per class
 
 `message_sizes_bytes` gives a size per class of message. A class is a TASE.2 signalisation type (`TS`, `TC`, `TVC`,
@@ -214,6 +221,7 @@ The network generator writes both parameters on a whole network with `"steady_st
 | Out-of-order arrivals | section 1.1 | exact event-driven FIFO queue | 8 % on the mean |
 | Burst serialisation | 35 messages at one instant on 64 kbit/s | network calculus b / R + T, reached | exact |
 | Flood | 120 % on [10, 20) | backlog 2 s at 20, drains at 1 s/s | exact |
+| Flood and capacity | 150 % on [10, 30) on a link at its rate, at half its rate, and whose rate falls at 30 | same backlog, drained at 1 s/s | 1e-9 |
 | Full buffer | 1.5 s buffer under a flood | losses while full, admission after draining | exact |
 | Reproducibility, dump/restore | same seed, dump in the middle of a flood | identical trajectory | exact |
 | Pruning cost | 2 million messages, 60 s history | not quadratic | < 1 s |
@@ -239,6 +247,7 @@ The network generator writes both parameters on a whole network with `"steady_st
 | Spread arrivals | 2000 steps: exponential service, link rate | steady-state mean | 12 % |
 | Spread arrivals, buffer | flood on a 0.71 s buffer | no accepted message waits more than the buffer | exact |
 | Reduced capacity on a service time | fixed service, factor 0.5 and 0.25, `clear`; exponential service at half capacity | computed delays; M/M/1 sojourn | 1e-12; 12 % |
+| Description after a `clear` | six queues, one to three patterns each, then `clear` | the description before the first pattern | exact |
 | Dump/restore | in steady state, across a change of mode, with spread arrivals | identical trajectory | exact |
 
 Cost per message on one element, one core (`bench_functions`, AMD Ryzen 9 9900X VM): 37 ns with a link rate, 65 ns
@@ -348,7 +357,8 @@ which are refused.
 
 - Sizes are per class of message (signalisation type or kind), not per signal identifier (section 1.3).
 - `max_queue_messages` on a shared element fed out of order costs about three times a buffer in seconds (section 3).
-- The link rate is evaluated at the arrival of each message.
+- The link rate is evaluated at the arrival of each message, and the backlog of a flood is counted in seconds of work
+  (section 1.2): a change of capacity acts on what arrives after it, not on the work already queued.
 - A fluid background below capacity creates no waiting; stochastic cross traffic is not modelled yet (a Poisson
   background generator would add it at a cost proportional to its rate).
 - A live change that removes a server drops the messages scheduled on it.
