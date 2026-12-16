@@ -184,8 +184,9 @@ TEST(IntegrityPattern, ReplayedValuesRecordsThenPlaysAgain) {
     EXPECT_EQ(through(*f, "U", 9.0, 116.5), 1.0);   // 1.5 s into the recording, played again
     EXPECT_EQ(through(*f, "U", 9.0, 123.0), 2.0);
     EXPECT_EQ(through(*f, "U", 9.0, 165.0), 9.0);   // after the window
-    expectSameAs(pattern("replayed_values", {{"record", 4}, {"max_samples", 8}, {"duration", 30}}),
-                 {{"type", "replay"}, {"record", 4}, {"max_samples", 8}, {"start", 12.0}, {"duration", 30}}, 12.0, "replay");
+    // Each signal shows three or four values in the recording: two of them are kept
+    expectSameAs(pattern("replayed_values", {{"record", 4}, {"max_samples", 2}, {"duration", 30}}),
+                 {{"type", "replay"}, {"record", 4}, {"max_samples", 2}, {"start", 12.0}, {"duration", 30}}, 12.0, "replay");
 }
 
 TEST(IntegrityPattern, SensorDriftGrowsFromTheStartOfTheWindow) {

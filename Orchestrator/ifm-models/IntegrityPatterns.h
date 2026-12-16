@@ -121,7 +121,6 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
     }
     const std::string credibility = pattern.contains("credibility") && pattern.at("credibility").is_string() ? pattern.at("credibility").get<std::string>() : "";
     nlohmann::json& f = p.function;
-    bool takes_credibility = true;
     if (p.name == "falsified_values") {
         checkKeys(pattern, p.name, {"bias", "gain", "value", "relative"});
         const int given = int(pattern.contains("bias")) + int(pattern.contains("gain")) + int(pattern.contains("value"));
@@ -170,8 +169,7 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
             f = {{"type", "wrong_state"}};
         }
     } else if (p.name == "bad_quality" || p.name == "invalid_quality") {
-        takes_credibility = false;
-        checkKeys(pattern, p.name, {"validity"}, true, false);
+        checkKeys(pattern, p.name, {"validity"}, true, false);  // no credibility: the validity says it
         const nlohmann::json validity = pattern.value("validity", nlohmann::json("invalid"));
         if (validity != "invalid" && validity != "questionable") fail(p.name, "'validity' must be \"invalid\" or \"questionable\"");
         f = {{"type", "quality"}, {"validity", validity}};
@@ -183,10 +181,8 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
         throw std::invalid_argument("Unknown integrity pattern '" + p.name + "' (" + kNames + ")");
     }
     copyKeys(pattern, f, kSelectionKeys);
-    if (takes_credibility) {
-        copyKeys(pattern, f, {"plausibility"});
-        if (f.at("type") != "invalid_state") copyKeys(pattern, f, {"credibility"});
-    }
+    copyKeys(pattern, f, {"plausibility"});
+    if (f.at("type") != "invalid_state") copyKeys(pattern, f, {"credibility"});
     // The window, counted from the moment the command takes effect
     std::tie(p.from, p.to) = patterns::windowOf(pattern, p.name, now);
     f["start"] = p.from;
