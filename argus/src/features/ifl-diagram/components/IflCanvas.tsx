@@ -161,7 +161,9 @@ export const IflCanvas: Component = () => {
       ctx.fitCanvas()();
     }
     applyTransform(currentTransform);
-    scheduleRefresh();
+    // At once, not at the next frame: the reading of the marks that follows takes what is on screen
+    if (refreshFrame !== null) cancelAnimationFrame(refreshFrame);
+    refresh();
     // The diagram was drawn again without its marks
     marksPolling?.now();
   });
@@ -199,7 +201,7 @@ export const IflCanvas: Component = () => {
         .ifl-diagram svg.ifl-detail-mid line:not(.ifl-leaf-link) { stroke-width: 1.5px; stroke-opacity: 0.75; }
         .ifl-diagram svg.ifl-detail-far line:not(.ifl-leaf-link) { stroke-width: 1.2px; stroke-opacity: 0.55; }
         .ifl-diagram text { fill: gray; }
-        .ifl-diagram [data-ifm-mark] { stroke: #d946ef !important; stroke-width: 3px !important; vector-effect: non-scaling-stroke; }
+        .ifl-diagram [data-ifm-mark] { stroke: #d946ef !important; stroke-width: 3px !important; stroke-opacity: 1 !important; vector-effect: non-scaling-stroke; }
         .ifl-diagram [data-ifm-mark="out"] { stroke-dasharray: 6 4; }
       `}</style>
 

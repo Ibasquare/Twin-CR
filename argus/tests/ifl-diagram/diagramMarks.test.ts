@@ -49,6 +49,26 @@ describe("elements of the diagram", () => {
     });
   });
 
+  it("come with the nodes that have several links first, and the links between them: the first to be read", () => {
+    // As the viewer leaves the diagram: those nodes drawn last, over the others, and marked as such
+    const holder = document.createElement("div");
+    holder.innerHTML = `
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <line data-from="s1" data-to="ARP_1" class="ifl-leaf-link"/>
+        <line data-from="s2" data-to="ARP_1" class="ifl-leaf-link"/>
+        <line data-from="ARP_1" data-to="SCADA"/>
+        <circle data-node="s1"/>
+        <circle data-node="s2"/>
+        <circle data-node="SCADA" class="ifl-hub"/>
+        <circle data-node="ARP_1" class="ifl-hub"/>
+      </svg>`;
+    const elements = diagramElements(holder.querySelector("svg")!, { bothDirections: false });
+    expect(elements.nodes).toEqual(["SCADA", "ARP_1", "s1", "s2"]);
+    expect(elements.links).toEqual([
+      { from: "ARP_1", to: "SCADA" }, { from: "s1", to: "ARP_1" }, { from: "s2", to: "ARP_1" },
+    ]);
+  });
+
   it("are the drawn directions only when asked so", () => {
     expect(diagramElements(diagram(), { bothDirections: false }).links).toEqual([
       { from: "ARP_1", to: "SCADA" }, { from: "ARP_2", to: "SCADA" },

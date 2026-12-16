@@ -63,13 +63,21 @@ export const linkKey = (from: string, to: string) => `${from}\u0000${to}`;
 
 const onScreen = (el: Element) => (el as SVGElement).style?.display !== "none";
 
-/** The nodes and links on screen. A line stands for both directions of a link unless told otherwise. */
+/**
+ * The nodes and links on screen. A line stands for both directions of a link unless told otherwise.
+ * The nodes with several links come first, and the links between them: on a view that holds more elements than
+ * can be read, they are the ones whose state is read.
+ */
 export function diagramElements(svg: SVGSVGElement, options: { bothDirections?: boolean } = {}): DiagramElements {
   const both = options.bothDirections ?? true;
   const nodes = new Set<string>();
+  const others: string[] = [];
   svg.querySelectorAll<SVGElement>(NODE_SELECTOR).forEach((el) => {
-    if (onScreen(el) && el.dataset.node) nodes.add(el.dataset.node);
+    if (!onScreen(el) || !el.dataset.node) return;
+    if (el.classList.contains("ifl-hub")) nodes.add(el.dataset.node);
+    else others.push(el.dataset.node);
   });
+  others.forEach((id) => nodes.add(id));
   const seen = new Set<string>();
   const links: LinkName[] = [];
   const add = (from: string, to: string) => {
@@ -78,12 +86,15 @@ export function diagramElements(svg: SVGSVGElement, options: { bothDirections?: 
     seen.add(key);
     links.push({ from, to });
   };
-  svg.querySelectorAll<SVGElement>(LINE_SELECTOR).forEach((el) => {
-    const { from, to } = el.dataset;
-    if (!onScreen(el) || !from || !to) return;
-    add(from, to);
-    if (both) add(to, from);
-  });
+  const lines = [...svg.querySelectorAll<SVGElement>(LINE_SELECTOR)];
+  for (const leaf of [false, true]) {
+    for (const el of lines) {
+      const { from, to } = el.dataset;
+      if (el.classList.contains("ifl-leaf-link") !== leaf || !onScreen(el) || !from || !to) continue;
+      add(from, to);
+      if (both) add(to, from);
+    }
+  }
   return { nodes: [...nodes], links };
 }
 
