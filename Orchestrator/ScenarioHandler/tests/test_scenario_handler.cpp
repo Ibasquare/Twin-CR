@@ -874,6 +874,34 @@ TEST(LiveCommands, ARemovalSentForLaterWaitsForItsTime) {
     EXPECT_TRUE(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").empty());
 }
 
+TEST(LiveCommands, AMalformedElementIsRefusedTheSameWayWithAndWithoutAStagger) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json failure = {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 5}};
+    const std::vector<std::pair<json, std::string>> cases = {
+        {{{"links", json::array({{{"to", "SCADA"}}})}}, "links[0]: a link is given as {\"from\": <node>, \"to\": <node>}"},
+        {{{"links", json::array({linkBetween("ARP_1", "SCADA"), {{"from", "ARP_2"}}})}}, "links[1]: a link is given as {\"from\": <node>, \"to\": <node>}"},
+        {{{"links", json::array({"ARP_1"})}}, "links[0]: a link is given as {\"from\": <node>, \"to\": <node>}"},
+        {{{"nodes", json::array({"ARP_1", 7})}}, "nodes[1]: a node is given by its name"},
+        {{{"nodes", json::array({"ARP_1"})}, {"links", json::array({{{"from", "ARP_1"}, {"to", 3}}})}}, "links[0]: a link is given as {\"from\": <node>, \"to\": <node>}"},
+    };
+    for (const auto& [elements, refusal] : cases) {
+        json command = {{"command", "change_network_characteristics"}, {"drop_function", failure}};
+        command.update(elements);
+        EXPECT_EQ(session.send(command).at("status"), refusal) << command.dump();
+        EXPECT_EQ(session.sendLive(command).at("status"), refusal) << command.dump();
+        command["t_start"] = 50;  // for later: refused when it is received all the same
+        EXPECT_EQ(session.send(command).at("status"), refusal) << command.dump();
+        command["stagger"] = 5;
+        EXPECT_EQ(session.send(command).at("status"), refusal) << command.dump();
+    }
+    // Nothing was changed, not even the well-formed elements written before the wrong one
+    session.sendMeasurement("substation_1", "tick", 60);
+    session.run(60);
+    EXPECT_FALSE(session.model().getNodeState("ARP_1").contains("drop_function"));
+    EXPECT_FALSE(session.model().getLinkState("ARP_1", "SCADA").contains("drop_function"));
+}
+
 // --- Staggered application -----------------------------------------------------------------------------------------------
 
 namespace {

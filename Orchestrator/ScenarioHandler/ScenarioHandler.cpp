@@ -511,8 +511,9 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
             }
             case Command::ChangeNetworkCharacteristics: {
                 // Modification of the information flow model (delay, drop, and/or corruption function)
-                auto nodes = scenario.value("nodes", nlohmann::json::array());  // Defaults to empty list if not specified
-                auto links = scenario.value("links", nlohmann::json::array());
+                // The nodes, then the links, as written (none if a list is not given). The lists are read in one way
+                // whatever the path of the command, before anything changes: a malformed element refuses the command.
+                const std::vector<scenario_file::Element> elements = scenario_file::elementsOf(scenario);
 
                 // What the model reads of the command: its functions. Each element whose change is scheduled holds a
                 // copy until its time, so the copy must not hold the lists of the command.
@@ -535,44 +536,22 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                 const double stagger = staggerOf(scenario);
                 if (stagger > 0) {
                     if (mode == Mode::Execute) {
-                        startStaggeredChange(scenario, functions, t_start, stagger, origin);
+                        startStaggeredChange(elements, functions, t_start, stagger, origin);
                     } else {
-                        for (const auto& element : scenario_file::elementsOf(scenario)) changeElement(element, checked, mode);
+                        for (const auto& element : elements) changeElement(element, checked, mode);
                     }
                     return reply;
                 }
 
-                for (const auto& node : nodes) {
-                    std::string node_name = node;
-
+                for (const auto& element : elements) {
                     if (mode == Mode::Execute) {  // Schedule execution for t_start
                         if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
-                            information_flow_model_.addCharacteristicsToNode(node_name, functions, mode);
+                            changeElement(element, functions, mode);
                         } else {
-                            Orchestrator::get().scheduleEvent(
-                                t_start,
-                                makeCallback<&InformationFlowModel::addCharacteristicsToNode>(&information_flow_model_, node_name, functions, mode)
-                            );
+                            Orchestrator::get().scheduleEvent(t_start, makeCallback<&ScenarioHandler::changeElement>(this, element, functions, mode));
                         }
                     } else {  // Mode::Validate -> Validate now
-                        information_flow_model_.addCharacteristicsToNode(node_name, checked, mode);
-                    }
-                }
-                for (const auto& link : links) {
-                    std::string source = link["from"];
-                    std::string destination = link["to"];
-
-                    if (mode == Mode::Execute) {  // Schedule execution for t_start
-                        if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
-                            information_flow_model_.addCharacteristicsToLink(source, destination, functions, mode);
-                        } else {
-                            Orchestrator::get().scheduleEvent(
-                                t_start,
-                                makeCallback<&InformationFlowModel::addCharacteristicsToLink>(&information_flow_model_, source, destination, functions, mode)
-                            );
-                        }
-                    } else {  // Mode::Validate -> Validate now
-                        information_flow_model_.addCharacteristicsToLink(source, destination, checked, mode);
+                        changeElement(element, checked, mode);
                     }
                 }
                 break;
@@ -671,9 +650,9 @@ void ScenarioHandler::changeElement(const scenario_file::Element& element, const
     else information_flow_model_.addCharacteristicsToNode(element.name, functions, mode);
 }
 
-void ScenarioHandler::startStaggeredChange(const nlohmann::json& scenario, const nlohmann::json& functions, double t_start, double stagger, Origin origin) {
+void ScenarioHandler::startStaggeredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double t_start, double stagger, Origin origin) {
     StaggeredChange change;
-    change.elements = scenario_file::elementsOf(scenario);
+    change.elements = elements;
     change.functions = std::make_shared<const nlohmann::json>(functions);
     const auto timeOf = [t_start, stagger](size_t rank) { return t_start + static_cast<double>(rank) * stagger; };  // a product: no drift along the list
 

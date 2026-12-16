@@ -120,7 +120,7 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          * at their times. Those of a command of the scenario file that a previous session changed
          * (appliedBeforeTheSession) are left as the dump has them.
          */
-        void startStaggeredChange(const nlohmann::json& scenario, const nlohmann::json& functions, double t_start, double stagger, Origin origin);
+        void startStaggeredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double t_start, double stagger, Origin origin);
 
         /** The element of rank 'rank' of a staggered change gets its functions, unless the change was stopped. */
         void applyStaggeredElement(uint64_t id, size_t rank);
