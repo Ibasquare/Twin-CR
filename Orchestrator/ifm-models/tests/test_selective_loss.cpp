@@ -240,6 +240,34 @@ TEST(DropFromMessage, AWindowOverACombinationReachesTheFunctionInside) {
     EXPECT_EQ(overlay->by_time, 1);
 }
 
+TEST(DropFromMessage, EveryWrappedFunctionIsCalledWhenAnotherHasLostTheMessage) {
+    // Each function draws from its own stream: skipping one because another lost the message would move its draws
+    auto loses_all = std::make_shared<Probe>(false, true);
+    auto selective = std::make_shared<Probe>(true);
+    CombinedDrop combined({loses_all, selective});
+    EXPECT_TRUE(combined.drops(measurement("U", 1.0), false));
+    EXPECT_EQ(selective->by_message, 1);
+
+    auto loses_controls = std::make_shared<Probe>(true);
+    auto ordinary = std::make_shared<Probe>(false);
+    CombinedDrop combined2({loses_controls, ordinary});
+    EXPECT_TRUE(combined2.drops(control("B", 1.0), true));
+    EXPECT_EQ(ordinary->by_time, 1);
+
+    auto base = std::make_shared<Probe>(false, true);
+    auto overlay = std::make_shared<Probe>(true);
+    WindowedDrop windowed(base, overlay, 0.0, 10.0, "selective_loss", 0.0);
+    EXPECT_TRUE(windowed.drops(measurement("U", 1.0), false));
+    EXPECT_EQ(overlay->by_message, 1);
+
+    auto base2 = std::make_shared<Probe>(true);
+    auto overlay2 = std::make_shared<Probe>(false, true);
+    WindowedDrop windowed2(base2, overlay2, 0.0, 10.0, "packet_loss", 0.0);
+    EXPECT_TRUE(windowed2.drops(control("B", 1.0), true));
+    EXPECT_EQ(overlay2->by_time, 1);
+    EXPECT_EQ(base2->by_message, 1);
+}
+
 TEST(DropFromMessage, OrdinaryWrappersKeepTheirFlagThroughADump) {
     auto combined = makeDrop({{"type", "combined"}, {"functions", {{{"type", "random"}, {"value", 0.1}}, {{"type", "fixed"}, {"value", false}}}}});
     auto windowed = makeDrop({{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.2}, {"duration", 10}}, 0.0, combined);
