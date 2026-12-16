@@ -2290,3 +2290,534 @@ TEST(SteadyStateQueue, FloodThenReducedCapacityThenClear) {
     EXPECT_EQ(after.lost, 0u);
     EXPECT_NEAR(after.mean(), 0.01 / 0.3, 0.05 * 0.01 / 0.3);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pause of the servers
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/**
+ * Plain reference of a queue whose servers pause: FIFO in front of identical servers, messages given in order of
+ * arrival, followed in simulation time. During a pause nothing is served; a message in service when it starts is
+ * finished after its end. The buffers hold what is in the element: the service left to do of every message present
+ * plus that of the newcomer (seconds of work), or the number of messages present.
+ */
+struct PausedQueueReference {
+    std::vector<std::pair<double, double>> pauses;  // [start, end), sorted
+    size_t servers = 1;
+    double max_work = std::numeric_limits<double>::infinity();
+    size_t max_messages = 0;  // 0: no limit
+
+    struct Accepted {
+        double start, service, departure;
+    };
+    std::vector<Accepted> accepted = {};
+    std::vector<double> free_at = {};
+
+    /** Instant at which a server working from t on, outside the pauses, has worked for 'work' seconds. */
+    double after(double t, double work) const {
+        for (;;) {
+            double next_start = std::numeric_limits<double>::infinity();
+            bool in_pause = false;
+            for (const auto& [start, end] : pauses) {
+                if (t >= start && t < end) {
+                    t = end;
+                    in_pause = true;
+                    break;
+                }
+                if (start > t) next_start = std::min(next_start, start);
+            }
+            if (in_pause) continue;
+            if (!(work > 0)) return t;
+            if (t + work <= next_start) return t + work;
+            work -= next_start - t;
+            t = next_start;
+        }
+    }
+
+    /** Seconds worked by a server between a and b. */
+    double worked(double a, double b) const {
+        double seconds = b - a;
+        for (const auto& [start, end] : pauses) seconds -= std::max(0.0, std::min(b, end) - std::max(a, start));
+        return seconds;
+    }
+
+    /** Departure of a message arriving at 'arrival' with 'service' seconds of work, negative when it is lost. */
+    double departure(double arrival, double service) {
+        if (free_at.empty()) free_at.assign(servers, -std::numeric_limits<double>::infinity());
+        size_t present = 0;
+        double work = service;
+        for (const auto& m : accepted) {
+            if (m.departure <= arrival) continue;
+            present++;
+            work += m.service - (arrival > m.start ? worked(m.start, arrival) : 0.0);
+        }
+        if (max_messages > 0 && present >= max_messages) return -1.0;
+        if (work > max_work * (1.0 + 1e-12)) return -1.0;
+        const size_t k = static_cast<size_t>(std::min_element(free_at.begin(), free_at.end()) - free_at.begin());
+        const double start = after(std::max(arrival, free_at[k]), 0.0);
+        const double leaves = service > 0 ? after(start, service) : arrival;
+        free_at[k] = leaves;
+        accepted.push_back({start, service, leaves});
+        return leaves;
+    }
+};
+
+json withPause(json description, double start, double end) {
+    description["pause"] = {{"start", start}, {"end", end}};
+    return description;
+}
+
+/** Sends the message to the queue and to the reference and compares what they do with it. Returns the departure, negative when lost. */
+double sameAsReference(QueueDelay& q, PausedQueueReference& reference, double arrival, double service, double propagation = 0.0) {
+    TestInfo info(arrival);
+    const bool lost = q.applyWithLoss(info);
+    const double expected = reference.departure(arrival, service);
+    EXPECT_EQ(lost, expected < 0) << "arrival " << arrival;
+    if (lost || expected < 0) return -1.0;
+    EXPECT_NEAR(info.time_received, expected + propagation, 1e-9) << "arrival " << arrival;
+    return info.time_received - propagation;
+}
+
+// The link of the generated 4-bus network: 300-byte messages on 570 kbit/s, 54 of them per second, a buffer of 0.71 s
+const double kBusService = 300 * 8.0 / 570000.0;
+const json kBusLink = {{"type", "queue"}, {"link_rate_bps", 570000}, {"message_size_bytes", 300}};
+
+}  // namespace
+
+TEST(ServerPauses, TheClockOfTheServersStopsDuringAPause) {
+    ServerPauses pauses;
+    EXPECT_TRUE(pauses.empty());
+    EXPECT_DOUBLE_EQ(pauses.before(50.0), 0.0);
+    EXPECT_DOUBLE_EQ(pauses.after(50.0, 2.0), 52.0);
+    pauses.add(25.0, 30.0);
+    pauses.add(10.0, 20.0);   // kept sorted
+    ASSERT_EQ(pauses.windows().size(), 2u);
+    EXPECT_DOUBLE_EQ(pauses.windows().front().start, 10.0);
+    // Time lost by the clock of the servers
+    EXPECT_DOUBLE_EQ(pauses.before(9.0), 0.0);
+    EXPECT_DOUBLE_EQ(pauses.before(10.0), 0.0);
+    EXPECT_DOUBLE_EQ(pauses.before(14.0), 4.0);
+    EXPECT_DOUBLE_EQ(pauses.before(20.0), 10.0);
+    EXPECT_DOUBLE_EQ(pauses.before(27.0), 12.0);
+    EXPECT_DOUBLE_EQ(pauses.before(40.0), 15.0);
+    // Instant at which work is done: the pauses met on the way are added
+    EXPECT_DOUBLE_EQ(pauses.after(8.0, 1.0), 9.0);
+    EXPECT_DOUBLE_EQ(pauses.after(8.0, 2.0), 10.0);    // done as the pause starts
+    EXPECT_DOUBLE_EQ(pauses.after(8.0, 3.0), 21.0);
+    EXPECT_DOUBLE_EQ(pauses.after(14.0, 1.0), 21.0);   // from inside a pause
+    EXPECT_DOUBLE_EQ(pauses.after(8.0, 8.0), 31.0);    // across both
+    EXPECT_DOUBLE_EQ(pauses.after(20.0, 5.0), 25.0);
+    EXPECT_DOUBLE_EQ(pauses.after(14.0, 0.0), 14.0);   // no work takes no time
+    EXPECT_DOUBLE_EQ(pauses.after(35.0, 1.0), 36.0);
+    // Back from the clock of the servers: the instant it stopped at is the start of the pause
+    for (const double t : {5.0, 9.99, 20.5, 24.0, 31.0}) EXPECT_NEAR(pauses.simulationTime(t - pauses.before(t)), t, 1e-12) << t;
+    EXPECT_DOUBLE_EQ(pauses.simulationTime(10.0), 10.0);
+    EXPECT_DOUBLE_EQ(pauses.simulationTime(15.0), 25.0);
+    EXPECT_EQ(pauses.at(9.0), nullptr);
+    ASSERT_NE(pauses.at(10.0), nullptr);
+    EXPECT_DOUBLE_EQ(pauses.at(26.0)->end, 30.0);
+    EXPECT_EQ(pauses.at(20.0), nullptr);
+    // A pause that is over for every message is taken out; one ended early gives up what it had left
+    EXPECT_DOUBLE_EQ(pauses.takeOutBefore(19.0), 0.0);
+    EXPECT_DOUBLE_EQ(pauses.takeOutBefore(20.0), 10.0);
+    EXPECT_DOUBLE_EQ(pauses.before(40.0), 5.0);
+    pauses.endAt(27.0);
+    EXPECT_DOUBLE_EQ(pauses.before(40.0), 2.0);
+    pauses.add(27.0, 28.0);   // touches the one that is there: one window
+    EXPECT_EQ(pauses.windows().size(), 1u);
+    EXPECT_DOUBLE_EQ(pauses.before(40.0), 3.0);
+    pauses.endAt(20.0);       // before it started: nothing left
+    EXPECT_TRUE(pauses.empty());
+    // Survives the archive
+    pauses.add(3.0, 4.5);
+    const auto restored = loadFromString<ServerPauses>(saveToString(pauses));
+    EXPECT_DOUBLE_EQ(restored.before(10.0), 1.5);
+}
+
+TEST(ServerPauses, ScheduleAndRankedInstantsMoveWithTheClock) {
+    // 70 chunks of busy periods and of instants, moved by 12.5 s: the same answers 12.5 s later
+    ServerSchedule schedule, moved;
+    RankedTimes ranked, moved_ranked;
+    ServerSchedule::Fragments f;
+    Rng rng(3);
+    std::uniform_real_distribution<double> uniform(0.0, 1.0);
+    std::vector<double> instants;
+    for (int i = 0; i < 70 * 256; i++) {
+        const double t = i * 0.01 + 5.0 * uniform(rng);
+        instants.push_back(t);
+        for (auto* s : {&schedule, &moved}) {
+            s->plan(t, 0.004, f);
+            s->commit(f);
+        }
+        ranked.insert(t);
+        moved_ranked.insert(t);
+    }
+    ranked.forgetUpTo(40.0);
+    moved_ranked.forgetUpTo(40.0);
+    moved.shift(12.5);
+    moved_ranked.shift(12.5);
+    EXPECT_EQ(moved.periods(), schedule.periods());
+    EXPECT_DOUBLE_EQ(moved.busyUntil(), schedule.busyUntil() + 12.5);
+    ServerSchedule::Fragments g;
+    for (int i = 0; i < 3000; i++) {
+        const double t = 40.0 + 150.0 * uniform(rng), service = 0.02 * uniform(rng);
+        ASSERT_NEAR(moved.plan(t + 12.5, service, g, nullptr, i % 2), schedule.plan(t, service, f, nullptr, i % 2) + 12.5, 1e-9) << i;
+        ASSERT_EQ(g.size(), f.size()) << i;
+        ASSERT_EQ(moved_ranked.countUpTo(t + 12.5), ranked.countUpTo(t)) << i;
+        if (i % 3 == 0) {
+            schedule.commit(f);
+            moved.commit(g);
+            ranked.insert(t);
+            moved_ranked.insert(t + 12.5);
+        }
+    }
+}
+
+TEST(ServerPauses, AFloodKeepsArrivingWhileTheServerIsPaused) {
+    // 80 % of the capacity: no backlog while the server works. Paused from t = 10 to t = 15 it serves nothing and
+    // the backlog grows by 0.8 s per second, up to the buffer of 3 s; then it drains by 0.2 s per second. A pause
+    // that starts and ends inside a step of the integration is followed within that step
+    for (const double start : {10.0, 10.004}) {
+        const double tolerance = start == 10.0 ? 1e-9 : 0.8 * 0.01;
+        ServerPauses pauses;
+        pauses.add(start, start + 5.0);
+        FluidBacklog backlog(TimeFunction(0.8), 0.0, 0.01, 3.0);
+        backlog.pauses(pauses);
+        EXPECT_DOUBLE_EQ(backlog.at(10.0), 0.0);
+        EXPECT_NEAR(backlog.at(start + 1.0), 0.8, tolerance);
+        EXPECT_NEAR(backlog.at(start + 3.0), 2.4, tolerance);
+        EXPECT_NEAR(backlog.at(start + 4.5), 3.0, tolerance);
+        EXPECT_NEAR(backlog.at(start + 5.0), 3.0, tolerance);
+        EXPECT_NEAR(backlog.at(start + 10.0), 2.0, tolerance);
+        EXPECT_NEAR(backlog.at(31.0), 0.0, tolerance);
+    }
+    // Without a pause the integration is what it was, to the last bit
+    FluidBacklog plain(TimeFunction::hold({5.0, 9.0}, {0.3, 1.7, 0.3}), 0.0, 0.01, 2.0), none(TimeFunction::hold({5.0, 9.0}, {0.3, 1.7, 0.3}), 0.0, 0.01, 2.0);
+    none.pauses(ServerPauses());
+    for (int i = 0; i < 2000; i++) ASSERT_EQ(plain.at(i * 0.0073), none.at(i * 0.0073));
+    EXPECT_NEAR(plain.at(9.0), 2.0, 1e-9);
+}
+
+TEST(QueuePause, HoldsWhatFitsInTheBufferAndDeliversItFromTheEnd) {
+    // A pause of 10 s on the 4-bus link. 0.71 s of work is 168 messages: the buffer fills in about three seconds, the
+    // rest of the pause is lost, and what was held leaves within 0.71 s of the end, in order
+    for (const char* buffer : {"max_backlog_seconds", "max_queue_bytes", "max_queue_messages"}) {
+        json description = withPause(kBusLink, 100.0, 110.0);
+        PausedQueueReference reference{{{100.0, 110.0}}};
+        if (std::string(buffer) == "max_backlog_seconds") {
+            description[buffer] = 0.71;
+            reference.max_work = 0.71;
+        } else if (std::string(buffer) == "max_queue_bytes") {
+            description[buffer] = 0.71 * 570000 / 8;
+            reference.max_work = 0.71;
+        } else {
+            description[buffer] = 168;
+            reference.max_messages = 168;
+        }
+        auto q = makeQueue(description);
+        int held = 0, lost_in_pause = 0;   // lost from the start of the pause on
+        double first_loss = 0.0, previous = 0.0, last_held = 0.0;
+        for (int i = 0; i < 54 * 30; i++) {
+            const double t = 90.0 + i / 54.0;
+            const double departure = sameAsReference(*q, reference, t, kBusService);
+            if (t < 100.0) {
+                ASSERT_NEAR(departure, t + kBusService, 1e-9) << buffer;
+                continue;
+            }
+            if (departure < 0) {
+                if (lost_in_pause++ == 0) first_loss = t;
+                continue;
+            }
+            ASSERT_GE(departure, 110.0) << buffer << " " << t;   // nothing leaves during the pause
+            ASSERT_GT(departure, previous) << buffer << " " << t;
+            previous = departure;
+            if (t < 110.0) {
+                held++;
+                last_held = departure;
+            }
+        }
+        EXPECT_EQ(held, 168) << buffer;
+        EXPECT_EQ(lost_in_pause, 540 - 168 + 1) << buffer;   // and the one that arrives at the end, when the buffer is still full
+        EXPECT_NEAR(first_loss, 100.0 + 168 / 54.0, 1e-9) << buffer;       // after 3.1 s
+        EXPECT_NEAR(last_held, 110.0 + 168 * kBusService, 1e-9) << buffer;  // 0.707 s after the end
+        EXPECT_NEAR(delayAt(*q, 121.0), kBusService, 1e-9) << buffer;
+    }
+}
+
+TEST(QueuePause, TheWaitForTheEndIsNotWork) {
+    // A buffer of 0.71 s and a pause of 10 s: a lone message that arrives at its first instant is kept, and so are the
+    // 167 that follow it; the buffer is then full until the first of them has left
+    json description = withPause(kBusLink, 100.0, 110.0);
+    description["max_backlog_seconds"] = 0.71;
+    auto q = makeQueue(description);
+    bool lost = true;
+    EXPECT_NEAR(100.0 + delayAt(*q, 100.0, &lost), 110.0 + kBusService, 1e-9);
+    EXPECT_FALSE(lost);
+    for (int i = 1; i < 168; i++) {
+        EXPECT_NEAR(100.5 + delayAt(*q, 100.5, &lost), 110.0 + (i + 1) * kBusService, 1e-9) << i;
+        EXPECT_FALSE(lost) << i;
+    }
+    delayAt(*q, 109.0, &lost);
+    EXPECT_TRUE(lost);
+    delayAt(*q, 110.0, &lost);   // the pause is over, the buffer is still full
+    EXPECT_TRUE(lost);
+    EXPECT_NEAR(110.01 + delayAt(*q, 110.01, &lost), 110.0 + 169 * kBusService, 1e-9);   // two have left: one fits
+    EXPECT_FALSE(lost);
+}
+
+TEST(QueuePause, AMessageInServiceIsFinishedAfterTheEnd) {
+    // 10 ms per message. A batch of 50 arrives 0.195 s before the pause: 19 leave before it, the 20th has 5 ms of its
+    // service left when the pause starts and takes them at the end, the others follow
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}};
+    auto q = makeQueue(withPause(link, 10.0, 15.0));
+    PausedQueueReference reference{{{10.0, 15.0}}};
+    for (int i = 0; i < 50; i++) {
+        const double departure = sameAsReference(*q, reference, 9.805, 0.01, 0.005);
+        if (i < 19) EXPECT_NEAR(departure, 9.805 + 0.01 * (i + 1), 1e-9) << i;
+        else EXPECT_NEAR(departure, 15.0 + 0.005 + 0.01 * (i - 19), 1e-9) << i;
+    }
+    // A message whose service ends at the very instant the pause starts has left
+    auto exact = makeQueue(withPause(link, 10.0, 15.0));
+    EXPECT_NEAR(9.99 + delayAt(*exact, 9.99), 10.0 + 0.005, 1e-9);
+    EXPECT_NEAR(10.0 + delayAt(*exact, 10.0), 15.01 + 0.005, 1e-9);   // one that arrives at that instant is held
+    EXPECT_NEAR(15.0 + delayAt(*exact, 15.0), 15.02 + 0.005, 1e-9);   // one that arrives at the end is served behind it
+}
+
+TEST(QueuePause, APauseShorterThanAService) {
+    // One second of service, 0.3 s of pause in the middle of it
+    const json slow = {{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", 1.0}}}};
+    auto q = makeQueue(withPause(slow, 10.2, 10.5));
+    PausedQueueReference reference{{{10.2, 10.5}}};
+    EXPECT_NEAR(sameAsReference(*q, reference, 10.0, 1.0), 11.3, 1e-9);
+    EXPECT_NEAR(sameAsReference(*q, reference, 10.3, 1.0), 12.3, 1e-9);   // arrived during the pause, behind the first
+    EXPECT_NEAR(sameAsReference(*q, reference, 12.5, 1.0), 13.5, 1e-9);
+}
+
+TEST(QueuePause, SeveralServersPauseTogether) {
+    // Three servers of 30 ms, 80 messages per second (utilisation 0.8), a pause of 2 s and a buffer of 60 messages
+    json description = {{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", 0.03}}}, {"servers", 3}, {"max_queue_messages", 60}};
+    auto q = makeQueue(withPause(description, 20.0, 22.0));
+    PausedQueueReference reference{{{20.0, 22.0}}, 3};
+    reference.max_messages = 60;
+    const auto arrivals = poissonArrivals(80.0, 4000, 11);
+    int lost = 0, delivered_in_pause = 0;
+    for (double t : arrivals) {
+        const double departure = sameAsReference(*q, reference, t, 0.03);
+        lost += departure < 0;
+        delivered_in_pause += departure >= 20.0 && departure < 22.0;
+    }
+    EXPECT_EQ(delivered_in_pause, 0);
+    EXPECT_GT(lost, 50);   // about 160 messages arrive during the pause, the buffer keeps 60
+    EXPECT_EQ(q->state(60.0).at("servers"), 3);
+}
+
+TEST(QueuePause, OutOfOrderArrivalsAreServedInTheIdleTimeOutsideThePause) {
+    // Two sources, the second one 0.4 s behind: the element processes their messages in emission order, so half of
+    // them arrive out of order, around a pause of 3 s. The reference is the plain schedule of the element with the
+    // pause reserved as a busy period: a message is served in the idle time left after its arrival
+    Rng rng(5);
+    std::exponential_distribution<double> gap(60.0);
+    auto q = makeQueue(withPause({{"type", "queue"}, {"service_time", {{"type", "uniform"}, {"min", 0.002}, {"max", 0.02}}}}, 30.0, 33.0), 9);
+    Rng same_draws(9);  // the queue draws its service times from the stream seeded this way
+    ReferenceSchedule reference;
+    ServerSchedule::Fragments fragments;
+    reference.plan(30.0, 3.0, fragments);
+    reference.commit(fragments);
+    double t = 20.0;
+    int held = 0;
+    for (int i = 0; i < 2000; i++) {
+        t += gap(rng);
+        const double arrival = i % 2 ? t + 0.4 : t;
+        TestInfo info(arrival, t);
+        ASSERT_FALSE(q->applyWithLoss(info));
+        const double service = ShiftedDistribution::fromJson({{"type", "uniform"}, {"min", 0.002}, {"max", 0.02}}).sample(same_draws, arrival);
+        const double expected = reference.plan(arrival, service, fragments);
+        reference.commit(fragments);
+        ASSERT_NEAR(info.time_received, expected, 1e-9) << i << " arrival " << arrival;
+        ASSERT_FALSE(info.time_received > 30.0 && info.time_received < 33.0) << i;
+        held += arrival >= 30.0 && arrival < 33.0;
+    }
+    EXPECT_GT(held, 150);
+}
+
+TEST(QueuePause, AMessageProcessedBeforeThePauseWasKnownKeepsItsDeliveryTime) {
+    // A batch of 100 messages (1 s of work) at t = 9.5, then a pause from t = 10 sent at t = 9.8: the delivery times
+    // already given cannot move. The work that was left at t = 10 is still ahead of what arrives during the pause
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+    json description = link;
+    auto q = makeQueue(description);
+    for (int i = 0; i < 100; i++) EXPECT_NEAR(9.5 + delayAt(*q, 9.5), 9.5 + 0.01 * (i + 1), 1e-9);
+    json command = {{"type", "queue"}, {"update", true}, {"pause", {{"start", 10.0}, {"end", 12.0}}}};
+    ASSERT_TRUE(q->reconfigure(command, description, 9.8, true));
+    EXPECT_NEAR(11.0 + delayAt(*q, 11.0), 12.0 + 0.5 + 0.01, 1e-9);
+}
+
+TEST(QueuePause, RelativeTimesCountFromTheCommand) {
+    // "in 2 s, for 3 s", sent at t = 40 to a queue that exists, and written in the description of a queue made at t = 40
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+    auto q = makeQueue(link);
+    json command = {{"type", "queue"}, {"update", true}, {"relative_times", true}, {"pause", {{"start", 2.0}, {"end", 5.0}}}};
+    ASSERT_TRUE(q->reconfigure(command, link, 40.0, true));
+    EXPECT_EQ(command.at("pause"), json({{"start", 42.0}, {"end", 45.0}}));
+    json described = link;
+    described["relative_times"] = true;
+    described["pause"] = {{"start", 2.0}, {"end", 5.0}};
+    auto made = makeQueue(described, 1, 40.0);
+    for (auto* queue : {q.get(), made.get()}) {
+        EXPECT_NEAR(delayAt(*queue, 41.0), 0.01, 1e-9);
+        EXPECT_NEAR(43.0 + delayAt(*queue, 43.0), 45.01, 1e-9);
+        EXPECT_EQ(queue->state(43.0).at("paused_until"), 45.0);
+        EXPECT_FALSE(queue->state(45.0).contains("paused_until"));
+    }
+}
+
+TEST(QueuePause, AFloodThatGoesOnFillsTheBufferAndIsServedFirst) {
+    // A background load of 80 % of the capacity makes no backlog while the server works. During the pause from
+    // t = 20 to t = 25 it keeps arriving: 0.8 s of work per second, up to the buffer of 3 s
+    json description = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}, {"background_load", 0.8}};
+    auto q = makeQueue(withPause(description, 20.0, 25.0));
+    bool lost = true;
+    EXPECT_NEAR(delayAt(*q, 19.0, &lost), 0.01, 1e-9);
+    // A message of t = 22 waits for the end of the pause, then for the 1.6 s of the flood that were there before it
+    EXPECT_NEAR(22.0 + delayAt(*q, 22.0, &lost), 25.0 + 1.6 + 0.01, 1e-9);
+    EXPECT_FALSE(lost);
+    EXPECT_NEAR(q->state(22.0).at("background_backlog_seconds").get<double>(), 1.6, 1e-9);
+    delayAt(*q, 24.0, &lost);   // the flood has filled the buffer at t = 23.75
+    EXPECT_TRUE(lost);
+    delayAt(*q, 25.0, &lost);   // the pause ends while the flood is still in force: the buffer empties by 0.2 s per second
+    EXPECT_TRUE(lost);
+    EXPECT_NEAR(30.0 + delayAt(*q, 30.0, &lost), 30.0 + 2.0 + 0.01, 1e-9);
+    EXPECT_FALSE(lost);
+    EXPECT_NEAR(delayAt(*q, 41.0, &lost), 0.01, 1e-9);
+}
+
+TEST(QueuePause, EndedEarlyTheQueueIsServedFromThatInstant) {
+    // Paused from t = 20 to t = 30. Three messages are held, then the pause is taken out of the description at t = 24:
+    // what arrives from then on is served behind the three, from t = 24. The three keep the delivery time they were
+    // given, which cannot move.
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+    json description = withPause(link, 20.0, 30.0);
+    auto q = makeQueue(description);
+    for (int i = 0; i < 3; i++) EXPECT_NEAR(22.0 + delayAt(*q, 22.0), 30.0 + 0.01 * (i + 1), 1e-9);
+    EXPECT_EQ(q->state(23.0).at("paused_until"), 30.0);
+    json command = {{"type", "queue"}, {"update", true}, {"pause", nullptr}};
+    ASSERT_TRUE(q->reconfigure(command, description, 24.0, true));
+    EXPECT_EQ(command, link);
+    EXPECT_FALSE(q->state(24.0).contains("paused_until"));
+    EXPECT_NEAR(q->state(24.0).at("busy_until").get<double>(), 24.03, 1e-9);
+    EXPECT_NEAR(24.0 + delayAt(*q, 24.0), 24.04, 1e-9);
+    EXPECT_NEAR(24.5 + delayAt(*q, 24.5), 24.51, 1e-9);
+    // A pause that has not started is given up altogether; one that is replaced ends where the new one starts
+    json later = withPause(link, 50.0, 60.0);
+    auto r = makeQueue(later);
+    json replace = {{"type", "queue"}, {"update", true}, {"pause", {{"start", 52.0}, {"end", 53.0}}}};
+    ASSERT_TRUE(r->reconfigure(replace, later, 40.0, true));
+    EXPECT_NEAR(delayAt(*r, 51.0), 0.01, 1e-9);
+    EXPECT_NEAR(52.5 + delayAt(*r, 52.5), 53.01, 1e-9);
+    EXPECT_NEAR(delayAt(*r, 54.0), 0.01, 1e-9);
+    json give_up = {{"type", "queue"}, {"update", true}, {"pause", nullptr}};
+    auto g = makeQueue(later);
+    ASSERT_TRUE(g->reconfigure(give_up, later, 40.0, true));
+    EXPECT_NEAR(delayAt(*g, 55.0), 0.01, 1e-9);
+}
+
+TEST(QueuePause, AfterThePauseTheQueueIsThatOfAQueueWithoutOne) {
+    // The same messages through a queue with a pause from t = 20 to t = 23 and through one without: once what was
+    // held has left, the delays are the same, and the queue with the pause keeps nothing of it
+    const json description = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"max_queue_messages", 400}};
+    auto paused = makeQueue(withPause(description, 20.0, 23.0), 7), plain = makeQueue(description, 7);
+    const auto arrivals = poissonArrivals(70.0, 7000, 12);
+    size_t same = 0, after = 0;
+    for (double t : arrivals) {
+        TestInfo x(t), y(t);
+        const bool lost_x = paused->applyWithLoss(x), lost_y = plain->applyWithLoss(y);
+        if (t < 20.0 - 1.0) {
+            ASSERT_EQ(x.time_received, y.time_received) << t;   // not a bit of difference before the pause
+        } else if (t > 60.0) {
+            after++;
+            ASSERT_FALSE(lost_x || lost_y);
+            same += std::abs(x.time_received - y.time_received) < 1e-9;
+        }
+    }
+    EXPECT_GT(after, 2000u);
+    EXPECT_EQ(same, after);
+    EXPECT_FALSE(paused->state(90.0).contains("background_backlog_seconds"));
+    EXPECT_EQ(paused->state(90.0).at("served"), plain->state(90.0).at("served"));
+    EXPECT_LE(paused->historySize(), plain->historySize() + 8);
+}
+
+TEST(QueuePause, HistoryStaysBoundedDuringALongPause) {
+    // 1000 messages per second for 100 s, a pause of 60 s in the middle and a buffer of 500 messages: the queue keeps
+    // what it holds and about one step of history, not the minute of the pause
+    auto q = makeQueue(withPause({{"type", "queue"}, {"link_rate_bps", 1e6}, {"message_size_bytes", 60}, {"max_queue_messages", 500}}, 20.0, 80.0));
+    size_t largest = 0;
+    for (int i = 0; i < 100000; i++) {
+        TestInfo info(i * 0.001);
+        q->applyWithLoss(info);
+        largest = std::max(largest, q->historySize());
+    }
+    EXPECT_LE(largest, 2500u);
+    EXPECT_EQ(q->dropped(), 60000u - 500u + 1u);   // and the one that arrives at the end, before any has left
+}
+
+TEST(QueuePause, ForgettingHistoryNeverChangesAResult) {
+    // Out-of-order arrivals around two pauses, with a short and with a long history window
+    json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 60}, {"max_queue_messages", 300}};
+    json pruned = withPause(description, 10.0, 12.0), kept = pruned;
+    kept["history_window"] = 1e6;
+    auto a = makeQueue(pruned), b = makeQueue(kept);
+    json second = {{"type", "queue"}, {"update", true}, {"pause", {{"start", 14.0}, {"end", 14.5}}}};
+    Rng rng(4);
+    std::uniform_real_distribution<double> jitter(0.0, 0.3);
+    for (int i = 0; i < 40000; i++) {
+        const double sent = i * 0.001, arrival = sent + jitter(rng);
+        if (i == 13000) {
+            json for_a = second, for_b = second;
+            ASSERT_TRUE(a->reconfigure(for_a, pruned, sent, true));
+            ASSERT_TRUE(b->reconfigure(for_b, kept, sent, true));
+        }
+        TestInfo x(arrival, sent), y(arrival, 0.0);   // b never learns that time has moved on: it forgets nothing
+        ASSERT_EQ(a->applyWithLoss(x), b->applyWithLoss(y)) << i;
+        ASSERT_NEAR(x.time_received, y.time_received, 1e-9) << i;
+    }
+    EXPECT_GT(a->dropped(), 0u);
+    EXPECT_LT(a->historySize(), b->historySize() / 4);
+}
+
+TEST(QueuePause, DumpAndRestoreInTheMiddleContinuesIdentically) {
+    // Dumped at t = 14, in the middle of a pause, with a flood in force, messages held and a buffer that fills
+    json description = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"servers", 1}, {"max_queue_messages", 150},
+                        {"background_load", {{"type", "hold"}, {"times", {12.0, 18.0}}, {"values", {0.0, 0.5, 0.0}}}}};
+    auto q = makeQueue(withPause(description, 11.0, 17.0), 5);
+    for (int i = 0; i < 700; i++) delayAt(*q, i * 0.02);
+    std::shared_ptr<DelayFunction> base = q;
+    auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    EXPECT_EQ(q->state(14.0), restored->state(14.0));
+    for (int i = 700; i < 2500; i++) {
+        TestInfo x(i * 0.02), y(i * 0.02);
+        ASSERT_EQ(q->applyWithLoss(x), restored->applyWithLoss(y)) << i;
+        ASSERT_EQ(x.time_received, y.time_received) << i;
+    }
+    EXPECT_GT(q->dropped(), 0u);   // 300 messages arrive during the pause, the buffer keeps 150
+    EXPECT_EQ(q->state(60.0), restored->state(60.0));
+}
+
+TEST(QueuePause, InvalidPausesAreRefusedWithWhatToWrite) {
+    const auto refusal = [](json pause) -> std::string {
+        try {
+            json description = kBusLink;
+            description["pause"] = std::move(pause);
+            makeQueue(description);
+        } catch (const std::invalid_argument& e) {
+            return e.what();
+        }
+        return "";
+    };
+    for (const json& wrong : {json(5.0), json{{"start", 10.0}}, json{{"start", 10.0}, {"end", 10.0}}, json{{"start", 12.0}, {"end", 10.0}},
+                              json{{"start", "now"}, {"end", 10.0}}, json{{"start", 1.0}, {"end", 2.0}, {"duration", 1.0}}}) {
+        EXPECT_NE(refusal(wrong).find("'pause' takes {\"start\": t0, \"end\": t1}"), std::string::npos) << wrong.dump() << ": " << refusal(wrong);
+    }
+    EXPECT_EQ(refusal({{"start", 10.0}, {"end", 10.5}}), "");
+}

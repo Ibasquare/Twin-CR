@@ -17,8 +17,8 @@ co-simulation of power systems.
  * Times relative to the activation of a function.
  *
  * By default every time in a function description is a simulation time: the step of a TimeFunction, the start and end
- * of a ramp, the breakpoints of a linear or hold function, the phase of a periodic function and the
- * "first_transition_at" of an outage. A trainer sending a live change_network_characteristics command rather thinks
+ * of a ramp, the breakpoints of a linear or hold function, the phase of a periodic function, the
+ * "first_transition_at" of an outage and the start and end of the "pause" of a queue. A trainer sending a live change_network_characteristics command rather thinks
  * "in 5 s, for 10 s". With "relative_times": true at the top of a delay or drop function, all those times are offsets
  * from the moment the function takes effect: the simulation time at which the command is applied (its t_start, or the
  * current time for an immediate command), or 0 for the cyber configuration file.
@@ -67,6 +67,11 @@ inline void shiftInstants(nlohmann::json& j, double origin) {
     shiftNumber(j, "first_transition_at", origin);
     for (auto& [key, value] : j.items()) {
         if (key == "first_transition_at") continue;
+        if (key == "pause" && value.is_object()) {  // of a queue: {"start": t0, "end": t1}
+            shiftNumber(value, "start", origin);
+            shiftNumber(value, "end", origin);
+            continue;
+        }
         if (value.is_object() || value.is_array()) shiftInstants(value, origin);
     }
 }

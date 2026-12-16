@@ -260,6 +260,18 @@ class ServerSchedule {
             }
         }
 
+        /** Move every busy period by 'seconds' (the clock of the server is set forward, see ServerPauses). */
+        void shift(double seconds) {
+            for (size_t c = 0; c < chunks_.size(); c++) {
+                for (auto& period : chunks_[c]) {
+                    period.start += seconds;
+                    period.end += seconds;
+                }
+                ends_[c] = chunks_[c].back().end;
+            }
+            indexFrom(0);
+        }
+
         double busyUntil() const { return ends_.empty() ? -std::numeric_limits<double>::infinity() : ends_.back(); }
         size_t periods() const { return count_; }
 
@@ -539,6 +551,15 @@ class RankedTimes {
 
         void clear() { *this = RankedTimes(); }
 
+        /** Move every instant kept by 'seconds'; the forgotten ones stay counted. */
+        void shift(double seconds) {
+            for (auto& x : single_) x += seconds;
+            for (size_t c = 0; c < chunks_.size(); c++) {
+                for (auto& x : chunks_[c]) x += seconds;
+                maxima_[c] = chunks_[c].back();
+            }
+        }
+
         /** Instants kept in memory. */
         size_t size() const { return static_cast<size_t>(kept_); }
 
@@ -626,6 +647,115 @@ class RankedTimes {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
+// ServerPauses: the windows during which the servers of an element serve nothing
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * A pause is a window [start, end) of simulation time during which no server works. The element then follows the
+ * clock of its servers, which stops during a pause: before(t) is the time that clock has lost at t. The busy periods
+ * of the servers are kept in that clock, so a message that arrives during a pause stands, with every other one that
+ * does, at the instant the pause started, behind the work that was left there; the work ahead of a message is what
+ * its departure minus its arrival gives in that clock, without the wait for the end of the pause; and after(t, work)
+ * gives back the simulation time at which the servers have done 'work' seconds from t on.
+ *
+ * A few windows at most are kept, sorted and apart: one that no message can meet any more is taken out by its owner,
+ * which sets the clock of its servers forward by its length (ServerSchedule::shift).
+ */
+class ServerPauses {
+    public:
+        struct Window {
+            double start;
+            double end;
+
+            template<class Archive>
+            void serialize(Archive& ar) {
+                ar(start, end);
+            }
+        };
+
+        bool empty() const { return windows_.empty(); }
+        const std::vector<Window>& windows() const { return windows_; }
+
+        /** Seconds of pause before t. */
+        double before(double t) const {
+            double paused = 0.0;
+            for (const auto& w : windows_) paused += std::clamp(t - w.start, 0.0, w.end - w.start);
+            return paused;
+        }
+
+        /**
+         * Instant at which the servers have worked 'work' seconds from t on: the pauses met on the way are added. Work
+         * that ends at the instant a pause starts is done; no work at all takes no time, even during a pause.
+         */
+        double after(double t, double work) const {
+            if (!(work > 0)) return t;
+            for (const auto& w : windows_) {
+                if (w.end <= t) continue;
+                if (t < w.start) {
+                    if (t + work <= w.start) break;
+                    work -= w.start - t;
+                }
+                t = w.end;
+            }
+            return t + work;
+        }
+
+        /** Simulation time of an instant of the clock of the servers; the start of a pause for the instant it stopped at. */
+        double simulationTime(double server_time) const {
+            double t = server_time;
+            for (const auto& w : windows_) {
+                if (t <= w.start) break;
+                t += w.end - w.start;
+            }
+            return t;
+        }
+
+        /** The window, if any, in which t is. */
+        const Window* at(double t) const {
+            for (const auto& w : windows_)
+                if (t >= w.start && t < w.end) return &w;
+            return nullptr;
+        }
+
+        /** A pause on [start, end). It joins the windows it touches. */
+        void add(double start, double end) {
+            if (!(end > start)) return;
+            auto it = windows_.begin();
+            while (it != windows_.end() && it->end < start) ++it;
+            while (it != windows_.end() && it->start <= end) {
+                start = std::min(start, it->start);
+                end = std::max(end, it->end);
+                it = windows_.erase(it);
+            }
+            windows_.insert(it, Window{start, end});
+        }
+
+        /** The pauses end at t: what they had left after it is given up. */
+        void endAt(double t) {
+            for (auto& w : windows_) w.end = std::min(w.end, t);
+            windows_.erase(std::remove_if(windows_.begin(), windows_.end(), [](const Window& w) { return !(w.end > w.start); }), windows_.end());
+        }
+
+        /** Take out the first window when it ended at or before t; returns its length, 0 when it stays. */
+        double takeOutBefore(double t) {
+            if (windows_.empty() || windows_.front().end > t) return 0.0;
+            const double length = windows_.front().end - windows_.front().start;
+            windows_.erase(windows_.begin());
+            return length;
+        }
+
+        void clear() { windows_.clear(); }
+
+        template<class Archive>
+        void serialize(Archive& ar) {
+            ar(windows_);
+        }
+
+    private:
+        std::vector<Window> windows_;  // sorted, apart from each other
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
 // FluidBacklog: unfinished work of a fluid background load (cross traffic, flood) on a unit-capacity server
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -638,6 +768,9 @@ class RankedTimes {
  *
  * A fluid below capacity creates no backlog: this models a deterministic flood or bulk transfer, not the randomness of
  * cross traffic (for that, send the traffic through the IFM or use a stochastic service time).
+ *
+ * While the server is paused (pauses()) it serves nothing: the load keeps arriving and the backlog grows by rho(t),
+ * up to 'max_backlog'.
  */
 class FluidBacklog {
     public:
@@ -676,9 +809,12 @@ class FluidBacklog {
 
         double maxBacklog() const { return max_backlog_; }
 
+        /** The pauses of the server, for the instants not integrated yet. */
+        void pauses(const ServerPauses& pauses) { pauses_ = pauses; }
+
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(load_, origin_, step_, max_backlog_, values_, first_index_);
+            ar(load_, origin_, step_, max_backlog_, values_, first_index_, pauses_);
         }
 
     private:
@@ -687,7 +823,9 @@ class FluidBacklog {
         void advanceOneStep() {
             double t0 = timeOf(values_.size() - 1);
             double rho = load_(t0 + 0.5 * step_);
-            double b = values_.back() + (rho - 1.0) * step_;
+            // Share of the step during which the server works: all of it, but for a pause
+            const double served = pauses_.empty() ? 1.0 : 1.0 - std::min(1.0, (pauses_.before(t0 + step_) - pauses_.before(t0)) / step_);
+            double b = values_.back() + (rho - served) * step_;
             values_.push_back(std::clamp(b, 0.0, max_backlog_));
         }
 
@@ -697,6 +835,7 @@ class FluidBacklog {
         double max_backlog_ = std::numeric_limits<double>::infinity();
         std::vector<double> values_{0.0};  // B at grid points origin_ + (first_index_ + i) * step_
         size_t first_index_ = 0;
+        ServerPauses pauses_;
 };
 
 }  // namespace ifm

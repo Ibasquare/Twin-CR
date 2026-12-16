@@ -53,6 +53,7 @@ co-simulation of power systems.
  *    "max_backlog_seconds": 2.0,                            // optional: buffer as seconds of work, background included
  *    "max_queue_bytes": 16000,                              // optional: the same buffer in bytes (constant link rate)
  *    "background_load": {"type": "ramp", "start": 40, "end": 50, "from": 0, "to": 1.5},  // optional, single server
+ *    "pause": {"start": 40, "end": 50},                     // optional: the servers serve nothing in between, see below
  *    "fluid_step": 0.01, "history_window": 60,
  *    "offered_messages_per_second": 84,                     // optional: declared load, see "Steady state" below
  *    "coupling_step": 1.0}                                  // optional: see "Spread arrivals" below
@@ -79,6 +80,16 @@ co-simulation of power systems.
  * sent (see spreadInstant()), and the time a message spends in the element there is added to its real arrival. The
  * queue then shows the delays of its steady state, to which a contingency adds its effect. The buffers and the loss
  * rule apply in that time. 'coupling_step' can be given with or without 'offered_messages_per_second'.
+ *
+ * Pause. During a 'pause' no server works. What arrives waits in the buffer, a message in service when the pause
+ * starts is finished after its end, and from the end on the queue is served at its capacity, in the order of the
+ * arrivals. The buffers hold what is in the element, not the wait for the end of the pause: the work left to do
+ * ('max_backlog_seconds', 'max_queue_bytes') or the messages present ('max_queue_messages'); a background load keeps
+ * arriving and fills the buffer. The queue follows the clock of its servers, which stops during a pause
+ * (ServerPauses): a queue without a pause does nothing of this. A delivery time that the queue has given cannot move:
+ * a message that it processed before it knew of the pause keeps its time, its work staying ahead of what arrives
+ * during the pause, and so does a message held when a pause is ended early. An element in steady state is simulated
+ * from the command that brings the pause until what was held has left.
  *
  * Message sizes. 'message_sizes_bytes' gives a size per class of message; a class is a TASE.2 signalisation type
  * ("TS", "TC", "TVC", "TM", "CG") or a kind ("measurement", "control"). A message takes the size of its signalisation
@@ -109,6 +120,8 @@ class QueueDelay: public DelayFunction {
             q->p_ = Parameters::parse(j);
             q->schedules_.resize(static_cast<size_t>(q->p_.servers));
             if (q->p_.background) q->background_ = FluidBacklog(*q->p_.background, now, q->p_.fluid_step, q->p_.max_backlog_seconds);
+            q->described_pause_ = pauseOf(j);
+            if (q->described_pause_ && q->described_pause_->end > now) q->pause(q->described_pause_->start, q->described_pause_->end, now);
             q->rng_ = Rng(seed);
             q->activation_time_ = now;
             q->draining_ = now < q->p_.simulate_until;  // a flood or a change of capacity written in the description
@@ -202,9 +215,10 @@ class QueueDelay: public DelayFunction {
             effective.erase("reset");
             Parameters parameters = Parameters::parse(effective);  // throws on an invalid description
             const size_t requested_servers = static_cast<size_t>(parameters.servers);
+            const double server_now = paused_ ? now - pauses_.before(now) : now;  // 'now' in the clock of the servers
             if (requested_servers < schedules_.size()) {
                 const size_t busy_servers = static_cast<size_t>(std::count_if(
-                    schedules_.begin(), schedules_.end(), [now](const ServerSchedule& schedule) { return schedule.busyUntil() > now; }));
+                    schedules_.begin(), schedules_.end(), [server_now](const ServerSchedule& schedule) { return schedule.busyUntil() > server_now; }));
                 if (busy_servers > requested_servers)
                     throw std::invalid_argument("Delay function 'queue': cannot reduce 'servers' below the number with scheduled messages");
             }
@@ -215,9 +229,18 @@ class QueueDelay: public DelayFunction {
             if (requested_servers < schedules_.size()) {
                 // Server identity has no semantics. Keep every busy schedule and remove only idle ones.
                 std::stable_partition(schedules_.begin(), schedules_.end(),
-                                      [now](const ServerSchedule& schedule) { return schedule.busyUntil() > now; });
+                                      [server_now](const ServerSchedule& schedule) { return schedule.busyUntil() > server_now; });
             }
             schedules_.resize(requested_servers);
+            const auto described_pause = pauseOf(effective);
+            const bool same_pause = described_pause.has_value() == described_pause_.has_value() &&
+                                    (!described_pause || (described_pause->start == described_pause_->start && described_pause->end == described_pause_->end));
+            if (!same_pause) {
+                // The pause of the description changed: the one in progress ends here, the new one starts no earlier
+                pauses_.endAt(now);
+                paused_ = !pauses_.empty();
+                described_pause_ = described_pause;
+            }
             if (p_.background || backlog > 0) {
                 // The backlog built so far stays ahead of the next messages and drains at the server rate
                 background_ = FluidBacklog(p_.background ? *p_.background : TimeFunction(0.0), now, p_.fluid_step, p_.max_backlog_seconds,
@@ -225,6 +248,9 @@ class QueueDelay: public DelayFunction {
             } else {
                 background_.reset();
             }
+            if (!same_pause && described_pause && described_pause->end > now) pause(std::max(described_pause->start, now), described_pause->end, now);
+            else if (paused_) followPauses(now);
+            else forgetPauses();
             if (p_.max_queue_messages <= 0) {
                 arrivals_.clear();
                 departures_.clear();
@@ -234,7 +260,7 @@ class QueueDelay: public DelayFunction {
             // What the previous description left in the queue (a flood backlog, scheduled messages) and what a pattern
             // still acting will leave have to drain before the element can go back to its steady state
             draining_ = now < p_.simulate_until || background_.has_value() ||
-                        std::any_of(schedules_.begin(), schedules_.end(), [now](const ServerSchedule& schedule) { return schedule.busyUntil() > now; });
+                        std::any_of(schedules_.begin(), schedules_.end(), [server_now](const ServerSchedule& schedule) { return schedule.busyUntil() > server_now; });
             config = std::move(effective);
             return true;
         }
@@ -242,6 +268,7 @@ class QueueDelay: public DelayFunction {
         nlohmann::json state(double now) const override {
             double busy_until = -std::numeric_limits<double>::infinity();
             for (const auto& schedule : schedules_) busy_until = std::max(busy_until, schedule.busyUntil());
+            if (paused_) busy_until = pauses_.simulationTime(busy_until);  // kept in the clock of the servers
             double elapsed = latest_arrival_ - first_arrival_;
             nlohmann::json s = {
                 {"servers", schedules_.size()},
@@ -250,7 +277,8 @@ class QueueDelay: public DelayFunction {
                 {"busy_until", std::isfinite(busy_until) ? nlohmann::json(busy_until) : nlohmann::json(nullptr)},
                 {"utilisation", elapsed > 0 ? busy_time_ / (elapsed * static_cast<double>(schedules_.size())) : 0.0},
             };
-            if (background_) s["background_backlog_seconds"] = last_backlog_;
+            if (background_ && (!paused_ || p_.background || last_backlog_ > 0)) s["background_backlog_seconds"] = last_backlog_;
+            if (const auto* window = paused_ ? pauses_.at(now) : nullptr) s["paused_until"] = window->end;
             if (reconfigurations_ > 0) s["live_changes"] = reconfigurations_;
             if (p_.offered_rate > 0 || p_.coupling_step > 0) s["mode"] = p_.steady && now >= p_.simulate_until && !draining_ ? "steady_state" : "simulated";
             return s;
@@ -270,7 +298,7 @@ class QueueDelay: public DelayFunction {
         void serialize(Archive& ar) {
             ar(ser20::base_class<DelayFunction>(this), p_, schedules_, background_, arrivals_, departures_, first_arrival_, latest_arrival_,
                now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_, draining_,
-               stream_, step_start_, step_messages_, stream_rate_);
+               stream_, step_start_, step_messages_, stream_rate_, pauses_, paused_, described_pause_, kept_from_, lag_);
             serializeEngine(ar, rng_);
         }
 
@@ -394,6 +422,10 @@ class QueueDelay: public DelayFunction {
                     const auto nominal = nominalNumber(j, "service_rate_factor");
                     p.simulate_until = std::max(p.simulate_until, nominal && p.service_rate_factor.finalValue() == *nominal ? p.service_rate_factor.settledAfter() : never);
                 }
+                if (const auto pause = pauseOf(j)) {
+                    if (p.fluid_step <= 0) throw std::invalid_argument("Delay function 'queue': 'fluid_step' must be positive");
+                    p.simulate_until = std::max(p.simulate_until, pause->end);  // an element in steady state is simulated meanwhile
+                }
                 if (j.contains("offered_messages_per_second")) {
                     p.offered_rate = j.at("offered_messages_per_second").get<double>();
                     if (!(p.offered_rate > 0)) throw std::invalid_argument("Delay function 'queue': 'offered_messages_per_second' must be positive");
@@ -430,8 +462,75 @@ class QueueDelay: public DelayFunction {
             }
         };
 
+        /** The window of the 'pause' of a description (absolute times); none when it has no pause. */
+        static std::optional<ServerPauses::Window> pauseOf(const nlohmann::json& j) {
+            if (!j.contains("pause")) return std::nullopt;
+            const auto& pause = j.at("pause");
+            const bool two_times = pause.is_object() && pause.size() == 2 && pause.contains("start") && pause.contains("end") &&
+                                   pause.at("start").is_number() && pause.at("end").is_number();
+            const double start = two_times ? pause.at("start").get<double>() : 0.0, end = two_times ? pause.at("end").get<double>() : 0.0;
+            if (!two_times || !std::isfinite(start) || !std::isfinite(end) || !(end > start))
+                throw std::invalid_argument("Delay function 'queue': 'pause' takes {\"start\": t0, \"end\": t1}, two simulation times in seconds with t1 after t0: "
+                                            "the servers serve nothing in between");
+            return ServerPauses::Window{start, end};
+        }
+
+        /**
+         * The servers serve nothing on [start, end). From now on the queue follows their clock (schedule<kSpread, true>).
+         * A queue with a pause keeps a background, of no load when it has no flood: the background follows the pause,
+         * and the test of the pause sits behind the test of the background, which a queue without either makes already.
+         */
+        void pause(double start, double end, double now) {
+            pauses_.add(start, end);
+            paused_ = true;
+            followPauses(now);
+        }
+
+        /** The background, made if there is none, is given the pauses as they are now. */
+        void followPauses(double now) {
+            if (!background_) background_ = FluidBacklog(TimeFunction(0.0), now, p_.fluid_step, p_.max_backlog_seconds);
+            background_->pauses(pauses_);
+        }
+
+        /** No pause is left: the clock of the servers is the simulation time again. */
+        void forgetPauses() {
+            pauses_.clear();
+            paused_ = false;
+            kept_from_ = -std::numeric_limits<double>::infinity();
+            lag_ = 0.0;
+        }
+
+        /**
+         * A pause that no message can meet any more (none will be seen before its end) is taken out: the clock of the
+         * servers is set forward by its length. With the last one the queue is that of a queue without a pause again,
+         * and the background made for the pause is given up.
+         */
+        void settlePauses() {
+            const double clock = std::max(now_, latest_arrival_ - p_.history_window);
+            for (double length; (length = pauses_.takeOutBefore(clock - p_.coupling_step)) > 0;) {
+                for (auto& schedule : schedules_) schedule.shift(length);
+                arrivals_.shift(length);
+                departures_.shift(length);
+                kept_from_ += length;
+            }
+            if (!pauses_.empty()) return;
+            forgetPauses();
+            if (background_ && !p_.background && !(background_->at(clock) > 0.0)) background_.reset();
+        }
+
+        /**
+         * Instant of a message in the clock of the servers: the time they have lost when the message meets the pause
+         * ('seen') is taken from the instant at which it is scheduled. With spread arrivals the two instants differ, by
+         * the delay of the message upstream among other things: the largest difference is remembered so that the
+         * history that such a message needs is kept (forgetBefore()), and an instant never goes before that history.
+         */
+        double serverTime(double instant, double seen) {
+            if (seen - instant > lag_) lag_ = seen - instant;
+            return std::max(instant - pauses_.before(seen), kept_from_);
+        }
+
         /** Class of a message: O(1), no string involved. */
-        static size_t classOf(const InformationReceived& info) {
+        [[gnu::always_inline]] static inline size_t classOf(const InformationReceived& info) {
             const int kind_id = info.getType();
             const size_t kind = (kind_id == static_cast<int>(SerializableInfo::ControlReceived) ||
                                  kind_id == static_cast<int>(SerializableInfo::CycosimControlReceived)) ? 1 : 0;
@@ -443,7 +542,7 @@ class QueueDelay: public DelayFunction {
             return kind * kTypes + type;
         }
 
-        double serviceTime(const InformationReceived& info, double t) {
+        [[gnu::always_inline]] inline double serviceTime(const InformationReceived& info, double t) {
             if (p_.link_rate_bps) {
                 const size_t c = p_.uniform_size ? 0 : classOf(info);
                 if (p_.constant_rate) return p_.service_seconds[c];
@@ -476,6 +575,7 @@ class QueueDelay: public DelayFunction {
                 step_start_ = -std::numeric_limits<double>::infinity();
                 step_messages_ = 0.0;
                 stream_rate_ = 0.0;
+                forgetPauses();
             }
             return true;
         }
@@ -483,6 +583,7 @@ class QueueDelay: public DelayFunction {
         void dropHistoryBefore(double horizon) {
             if (horizon > pruned_until_) {
                 pruned_until_ = horizon;
+                if (paused_) settlePauses();
                 forgetBefore(horizon);
             }
         }
@@ -493,11 +594,23 @@ class QueueDelay: public DelayFunction {
          * spends in the element is added to its real arrival. 'in_order' tells whether the instant follows that of
          * the previous message: only a hint for the search of the schedule. Returns true when the message is lost.
          * A template, so that each of the two callers keeps its own copy in the message path.
+         *
+         * With a pause (kPaused) the message is scheduled in the clock of the servers, which stops during a pause: its
+         * departure minus its instant there is the work ahead of it plus its own, which is what the buffer in seconds
+         * holds, and the pauses that this work meets from 'seen' on are added to the time it spends in the element.
+         * A queue with a pause has a background (pause()), so only a queue with a background tests for it.
          */
-        template <bool kSpread>
+        template <bool kSpread, bool kPaused = false>
         bool schedule(InformationReceived& info, double arrival, double instant, double seen, bool in_order) {
-            const double backlog = background_ ? background_->at(seen) : 0.0;
-            const double ready = instant + backlog;
+            double backlog = 0.0;
+            if (background_) {
+                if constexpr (!kPaused) {
+                    if (paused_) return scheduleInServerTime(info, arrival, instant, seen, in_order, kSpread);
+                }
+                backlog = background_->at(seen);
+            }
+            const double at = kPaused ? serverTime(instant, seen) : instant;
+            const double ready = at + backlog;
             const double service = serviceTime(info, seen);
 
             size_t best = 0;
@@ -512,26 +625,40 @@ class QueueDelay: public DelayFunction {
                 }
             }
 
-            if (p_.max_queue_messages > 0 && inSystem(instant, &arrival_place_) >= static_cast<uint64_t>(p_.max_queue_messages)) {
+            if (p_.max_queue_messages > 0 && inSystem(at, &arrival_place_) >= static_cast<uint64_t>(p_.max_queue_messages)) {
                 dropped_++;
                 return true;
             }
-            if (departure - instant > p_.max_backlog_seconds) {  // work ahead plus own service exceeds the buffer
+            if (departure - at > p_.max_backlog_seconds) {  // work ahead plus own service exceeds the buffer
                 dropped_++;
                 return true;
             }
 
             schedules_[best].commit(best_fragments_, &best_position_);
             if (p_.max_queue_messages > 0) {
-                arrivals_.insert(instant, &arrival_place_);  // nothing was recorded since the count
+                arrivals_.insert(at, &arrival_place_);  // nothing was recorded since the count
                 departures_.insert(departure);
             }
             served_++;
             busy_time_ += service;
             last_backlog_ = backlog;
-            const double leaves = kSpread ? arrival + (departure - instant) : departure;
+            double leaves;
+            if constexpr (kPaused) {
+                const double done = pauses_.after(seen, departure - at);  // the pauses on the way are waited for
+                leaves = kSpread ? arrival + (done - seen) : done;
+            } else {
+                leaves = kSpread ? arrival + (departure - instant) : departure;
+            }
             info.time_received = leaves + p_.propagation(leaves);
             return false;
+        }
+
+        /**
+         * schedule() of a queue with a pause. Kept out of the message path of the other queues, whose code is then
+         * what it is without it.
+         */
+        [[gnu::noinline, gnu::cold]] bool scheduleInServerTime(InformationReceived& info, double arrival, double instant, double seen, bool in_order, bool spread) {
+            return spread ? schedule<true, true>(info, arrival, instant, seen, in_order) : schedule<false, true>(info, arrival, instant, seen, in_order);
         }
 
         /** Where a message stands when the arrivals are spread (spreadInstant()). */
@@ -619,6 +746,7 @@ class QueueDelay: public DelayFunction {
          * One server only; the work is not counted as messages by 'max_queue_messages'.
          */
         void startFromSteadyState(double t) {
+            if (paused_) t = std::max(t - pauses_.before(t), kept_from_);  // in the clock of the servers
             if (!p_.steady || schedules_.size() != 1 || schedules_[0].busyUntil() > t) return;
             const double u = 1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng_);
             if (u >= p_.wait_probability) return;
@@ -628,8 +756,9 @@ class QueueDelay: public DelayFunction {
 
         /** No server is busy and no flood backlog is left at t. */
         bool drainedAt(double t) {
+            const double server_time = paused_ ? t - pauses_.before(t) : t;
             for (const auto& schedule : schedules_)
-                if (schedule.busyUntil() > t) return false;
+                if (schedule.busyUntil() > server_time) return false;
             return !background_ || background_->at(t) <= 0.0;
         }
 
@@ -673,10 +802,16 @@ class QueueDelay: public DelayFunction {
         }
 
         void forgetBefore(double t) {
-            for (auto& schedule : schedules_) schedule.forgetBefore(t);
+            double kept = t;  // of the servers: in their clock when they pause
+            if (paused_) {
+                // A message scheduled at t or later may meet the pause 'lag_' later (serverTime())
+                kept_from_ = std::max(kept_from_, t - pauses_.before(t + lag_));
+                kept = kept_from_;
+            }
+            for (auto& schedule : schedules_) schedule.forgetBefore(kept);
             if (background_) background_->forgetBefore(t);
-            arrivals_.forgetUpTo(t);    // no message will arrive before t: these instants are in every future count
-            departures_.forgetUpTo(t);
+            arrivals_.forgetUpTo(kept);    // no message will arrive before: these instants are in every future count
+            departures_.forgetUpTo(kept);
         }
 
         Parameters p_;
@@ -706,6 +841,12 @@ class QueueDelay: public DelayFunction {
         ServerSchedule::Fragments best_fragments_;
         ServerSchedule::Position candidate_position_, best_position_;
         RankedTimes::Place arrival_place_;
+        // Pauses of the servers. They come last, so that a queue without one keeps the layout it had
+        ServerPauses pauses_;                                   // not yet behind every future message (settlePauses())
+        bool paused_ = false;                                   // pauses_ is not empty: the schedules follow the clock of the servers
+        std::optional<ServerPauses::Window> described_pause_;   // 'pause' of the description in effect
+        double kept_from_ = -std::numeric_limits<double>::infinity();  // history of the servers kept from there, in their clock
+        double lag_ = 0.0;                                      // largest 'seen' minus instant of a message since the pause is known
 };
 
 }  // namespace ifm
