@@ -91,6 +91,7 @@ public class ApiServer extends ApiServerCommon {
         registry.add(new GetLinkStateHandler());
         registry.add(new GetNodeStateHandler());
         registry.add(new GetNetworkStateHandler());
+        registry.add(new IflReceivedHandler());
         super.registerEndpoints(registry);
     }
 
@@ -671,6 +672,59 @@ public class ApiServer extends ApiServerCommon {
             if (body.has("nodes")) scenario.set("nodes", body.get("nodes"));
             if (body.has("links")) scenario.set("links", body.get("links"));
             respondState(resp, requestOrchestratorControl(requester, scenario));
+        }
+    }
+
+    @Path("/ifl-received")
+    class IflReceivedHandler extends RouteHandler {
+        @Override public String path() { return "/ifl-received"; }
+
+        @POST
+        @Tag(name = "Information Flow")
+        @Operation(summary = "What the destinations received from some sources over the last seconds",
+                   description = "Body: {\"sources\": [<topic of measurements>, ...], \"span\": <simulated seconds>}. "
+                               + "At most 20 sources; the span is kept between 10 and 120 s (60 when absent). "
+                               + "Per source, destination and second of emission: messages sent, received so far, "
+                               + "received with another value or validity than sent, largest transit delay. "
+                               + "Read from the database of the session; a name that sends nothing is left out.")
+        @ApiResponse(responseCode = "200", description = "Simulation time, window and one series per source and destination")
+        @ApiResponse(responseCode = "400", description = "A body that is not as described")
+        @ApiResponse(responseCode = "504", description = "The database did not answer")
+        @Override
+        public void handle(String target, HttpServletRequest req, HttpServletResponse resp) throws Exception {
+            addCorsHeaders(resp);
+            if (!"POST".equalsIgnoreCase(req.getMethod())) {
+                respondError(resp, 405, "Method Not Allowed");
+                return;
+            }
+            JsonNode body;
+            try {
+                body = MAPPER.readTree(req.getInputStream());
+            } catch (IOException e) {
+                respondError(resp, 400, "The body is not JSON: " + e.getMessage());
+                return;
+            }
+            JsonNode names = body != null ? body.get("sources") : null;
+            if (names == null || !names.isArray()) {
+                respondError(resp, 400, "The body is a JSON object with a list \"sources\"");
+                return;
+            }
+            List<String> sources = new java.util.ArrayList<>();
+            for (JsonNode name : names) {
+                if (!name.isTextual()) {
+                    respondError(resp, 400, "A source is a name");
+                    return;
+                }
+                sources.add(name.asText());
+            }
+            int span = body.path("span").asInt(60);
+            try {
+                respondjson(resp, 200, clickhouseClient.queryReceived(sources, span));
+            } catch (IllegalArgumentException e) {
+                respondError(resp, 400, e.getMessage());
+            } catch (IOException | RuntimeException e) {
+                respondError(resp, 504, e.getMessage());
+            }
         }
     }
 

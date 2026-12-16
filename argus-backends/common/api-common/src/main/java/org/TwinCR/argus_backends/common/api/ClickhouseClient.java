@@ -299,4 +299,120 @@ public class ClickhouseClient {
 
         return performClickhouseRequest(query);
     }
+    /** Largest number of sources of one {@link #queryReceived} call, and bounds of its window in simulated seconds. */
+    public static final int RECEIVED_MAX_SOURCES = 20;
+    public static final int RECEIVED_MIN_SPAN = 10;
+    public static final int RECEIVED_MAX_SPAN = 120;
+
+    /** A name as a ClickHouse string literal. Control characters are refused; quote and backslash are escaped. */
+    static String sqlString(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isISOControl(s.charAt(i))) {
+                throw new IllegalArgumentException("Invalid name");
+            }
+        }
+        return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'";
+    }
+
+    private JsonNode requestClickhouseData(String query) throws IOException, InterruptedException {
+        return mapper.readTree(performClickhouseRequest(query));
+    }
+
+    /**
+     * What the destinations received from the given sources (topics of measurements) over the last
+     * {@code spanSeconds} simulated seconds, per second of emission: messages sent, messages received so far,
+     * messages received with another value or validity than sent, and the largest transit delay.
+     *
+     * Both tables are sorted by topic then time, so the cost follows the traffic of the sources asked for, not
+     * the size of the session: the caller bounds the sources and the window.
+     *
+     * Reply: {"time": t, "from": a, "to": b, "sources": [{"source", "destination",
+     *         "seconds": [[second, sent, received, changed, max_delay], ...]}]}; "time" is null before the first
+     * time step of the session.
+     */
+    public String queryReceived(List<String> sources, int spanSeconds) throws IOException, InterruptedException {
+        if (sources.isEmpty() || sources.size() > RECEIVED_MAX_SOURCES) {
+            throw new IllegalArgumentException("Between 1 and " + RECEIVED_MAX_SOURCES + " sources");
+        }
+        int span = Math.max(RECEIVED_MIN_SPAN, Math.min(RECEIVED_MAX_SPAN, spanSeconds));
+        StringBuilder names = new StringBuilder();
+        for (String source : sources) {
+            if (names.length() > 0) names.append(", ");
+            names.append(sqlString(source));
+        }
+
+        // This reading is repeated by a client: without a session it fails at once, where the other queries wait
+        if (simulationName == null) {
+            try {
+                simulationName = fetchSimulationName();
+            } catch (Exception e) {
+                throw new IOException("No simulation to read: " + e.getMessage());
+            }
+        }
+
+        ObjectNode reply = mapper.createObjectNode();
+        var list = reply.putArray("sources");
+        JsonNode clock = requestClickhouseData(
+            "SELECT max(value) AS now, count() AS steps FROM " + buildFullTableName("TimeUpdate") + " FORMAT JSON");
+        if (clock.isEmpty() || clock.get(0).get("steps").asLong() == 0) {
+            reply.putNull("time");
+            return mapper.writeValueAsString(reply);
+        }
+        double now = clock.get(0).get("now").asDouble();
+        long to = (long) Math.floor(now) + 1;
+        long from = Math.max(0, to - span);
+        reply.put("time", now);
+        reply.put("from", from);
+        reply.put("to", to);
+
+        String window = "time_sent >= " + from + " AND time_sent < " + to;
+        String query =
+            "SELECT topic, destination, sec, " +
+                "toUInt32(countIf(n_sent > 0)) AS sent, " +
+                "toUInt32(countIf(n_recv > 0)) AS received, " +
+                // Two values that are not numbers are the same value: a comparison alone would call them different
+                "toUInt32(countIf(n_sent > 0 AND n_recv > 0 AND (q_recv != q_sent " +
+                    "OR NOT (v_recv = v_sent OR (isNaN(v_recv) AND isNaN(v_sent)))))) AS changed, " +
+                "maxIf(delay, n_recv > 0) AS max_delay " +
+            "FROM (" +
+                // One row per message: a message is known by its identifier and its time of emission
+                "SELECT topic, destination, id, time_sent, toInt32(floor(time_sent)) AS sec, " +
+                    "countIf(src = 0) AS n_sent, countIf(src = 1) AS n_recv, " +
+                    "anyIf(value, src = 0) AS v_sent, anyIf(value, src = 1) AS v_recv, " +
+                    "anyIf(quality, src = 0) AS q_sent, anyIf(quality, src = 1) AS q_recv, " +
+                    "maxIf(delay, src = 1) AS delay " +
+                "FROM (" +
+                    "SELECT topic, destination, id, time_sent, value, ifNull(validity, -1) AS quality, " +
+                        "0 AS src, toFloat64(0) AS delay " +
+                    "FROM " + buildFullTableName("MeasurementSent") + " " +
+                    "WHERE topic IN (" + names + ") AND " + window + " " +
+                    "UNION ALL " +
+                    // A message is received after it is sent: the bound on time_received lets the sorting key work
+                    "SELECT topic, destination, id, time_sent, value, ifNull(validity, -1) AS quality, " +
+                        "1 AS src, time_received - time_sent AS delay " +
+                    "FROM " + buildFullTableName("MeasurementReceived") + " " +
+                    "WHERE topic IN (" + names + ") AND time_received >= " + from + " AND " + window +
+                ") GROUP BY topic, destination, id, time_sent" +
+            ") GROUP BY topic, destination, sec ORDER BY topic, destination, sec FORMAT JSON";
+
+        ObjectNode current = null;
+        for (JsonNode row : requestClickhouseData(query)) {
+            String source = row.get("topic").asText();
+            String destination = row.get("destination").asText();
+            if (current == null || !current.get("source").asText().equals(source)
+                    || !current.get("destination").asText().equals(destination)) {
+                current = list.addObject();
+                current.put("source", source);
+                current.put("destination", destination);
+                current.putArray("seconds");
+            }
+            var second = ((com.fasterxml.jackson.databind.node.ArrayNode) current.get("seconds")).addArray();
+            second.add(row.get("sec").asLong());
+            second.add(row.get("sent").asLong());
+            second.add(row.get("received").asLong());
+            second.add(row.get("changed").asLong());
+            second.add(row.get("max_delay").asDouble());
+        }
+        return mapper.writeValueAsString(reply);
+    }
 }
