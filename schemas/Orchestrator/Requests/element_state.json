@@ -21,7 +21,7 @@
       "items": {
         "type": "object"
       },
-      "description": "State of each corruption function, in the order of the list of the element; present when one of them has a state. An integrity function gives its effect, kinds, window (from, to), whether it is active and its counters"
+      "description": "State of each corruption function, in the order of the list of the element; present when one of them has a state. An integrity function gives its effect, kinds, window (from, to), whether it is active and its counters; a plausibility check gives its type (plausibility_check), its description as given and its counters (judged, accepted, rejected, rejected_by, not_flagged, over_max_signals, signals)"
     }
   },
   "required": [

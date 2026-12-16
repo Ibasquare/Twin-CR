@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CorruptionFunction",
   "type": "object",
-  "description": "Corruption function applied to links or nodes: a function of the core (acts on each message with its likelihood), an integrity function (acts on every message of the selected signals during a time window) or, with the type pattern, an integrity contingency (laid over the functions of the element for a time, counted from the command). The orchestrator checks more than this schema and answers a refused description with a message",
+  "description": "Corruption function applied to links or nodes: a function of the core (acts on each message with its likelihood), an integrity function (acts on every message of the selected signals during a time window) or, with the type pattern, an integrity contingency (laid over the functions of the element for a time, counted from the command), or the plausibility check of a receiver. The orchestrator checks more than this schema and answers a refused description with a message",
   "definitions": {
     "integrityPlausibility": {
       "type": "object",
@@ -885,6 +885,56 @@
         "pattern": {"const": "clear"}
       },
       "required": ["type", "pattern"],
+      "additionalProperties": false
+    },
+    {
+      "title": "PlausibilityCheck",
+      "type": "object",
+      "description": "Plausibility check of a receiver: judges each value of the selected signals without the true value (finite, validity, range, rate against the last value of the signal it accepted), counts, and acts on the values it rejects. It falsifies nothing",
+      "properties": {
+        "type": {"const": "plausibility_check"},
+        "plausibility": {
+          "type": "object",
+          "description": "Criteria of the receiver; a range or a rate at least. A tolerance needs the true value and is refused. min must not be above max",
+          "properties": {
+            "min": {"type": "number", "description": "Lower bound of the range"},
+            "max": {"type": "number", "description": "Upper bound of the range"},
+            "max_rate": {"type": "number", "description": "Accepted change per second since the last value of the signal that the check accepted", "minimum": 0}
+          },
+          "anyOf": [{"required": ["min"]}, {"required": ["max"]}, {"required": ["max_rate"]}],
+          "additionalProperties": false
+        },
+        "action": {
+          "description": "What is done with a rejected value: count it only; set its validity to invalid (flag); deliver the last accepted value of the signal, flagged (hold_last)",
+          "enum": ["count", "flag", "hold_last"],
+          "default": "flag"
+        },
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal judged (default: analogue and status)",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "plausibility"],
+      "allOf": [
+        {
+          "description": "A command has no last value to repeat",
+          "if": {
+            "properties": {
+              "action": {"const": "hold_last"},
+              "kinds": {"contains": {"const": "control"}}
+            },
+            "required": ["action", "kinds"]
+          },
+          "then": false
+        }
+      ],
       "additionalProperties": false
     }
   ]

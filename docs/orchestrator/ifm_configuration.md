@@ -168,7 +168,8 @@ Details: [ifm_stochastic_processes.md, section 2.4](ifm_stochastic_processes.md#
 `corruption_functions` is a list. A message goes through the functions of the list in order; a corruption function
 never changes the time of a message. In a command, the functions of the list replace those of the element, and an
 empty list removes them. An entry of type `pattern` is an integrity contingency: it is laid over the functions of the
-element and replaces none of them (section 7.3). There are two families of functions.
+element and replaces none of them (section 7.3). There are two families of functions that falsify values, and a
+function that judges them, `plausibility_check` (at the end of this section).
 
 **Functions of the core.** Each one draws for every message, with probability `likelihood` (default 1), whether it
 acts on it: with a likelihood below 1 a signal alternates between true and falsified values.
@@ -333,10 +334,110 @@ A message outside the window costs the comparison of its time with the window. I
 as text, also for a message of another kind, which is then counted; an identifier is hashed only for a `share`, for
 a state per signal, or for a list of more than eight identifiers without `*`.
 
+**Plausibility check of a receiver.** `plausibility_check` judges each value of the signals it selects as a
+receiver that knows nothing of the grid would, counts, and acts on the values it rejects. It falsifies nothing. On the
+node of a destination, the node of the SCADA for instance, which every measurement path ends with, it is the
+bad-data check of that receiver:
+
+```json
+{"type": "plausibility_check", "plausibility": {"min": 0, "max": 420, "max_rate": 2.0},
+ "signals": ["*_U_value"], "topics": ["substation_*"], "kinds": ["analogue"], "action": "flag"}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `plausibility` | mandatory | the criteria: `min`, `max`, `max_rate`, as above. At least a range or a rate. `abs_tolerance` and `rel_tolerance` are refused: they need the true value, which a receiver does not know |
+| `action` | `"flag"` | what is done with a rejected value (below) |
+| `kinds` | analogue, status | the kinds judged, as for the integrity functions; `control` judges the commands |
+| `signals`, `topics`, `share`, `selection_seed` | every signal | as for the integrity functions; `share` judges a share of the signals, chosen as an integrity function with the same `selection_seed` chooses them |
+| `max_signals` | 65536 | signals for which a last accepted value is kept (below) |
+
+The check has no time window: it judges from the moment it takes effect until it is replaced. The general
+interrogation is never judged.
+
+The verdict. A value is rejected when it is not a finite number, when its validity is `invalid`, when it is out of
+the range, or when its distance to the last value of the same signal that the check accepted is more than
+`max_rate` × the time between the two. These times are those at which the messages leave the element; the time
+between two values is taken without its sign, and the values are judged in the order in which they leave the
+element. A rejected value is never a reference: the next values are judged against the last accepted one, and the
+time since it grows. The first value of a signal has no reference and passes the rate. Unlike the check of a
+`"credible"` integrity function, the rate test has no exception for a step that the true value made, which the
+receiver does not know: a genuine step faster than the rate is rejected too, until the time since the last accepted
+value allows it. A state (a status signal, a boolean) is judged on finite, validity and range only. A value that
+fails several criteria is counted under the first one, in the order finite, validity (`quality`), range, rate.
+
+The actions, on a rejected value:
+
+| `action` | The message delivered |
+|---|---|
+| `"count"` | as it came; the value is only counted |
+| `"flag"` | its value as it came, its validity set to `invalid`. A message without quality information (without TASE.2 data) cannot be flagged: it is delivered as it came and counted under `not_flagged` |
+| `"hold_last"` | the last value of the signal that the check accepted, with its validity set to `invalid` as with `"flag"`; before any accepted value, as `"flag"`. A message without quality information gets the value and is counted under `not_flagged` |
+
+A corruption function cannot drop a message: "reject the value and keep the last good one" is what `"hold_last"`
+models. A command has no last value to repeat: `"hold_last"` with the kind `control` is refused. A command is
+judged and flagged like a measurement (a boolean order as a state); what the destination does with a command flagged
+invalid is outside the model. A `"flag"` on a value already invalid changes nothing. Several checks on one element
+act in the order of the list: a value flagged by the first one is rejected by the next ones for its validity.
+
+What a receiver check detects. A check placed on an element after the one that falsifies, judging the falsified
+values as a receiver would. The cases below are those the tests establish (`test_plausibility_check.cpp`); the
+"credible" and "non-credible" falsifications are those of the integrity functions above, with the plausibility P of
+the falsifying function, and the check is given the range and the rate of P.
+
+| Falsification | Check | What is rejected | Criterion |
+|---|---|---|---|
+| `"credible"` `bias`, `gain`, `drift`, `constant`, `frozen`, `noise`, `spikes`, `replay` | the range of P | nothing | |
+| `"credible"` `bias`, `gain`, `drift`, `constant`, `frozen`; the true value moving no faster than the rate; the values seen in the order and at the times they left the falsifier, or all after the same constant delay | the range and the rate of P | nothing | |
+| `"credible"` `noise`, `spikes`, `replay`, same conditions | the range and the rate of P | the values that the falsifier let jump back towards the true value by more than the rate allows (its check forgives a step towards the true value, the receiver's does not), then values that follow them, since the check judges them against an older value than the falsifier did | rate |
+| `"credible"`, the true value moving faster than the rate | the rate of P | values rejected, as the true values are without falsification | rate |
+| `"credible"`, a delay between the two elements that varies from message to message | the rate of P | values can be rejected: the falsifier kept the rate on the times at which the values left it, the check sees them closer together | rate |
+| the end of a falsification whose last accepted value is away from the true value | a rate | the return to the true value is one step: rejected until the time since the last accepted value allows it | rate |
+| `"non_credible"` with a range in P | the range of P | every value changed | range |
+| `"non_credible"` by its distance to the true value only (P has a tolerance and no range), the values staying in the range | a range | nothing | |
+| the same | a rate | the jump at the first falsified value when it is more than the rate × the time since the last accepted value; then, with `"flag"` as with `"hold_last"`, the values until the time since that last accepted value allows the distance to it; from then on the falsified values are accepted, and the return to the true value at the end is rejected in the same way | rate |
+| `out_of_range`, `invalid_state` | the range of P | always | range |
+| `quality` with `"invalid"` | any | always | quality |
+| a value that is not a finite number | any | always | finite |
+| `wrong_state`, a `frozen` state | the range of the valid positions | nothing: a wrong but valid state passes | |
+| no falsification | a rate | the genuine steps faster than the rate, and the values that follow them as above | rate |
+
+Example of the jump: the true value is 100, sent every 0.5 s; from t = 10 a `"non_credible"` falsification with a
+tolerance of 2 delivers 104; a check with a rate of 1 per second rejects the values from t = 10 to t = 13 (with
+`"hold_last"` it delivers 100 in their place), accepts 104 from t = 13.5, and when the falsification ends at t = 20
+rejects the true value 100 until t = 23 (with `"hold_last"` it delivers 104 in its place). A `max_rate` is therefore
+to be set above the fastest genuine change of the signal at the interval of its messages, and a check with a rate
+judges a falsification less sharply than its range does.
+
+Where the check runs. On an element, the configured functions act first, in the order of the list, then the
+integrity contingencies laid over them (section 7.3): a check does not see a contingency laid over its own element,
+only those of the elements before it on the path. A list of functions sent by `change_network_characteristics`
+replaces the configured functions: a check sent again starts with its counters at zero and no last value; a list of
+contingencies only leaves the check as it is, with its counters and its last values.
+
+State. The state of the element lists the check among its `corruption_functions`: `type` (`plausibility_check`), the
+`description` as given, `judged`, `accepted`, `rejected`, `rejected_by` (`finite`, `quality`, `range`, `rate`),
+`not_flagged`, `over_max_signals` and, when a last value is kept per signal, `signals` (how many). A last accepted
+value and its time are kept per signal only when the rate is tested or the action is `"hold_last"`, for at most
+`max_signals` signals; the messages of the signals beyond are not judged, and counted under `over_max_signals`. The
+check draws no random number; its counters and last values are part of a dump.
+
+Cost. A message that is not selected costs the test of its kind, then of its topic and its identifier, in that order;
+a check with `kinds` that do not include the message costs nothing more than the call. A check with a range only
+hashes nothing (unless it has a `share`); with a rate or `"hold_last"` each judged message looks up its signal by a
+hash of its identifier.
+
+On the 4Bus example, where the messages carry no TASE.2 data, a check can count only (`"flag"` and `"hold_last"`
+cannot flag; `"hold_last"` still replaces the value), and its `kinds` must be `analogue` with the identifiers of the
+signals, the states included. The integrity scenario of the example (`scenarios_integrity.json`) starts with a check
+of the voltages of the four buses on the node `SCADA`, with the range 200 to 235 kV and `"count"`: the
+`"non_credible"` gain of bus 2, which leaves the range (6 % above about 225 kV), is rejected on every message of its
+30 s, and the `"credible"` drift of bus 1, held within 3 %, is not.
+
 Corruption functions are looked up by their `type` in the same registry as delay and drop functions
 (`IFM_REGISTER_CORRUPTION_FUNCTION` in `Orchestrator/InformationFlowModel/FunctionRegistry.h`); the integrity
-functions are in `Orchestrator/ifm-models/IntegrityFunctions.h` and the integrity contingencies in
-`Orchestrator/ifm-models/IntegrityPatterns.h`.
+functions are in `Orchestrator/ifm-models/IntegrityFunctions.h`, the integrity contingencies in
+`Orchestrator/ifm-models/IntegrityPatterns.h` and the plausibility check in `Orchestrator/ifm-models/PlausibilityCheck.h`.
 
 ## 6. Time functions and relative times
 
@@ -732,8 +833,10 @@ is named by its status and its size, and written in full at the `trace` level on
 In Argus, in Game Master mode, the card of a node or a link has a **State** section read with these commands every
 second while the card is open: whether the element is in service, each contingency in force with the time left
 before it ends (an integrity contingency with its effect and the number of values it changed), those scheduled
-with the time before they start, the mode and the counters of a queue, a pause and the work in progress, and the
-state of each loss process with the time to its next change. On the diagram, an element under a contingency in
+with the time before they start, the mode and the counters of a queue, a pause and the work in progress, the
+state of each loss process with the time to its next change, and for each plausibility check of the element the
+values it judged and rejected, with the criteria that rejected them (`1,200 judged, 14 rejected (range 2, rate 12)`),
+and the messages it could not flag or did not judge when there are any. On the diagram, an element under a contingency in
 force is drawn with a thicker coloured line, dashed while it is out of service; a line shows the stronger mark of
 the two directions of its link. The diagram is read with `get_network_state` every two seconds for the elements on
 screen, in at most four commands (2000 elements): beyond that the viewer says for how many elements the state was
