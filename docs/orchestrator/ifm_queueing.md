@@ -176,32 +176,53 @@ changes the propagation delay and keeps the element in steady state. A link rate
 varies in time and was written by hand, not by a pattern, keeps the element simulated. A full `queue` description sent by a command
 replaces the two parameters like any other; `"update": true` keeps them.
 
-**`coupling_step`** (seconds, the period of the orchestrator) spreads the arrivals of a simulated queue: each message
-is scheduled at an instant drawn uniformly in the step that ends at its arrival, and the time it spends in the
-element there is added to its real arrival. Buffers and the loss rule apply in that time, and one more step of
-history is kept. A simulated element then starts from the delays of its steady state, to which a contingency adds
-its effect, instead of from the delay of the batch. It can be given without `offered_messages_per_second`, for an
-element that has no closed form.
+**`coupling_step`** (seconds, the period of the orchestrator) spreads the arrivals of a simulated queue. The element
+runs one random stream of instants for all its messages: each message is scheduled an exponential time after the
+previous one, in the order in which the messages reach the element, and the time it spends in the element there is
+added to its real arrival. The stream runs at the rate the element observes, averaged over about four steps (the
+declared load at first, when there is one), and it is kept on the step that ends when the messages are sent: it slows
+down when it is ahead of that step and speeds up when it is behind. A simulated element then shows the delays of its
+steady state, mean and upper quantiles, to which a contingency adds its effect, instead of the delay of the batch.
+Buffers and the loss rule apply in that time, and a few steps of history are kept. `coupling_step` can be given
+without `offered_messages_per_second`, for an element that has no closed form.
 
-With spread arrivals the mean delay is close to the steady state but not equal to it, so the delay of an element
-steps by the difference when it becomes simulated. A step brings a fixed number of messages, so the arrivals are more
-regular than a Poisson stream, which shortens the queue, the more so at a high utilisation or with few messages per
-step; and the messages of a step are scheduled out of order (section 1.1), which lengthens the wait behind a constant
-service. Mean delay of a queue with `coupling_step` and no contingency, against the closed form (400 000 messages):
+A flood and a change of capacity are not read at the instant of the stream, which moves around the step by a fraction
+of a step. A message meets them at an instant that advances evenly over the step that ends at its arrival, from the
+first message of the step to the last: a contingency starts and ends for the element at its own instants.
 
-| Service | Messages per step | Utilisation | Against the steady state |
-|---|---|---|---|
-| exponential | 700 | 0.7 | −1 % |
-| exponential | 70 | 0.5 | −3 % |
-| exponential | 70 | 0.7 | −8 % |
-| exponential | 70 | 0.9 | −27 % |
-| exponential | 7 | 0.7 | −27 % |
-| link rate | 70 | 0.5 | +10 % |
-| link rate | 70 | 0.7 | +8 % |
-| link rate | 700 | 0.7 | +15 % |
-| link rate | 5000 | 0.7 | +17 % |
-| link rate | 70 | 0.9 | −22 % |
-| link rate | 7 | 0.7 | −18 % |
+A message that the stream cannot place is scheduled as an arrival on its own, at an instant drawn uniformly in the
+step that ends at its arrival: the messages of the first step when no load is declared, and those of a burst that
+would take the stream more than one step past the instant they are sent (about twice the messages of a usual step).
+An element that receives its messages every few steps, up to about five, spreads them over the time between two
+sendings; beyond, each sending is taken for the messages of one step after a silence.
+
+An element in steady state that a pattern makes simulated starts from that steady state: with the probability of
+waiting, its first messages find an exponential amount of work ahead of them (one server; an element with several
+servers starts empty).
+
+The stream is held on the step, so over many steps it is slightly more regular than a Poisson stream: the delays are a
+few per cent short at a high utilisation or with few messages per step. Delay of a queue with `coupling_step` and no
+contingency (4 000 000 messages): the mean against the closed form, and the 99th percentile against the same queue fed
+a Poisson stream in order.
+
+| Service | Messages per step | Utilisation | Mean | 99th percentile |
+|---|---|---|---|---|
+| exponential | 700 | 0.7 | −0.3 % | −1.3 % |
+| exponential | 70 | 0.5 | −0.2 % | −0.4 % |
+| exponential | 70 | 0.7 | −0.3 % | −1.6 % |
+| exponential | 70 | 0.9 | −3.0 % | −6.5 % |
+| exponential | 7 | 0.7 | −6.0 % | −9.2 % |
+| link rate | 70 | 0.5 | −0.1 % | −0.5 % |
+| link rate | 70 | 0.7 | −0.1 % | −0.3 % |
+| link rate | 700 | 0.7 | 0.0 % | 0.0 % |
+| link rate | 5000 | 0.7 | 0.0 % | 0.0 % |
+| link rate | 70 | 0.9 | −2.5 % | −6.0 % |
+| link rate | 7 | 0.7 | −4.3 % | −9.3 % |
+
+When the number of messages changes from one step to the next (50 and 90 in turn, or a Poisson number of mean 70, at
+a utilisation of 0.7), the mean stays within 2 % of the closed form at the mean rate. Under a flood the losses and
+the delays are those of the same queue fed a Poisson stream at its real instants (150 % of the capacity on a 2 s
+buffer: every message lost while the buffer is full in both; 105 %: mean delay 0.868 s against 0.870 s).
 
 The network generator writes both parameters on a whole network with `"steady_state": true`
 ([ifm_network_generator.md](ifm_network_generator.md)).
@@ -244,11 +265,15 @@ The network generator writes both parameters on a whole network with `"steady_st
 | Overload during a reduced capacity | half the capacity for 20 s at a utilisation of 0.7 | 8 s of work served before the steady state | delay above 5 s at the end of the pattern |
 | Out of order around the end of a pattern | messages that arrive after the end, or after the drain, processed before the last batches of the flood | same losses as in order | exact |
 | Latency on a steady-state element | 0.2 s for 100 s | stays in steady state, mean 0.2 s higher | 0.004 s |
-| Spread arrivals | 2000 steps: exponential service, link rate | steady-state mean | 12 % |
+| Spread arrivals | eleven operating points: exponential service and link rate, 7 to 5000 messages per step, utilisation 0.5 to 0.9, 400 000 messages or more each | closed-form mean; 99th percentile of the same queue fed a Poisson stream | 3 % and 5 %; 8 % and 12 % at a utilisation of 0.9; 10 % and 15 % at 7 messages per step |
+| Spread arrivals, traffic | 50 and 90 messages in turn, a Poisson number; half the traffic; ten times the traffic in one step; one message every third step, then a silence; 21 messages every third step; three sources behind 0, 30 and 400 ms; a step of half and of twice the period | closed-form mean at the observed rate; backlog of the burst | 4 % to 10 % |
+| Spread arrivals, contingency | flood that fills a 2 s buffer in 4 s, 20 seeds; half the capacity for 50 s and messages that arrive 10.3 s after they were sent | no loss before the flood, every message lost while the buffer is full; the service of the instant of arrival | exact |
+| Spread arrivals, start | steady-state element made simulated by a pattern, 3000 runs; again after a return to the steady state, 600 runs | closed-form mean in the first and in the second step | 6 %; 12 % |
 | Spread arrivals, buffer | flood on a 0.71 s buffer | no accepted message waits more than the buffer | exact |
+| Spread arrivals, send times without information | 200 000 messages all sent at 0, with and without a declared load | bounded history; delays of single arrivals | 20 % of the closed-form mean |
 | Reduced capacity on a service time | fixed service, factor 0.5 and 0.25, `clear`; exponential service at half capacity | computed delays; M/M/1 sojourn | 1e-12; 12 % |
 | Description after a `clear` | six queues, one to three patterns each, then `clear` | the description before the first pattern | exact |
-| Dump/restore | in steady state, across a change of mode, with spread arrivals | identical trajectory | exact |
+| Dump/restore | in steady state, across a change of mode, with spread arrivals in the middle of a step during a flood | identical trajectory | exact |
 
 Cost per message on one element, one core (`bench_functions`, AMD Ryzen 9 9900X VM): 37 ns with a link rate, 65 ns
 with an exponential service and a message buffer, 42 ns with a fluid flood, 61 ns with out-of-order arrivals.
@@ -278,13 +303,13 @@ every message.
 | same, interleaved emission | 0.022 | 45 | 1 MB |
 | same, SCADA queue with a buffer in seconds | 0.037 | 74 | 3 MB |
 | same, SCADA queue with a 50 000-message buffer | 0.12 | 247 | 12 MB |
-| same, RTU links and SCADA queue simulated with spread arrivals | 0.085 | 170 | 17 MB |
+| same, RTU links and SCADA queue simulated with spread arrivals | 0.036 | 71 | 19 MB |
 | tree, legacy `fixed` delay (reference) | 0.002 | 4 | 0.1 MB |
 | tree, queue on every RTU and ARP link (shared, grouped) | 0.031 | 61 | 2 MB |
 | same, interleaved emission | 0.021 | 42 | 1.5 MB |
 | tree, queues with sizes per class | 0.031 | 62 | 2 MB |
 | tree, message buffers on every RTU and ARP link | 0.087 | 174 | 25 MB |
-| tree, every RTU and ARP link simulated with spread arrivals | 0.069 | 138 | 18 MB |
+| tree, every RTU and ARP link simulated with spread arrivals | 0.034 | 69 | 20 MB |
 | tree, every RTU and ARP link in steady state | 0.015 | 30 | 0.1 MB |
 | same, 600 RTU links flooded by live command and simulated meanwhile | 0.015 | 31 | 5 MB |
 
@@ -293,9 +318,9 @@ A live command costs about 3 microseconds per link (600 links flooded in under 2
 A queue in steady state costs one random draw per message, about half of a scheduled queue on the tree, and keeps
 no history; what a flood left is released once drained. The cost of a network then grows with the number of elements under a contingency, not with its size.
 
-Arrivals spread over the step (section 1.7) reach a shared element in no order at all, so every message is searched
-for and inserted in the middle of the schedule: a little more than twice the cost of the same element fed by the
-grouped batches (0.085 against 0.037 on the star, 0.069 against 0.031 on the tree).
+Arrivals spread over the step (section 1.7) are scheduled in order on every element, shared or not, for one more
+random draw per message: about the cost of the same element fed by the grouped batches (0.036 against 0.037 on the
+star, 0.034 against 0.031 on the tree).
 
 What made these numbers possible, measured with the same benchmark before the change:
 
@@ -306,9 +331,9 @@ What made these numbers possible, measured with the same benchmark before the ch
   reserve each interval it occupies. The plan now hands the position it found to the reservation: 0.037. The search
   follows the way the arrivals come. The batches of one source after the other are increasing runs, the first steps of
   a binary search repeat from one message to the next, and a search with branches is the fastest. Instants in no order
-  (spread arrivals) make such a branch wrong half of the time and find nothing in the cache: they are searched without
-  a data-dependent branch, around their expected place in the chunk, through an index over the chunk ends once there
-  are many. With spread arrivals on the same element: 0.22 before, 0.085. The delivery times are the same to the
+  (the messages of a burst that the stream of an element cannot place, section 1.7) make such a branch wrong half of
+  the time and find nothing in the cache: they are searched without a data-dependent branch, around their expected
+  place in the chunk, through an index over the chunk ends once there are many. The delivery times are the same to the
   last bit: every row of the benchmark prints a checksum of them, which none of this changed.
 - **Exact pruning** (section 1.5). A 200-message buffer on every link kept 312 MB after 30 s and was still growing:
   12 MB now.
@@ -369,10 +394,20 @@ which are refused.
   elements downstream keep their nominal delay, slightly too high; a simulated element sees the messages that reach
   it. The steady state has no transient: an element shows its nominal delay from its first message.
 - In steady state the delays of two messages are drawn independently, so two messages of the same step may leave an
-  element in the other order. So may they with spread arrivals, where each message has its own instant in the step.
-  A queue simulated without `coupling_step` does not reorder.
-- With spread arrivals every simulated element draws its own instants: the correlation between the departures of one
+  element in the other order. So may they with spread arrivals: the messages are served in the order in which they
+  reach the element, but each adds its own time in the element to its arrival. A queue simulated without
+  `coupling_step` does not reorder.
+- With spread arrivals every simulated element runs its own stream: the correlation between the departures of one
   simulated element and the arrivals of the next is not kept, which is also the assumption of a Jackson network. A
-  live change restarts the flood backlog at the instant of the command; instants drawn before it read that value.
+  live change restarts the flood backlog at the instant of the command; instants read before it take that value.
+- With spread arrivals an element takes its traffic for a steady stream at the rate it observes (section 1.7). A
+  change of traffic is followed in about four steps; a burst is kept as one only beyond about twice the messages of a
+  usual step; messages sent every few steps are spread over the time between two sendings. Within a step, the
+  messages that reach the element first meet a contingency first. The delays are a few per cent short at a
+  utilisation of 0.9 or with fewer than ten messages per step, and 12 % to 20 % short with two or three messages per
+  step at a utilisation of 0.7.
+- The stream of an element follows the send times of its messages. For a caller whose send times carry no information
+  every message is scheduled on its own in the step that ends at its arrival: the mean delay is then up to 17 % above
+  the closed form with a constant service, and below it with few messages per step.
 - History relies on send times not being ahead of the simulation time (section 1.5); every emitter of the orchestrator
   satisfies this.

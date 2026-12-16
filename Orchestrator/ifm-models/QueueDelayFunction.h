@@ -74,9 +74,10 @@ co-simulation of power systems.
  *
  * Spread arrivals. The orchestrator emits the messages of a coupling step at one instant, so a simulated queue first
  * shows the delay of that batch: at 70 % of its capacity an element receives 0.7 s of work at once. With
- * 'coupling_step' (the length of the step, in seconds) each message is scheduled at an instant drawn uniformly in the
- * step that ends at its arrival, and the time it spends in the element there is added to its real arrival. The queue
- * then starts from the delays of its steady state, to which a contingency adds its effect. The buffers and the loss
+ * 'coupling_step' (the length of the step, in seconds) the element schedules its messages one after the other at the
+ * instants of a random stream that runs at the rate it observes and stays on the step that ends when the messages are
+ * sent (see spreadInstant()), and the time a message spends in the element there is added to its real arrival. The
+ * queue then shows the delays of its steady state, to which a contingency adds its effect. The buffers and the loss
  * rule apply in that time. 'coupling_step' can be given with or without 'offered_messages_per_second'.
  *
  * Message sizes. 'message_sizes_bytes' gives a size per class of message; a class is a TASE.2 signalisation type
@@ -129,53 +130,21 @@ class QueueDelay: public DelayFunction {
             // send times carry no information.
             const double sent = std::min(info.time_sent, arrival);
             if (sent > now_) now_ = sent;
-            // With spread arrivals a message is scheduled up to one coupling step before its arrival: one more step is kept
-            const double horizon = std::max(now_, latest_arrival_ - p_.history_window) - p_.coupling_step;
-            if (horizon > pruned_until_) {
-                pruned_until_ = horizon;
-                forgetBefore(horizon);
+            double horizon = std::max(now_, latest_arrival_ - p_.history_window) - p_.coupling_step;
+            if (p_.coupling_step > 0) {
+                // The orchestrator emits the messages of a coupling step at one instant. With 'coupling_step' the queue
+                // is simulated in a time where they are spread: the message is scheduled at an instant of the stream
+                // of the element, and the time it spends in the element there is added to its real arrival. A message
+                // is scheduled up to one coupling step before its arrival, and the stream places the next ones after
+                // its last instant, a few steps behind at most. 'history_window' has the last word: a stream that it
+                // leaves behind places nothing (see spreadInstant()).
+                if (stream_ < horizon) horizon = std::max(stream_, latest_arrival_ - p_.history_window - p_.coupling_step);
+                dropHistoryBefore(horizon);
+                const Spread spread = spreadInstant(arrival, sent);
+                return schedule<true>(info, arrival, spread.instant, spread.seen, spread.in_order);
             }
-
-            // The orchestrator emits the messages of a coupling step at one instant. With 'coupling_step' the queue is
-            // simulated in a time where they are spread over that step: the message is scheduled at 'instant', and the
-            // time it spends in the element there is added to its real arrival.
-            const double instant = p_.coupling_step > 0 ? arrival - std::uniform_real_distribution<double>(0.0, 1.0)(rng_) * p_.coupling_step : arrival;
-            const double backlog = background_ ? background_->at(instant) : 0.0;
-            const double ready = instant + backlog;
-            const double service = serviceTime(info, instant);
-
-            size_t best = 0;
-            double departure = std::numeric_limits<double>::infinity();
-            for (size_t k = 0; k < schedules_.size(); k++) {
-                double d = schedules_[k].plan(ready, service, candidate_, &candidate_position_, p_.coupling_step > 0);
-                if (d < departure) {
-                    departure = d;
-                    best = k;
-                    best_fragments_.swap(candidate_);
-                    best_position_ = candidate_position_;
-                }
-            }
-
-            if (p_.max_queue_messages > 0 && inSystem(instant, &arrival_place_) >= static_cast<uint64_t>(p_.max_queue_messages)) {
-                dropped_++;
-                return true;
-            }
-            if (departure - instant > p_.max_backlog_seconds) {  // work ahead plus own service exceeds the buffer
-                dropped_++;
-                return true;
-            }
-
-            schedules_[best].commit(best_fragments_, &best_position_);
-            if (p_.max_queue_messages > 0) {
-                arrivals_.insert(instant, &arrival_place_);  // nothing was recorded since the count
-                departures_.insert(departure);
-            }
-            served_++;
-            busy_time_ += service;
-            last_backlog_ = backlog;
-            const double leaves = p_.coupling_step > 0 ? arrival + (departure - instant) : departure;
-            info.time_received = leaves + p_.propagation(leaves);
-            return false;
+            dropHistoryBefore(horizon);
+            return schedule<false>(info, arrival, arrival, arrival, true);
         }
 
         /** Without loss reporting (unit tests, benchmarks); a lost message keeps its arrival time. */
@@ -300,7 +269,8 @@ class QueueDelay: public DelayFunction {
         template<class Archive>
         void serialize(Archive& ar) {
             ar(ser20::base_class<DelayFunction>(this), p_, schedules_, background_, arrivals_, departures_, first_arrival_, latest_arrival_,
-               now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_, draining_);
+               now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_, draining_,
+               stream_, step_start_, step_messages_, stream_rate_);
             serializeEngine(ar, rng_);
         }
 
@@ -502,8 +472,158 @@ class QueueDelay: public DelayFunction {
                 for (auto& schedule : schedules_) schedule = ServerSchedule();
                 arrivals_.clear();
                 departures_.clear();
+                stream_ = std::numeric_limits<double>::infinity();
+                step_start_ = -std::numeric_limits<double>::infinity();
+                step_messages_ = 0.0;
+                stream_rate_ = 0.0;
             }
             return true;
+        }
+
+        void dropHistoryBefore(double horizon) {
+            if (horizon > pruned_until_) {
+                pruned_until_ = horizon;
+                forgetBefore(horizon);
+            }
+        }
+
+        /**
+         * Schedules a message among the others at 'instant'; 'seen' is the instant at which it meets the flood and the
+         * capacity of the element. Without spread arrivals both are its arrival. With them (kSpread) the time it
+         * spends in the element is added to its real arrival. 'in_order' tells whether the instant follows that of
+         * the previous message: only a hint for the search of the schedule. Returns true when the message is lost.
+         * A template, so that each of the two callers keeps its own copy in the message path.
+         */
+        template <bool kSpread>
+        bool schedule(InformationReceived& info, double arrival, double instant, double seen, bool in_order) {
+            const double backlog = background_ ? background_->at(seen) : 0.0;
+            const double ready = instant + backlog;
+            const double service = serviceTime(info, seen);
+
+            size_t best = 0;
+            double departure = std::numeric_limits<double>::infinity();
+            for (size_t k = 0; k < schedules_.size(); k++) {
+                double d = schedules_[k].plan(ready, service, candidate_, &candidate_position_, !in_order);
+                if (d < departure) {
+                    departure = d;
+                    best = k;
+                    best_fragments_.swap(candidate_);
+                    best_position_ = candidate_position_;
+                }
+            }
+
+            if (p_.max_queue_messages > 0 && inSystem(instant, &arrival_place_) >= static_cast<uint64_t>(p_.max_queue_messages)) {
+                dropped_++;
+                return true;
+            }
+            if (departure - instant > p_.max_backlog_seconds) {  // work ahead plus own service exceeds the buffer
+                dropped_++;
+                return true;
+            }
+
+            schedules_[best].commit(best_fragments_, &best_position_);
+            if (p_.max_queue_messages > 0) {
+                arrivals_.insert(instant, &arrival_place_);  // nothing was recorded since the count
+                departures_.insert(departure);
+            }
+            served_++;
+            busy_time_ += service;
+            last_backlog_ = backlog;
+            const double leaves = kSpread ? arrival + (departure - instant) : departure;
+            info.time_received = leaves + p_.propagation(leaves);
+            return false;
+        }
+
+        /** Where a message stands when the arrivals are spread (spreadInstant()). */
+        struct Spread {
+            double instant;  // at which it is scheduled among the other messages
+            double seen;     // at which it meets the flood and the capacity of the element
+            bool in_order;   // the instant follows that of the previous message
+        };
+
+        // Spread arrivals: how the stream of the element follows its messages
+        static constexpr double kRateSmoothing = 4.0;  // steps over which the observed rate is averaged
+        static constexpr double kRateGrowth = 2.0;     // a step counts for at most this many times the rate known so far
+        static constexpr double kStreamMemory = 20.0;  // steps over which the stream is brought back to the step
+        static constexpr double kStreamBehind = 4.0;   // steps the stream may stay behind; further is a silence
+
+        /**
+         * Instant at which a message is scheduled when the arrivals are spread ('coupling_step').
+         *
+         * The messages of a step are sent at one instant, in any number. A queue fed that way does not behave as its
+         * closed form says: a fixed number of instants per step is more regular than a Poisson stream (the wait is too
+         * short), and instants taken in no order serve a message that came later before one that came earlier (with a
+         * constant service the wait is too long). The element therefore runs one stream of instants for all its
+         * messages: each is scheduled an exponential time after the previous one, in the order in which they reach
+         * the element. The stream runs at the rate observed over the last steps (the declared load at first, if any)
+         * and is paced so that the messages of a step keep to the step that ends when they are sent: when it is ahead
+         * of that step it slows down, when it is behind it speeds up, by a part 1 / kStreamMemory of the distance per
+         * step. The time a message waits behind the others is the one it finds in that stream. A step starts with
+         * the first message sent one 'coupling_step' or more after the first message of the previous one.
+         *
+         * The stream moves around the step by a fraction of a step, so a flood or a change of capacity is not read
+         * there: 'seen' is the instant at which the message meets them, which advances evenly over the step that
+         * ends at its arrival, from the first message of the step to the last.
+         *
+         * A message that the stream cannot place is scheduled as an arrival on its own, uniformly in the step that
+         * ends at its arrival: the messages of the first step when no rate is known, those of a burst that would
+         * take the stream more than one step past the instant they are sent, those sent before the history that is
+         * kept (a later send time was seen first), and every message of a caller whose send times carry no
+         * information (no step ever starts, and the history is dropped by 'history_window').
+         *
+         * 'in_order' tells whether the instant follows that of the previous message.
+         */
+        Spread spreadInstant(double arrival, double sent) {
+            const double step = p_.coupling_step;
+            if (!(sent < step_start_ + step)) {  // first message of a new step
+                if (step_messages_ > 0) {
+                    // After a silence the messages of the last step count as those of one step, not of the silence
+                    const double elapsed = sent - step_start_ > (1.0 + kStreamBehind) * step ? step : sent - step_start_;
+                    const double observed = step_messages_ / elapsed;
+                    stream_rate_ = stream_rate_ > 0 ? stream_rate_ + (std::min(observed, kRateGrowth * stream_rate_) - stream_rate_) / kRateSmoothing : observed;
+                } else if (!(stream_rate_ > 0)) {
+                    stream_rate_ = p_.offered_rate;
+                }
+                step_start_ = sent;
+                step_messages_ = 0.0;
+                const double behind = std::max(sent - (1.0 + kStreamBehind) * step, pruned_until_);
+                if (stream_rate_ > 0 && !(stream_ >= behind && stream_ <= sent + step) && sent - step >= pruned_until_) {
+                    // Not started, or left behind by a silence: the stream starts again at the beginning of the step.
+                    // It waits for a later step when this one was sent before the history that is kept.
+                    const bool starts = !std::isfinite(stream_);
+                    stream_ = sent - step;
+                    if (starts) startFromSteadyState(stream_);
+                }
+            }
+            const double index = step_messages_;
+            step_messages_ += 1.0;
+            if (stream_rate_ > 0) {
+                const double position = index / stream_rate_;       // of the message in its step, in seconds
+                const double place = step_start_ - step + position;  // where the stream should be
+                const double memory = std::min(kStreamMemory, 2.0 * stream_rate_ * step) * step;
+                const double pace = std::clamp(1.0 - (stream_ - place) / memory, 0.25, 4.0);
+                const double next = stream_ - pace / stream_rate_ * std::log(1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
+                if (next <= step_start_ + step && next >= pruned_until_) {
+                    stream_ = next;
+                    return {next, arrival - step + std::min(position, step), true};
+                }
+            }
+            const double instant = arrival - std::uniform_real_distribution<double>(0.0, 1.0)(rng_) * step;
+            return {instant, instant, false};
+        }
+
+        /**
+         * An element with a closed form (see Parameters::steadyState) was in its steady state until its simulation
+         * starts at t: the work that a message finds ahead of it there, none with the probability of not waiting and
+         * else an exponential time, is put in the queue, so that the first messages do not find an empty element.
+         * One server only; the work is not counted as messages by 'max_queue_messages'.
+         */
+        void startFromSteadyState(double t) {
+            if (!p_.steady || schedules_.size() != 1 || schedules_[0].busyUntil() > t) return;
+            const double u = 1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng_);
+            if (u >= p_.wait_probability) return;
+            schedules_[0].plan(t, -p_.conditional_wait * std::log(u / p_.wait_probability), candidate_, &candidate_position_);
+            schedules_[0].commit(candidate_, &candidate_position_);
         }
 
         /** No server is busy and no flood backlog is left at t. */
@@ -575,6 +695,12 @@ class QueueDelay: public DelayFunction {
         double busy_time_ = 0.0;
         double last_backlog_ = 0.0;
         bool draining_ = false;  // a live change left a backlog or scheduled messages that have not drained yet
+        // Spread arrivals (spreadInstant): instant of the last message placed by the stream (infinite while it does not
+        // run), send time of the first message of the current step, messages of that step so far, observed rate
+        double stream_ = std::numeric_limits<double>::infinity();
+        double step_start_ = -std::numeric_limits<double>::infinity();
+        double step_messages_ = 0.0;
+        double stream_rate_ = 0.0;
         Rng rng_;
         ServerSchedule::Fragments candidate_;       // scratch buffers (not state)
         ServerSchedule::Fragments best_fragments_;

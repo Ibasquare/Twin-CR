@@ -1652,17 +1652,260 @@ json without(json description, const char* key) {
     return description;
 }
 
+double quantile(std::vector<double> values, double p) {
+    const auto at = values.begin() + static_cast<std::ptrdiff_t>(p * static_cast<double>(values.size() - 1));
+    std::nth_element(values.begin(), at, values.end());
+    return *at;
+}
+
+double meanOf(const std::vector<double>& values) {
+    return std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size());
+}
+
+/** A queue serving 'per_step' messages per step of one second at the utilisation 'rho'. */
+json queueAt(bool exponential, int per_step, double rho) {
+    const double service = rho / per_step;
+    if (exponential) return {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", service}}}};
+    return {{"type", "queue"}, {"link_rate_bps", 480.0 / service}, {"message_size_bytes", 60}};
+}
+
+/** Delays of the queue fed a Poisson stream in order, with no spread: the exact queue that the closed form describes. */
+std::vector<double> exactDelays(const json& description, double rate, size_t messages, uint64_t seed) {
+    auto q = makeQueue(description, seed);
+    std::vector<double> delays;
+    const auto arrivals = poissonArrivals(rate, messages, seed + 1);
+    for (size_t i = 0; i < arrivals.size(); i++) {
+        TestInfo info(arrivals[i]);
+        q->applyWithLoss(info);
+        if (i >= messages / 20) delays.push_back(info.time_received - arrivals[i]);
+    }
+    return delays;
+}
+
+/** Delays of the queue with spread arrivals, fed 'counts(step)' messages at each step of one second; a warm-up is skipped. */
+template <class Counts>
+std::vector<double> spreadDelays(const json& description, int steps, Counts counts, uint64_t seed, int warmup = 50) {
+    json spread = description;
+    spread["coupling_step"] = 1.0;
+    auto q = makeQueue(spread, seed);
+    std::vector<double> delays;
+    for (int step = 0; step < steps; step++) {
+        const int count = counts(step);
+        for (int i = 0; i < count; i++) {
+            TestInfo info(static_cast<double>(step));
+            if (!q->applyWithLoss(info) && step >= warmup) delays.push_back(info.time_received - step);
+        }
+    }
+    return delays;
+}
+
+struct SpreadPoint {
+    bool exponential;
+    int per_step;
+    double rho;
+    double mean_tolerance, p99_tolerance;  // relative
+};
+
+class SpreadArrivalsAt : public ::testing::TestWithParam<SpreadPoint> {};
+
 }  // namespace
+
+TEST_P(SpreadArrivalsAt, MeanAndUpperQuantileAreThoseOfTheSteadyState) {
+    // With no contingency a queue simulated with spread arrivals has to show the delays of its closed form: the mean,
+    // and the upper quantiles, which the order of service decides
+    const SpreadPoint point = GetParam();
+    const json description = queueAt(point.exponential, point.per_step, point.rho);
+    const size_t messages = point.rho > 0.8 ? 1200000 : 400000;
+    const auto delays = spreadDelays(description, static_cast<int>(messages / static_cast<size_t>(point.per_step)), [&point](int) { return point.per_step; }, 5);
+    const double service = point.rho / point.per_step;
+    const double closed_form = service + steady::waitOf(service, point.exponential ? 1.0 : 0.0, 1, point.per_step)->mean;
+    EXPECT_NEAR(meanOf(delays), closed_form, point.mean_tolerance * closed_form);
+    // The sojourn of the M/M/1 queue is exponential; that of the M/D/1 queue is taken from the exact queue
+    const double p99 = point.exponential ? -std::log(0.01) * closed_form : quantile(exactDelays(description, point.per_step, messages, 9), 0.99);
+    EXPECT_NEAR(quantile(delays, 0.99), p99, point.p99_tolerance * p99);
+}
+
+INSTANTIATE_TEST_SUITE_P(OperatingPoints, SpreadArrivalsAt, ::testing::Values(
+    SpreadPoint{true, 700, 0.7, 0.03, 0.05}, SpreadPoint{true, 70, 0.5, 0.03, 0.05}, SpreadPoint{true, 70, 0.7, 0.03, 0.05},
+    SpreadPoint{true, 70, 0.9, 0.08, 0.12}, SpreadPoint{true, 7, 0.7, 0.10, 0.15},
+    SpreadPoint{false, 70, 0.5, 0.03, 0.05}, SpreadPoint{false, 70, 0.7, 0.03, 0.05}, SpreadPoint{false, 700, 0.7, 0.03, 0.05},
+    SpreadPoint{false, 5000, 0.7, 0.03, 0.05}, SpreadPoint{false, 70, 0.9, 0.08, 0.12}, SpreadPoint{false, 7, 0.7, 0.10, 0.15}));
+
+TEST(SpreadArrivals, BatchesThatVaryKeepTheSteadyStateOfTheirMeanRate) {
+    // 50 and 90 messages in turn, or a Poisson number: the element is simulated at the rate it observes
+    for (bool exponential : {true, false}) {
+        const json description = queueAt(exponential, 70, 0.7);
+        const double closed_form = 0.01 + steady::waitOf(0.01, exponential ? 1.0 : 0.0, 1, 70.0)->mean;
+        const auto alternating = spreadDelays(description, 6000, [](int step) { return step % 2 ? 50 : 90; }, 6);
+        EXPECT_NEAR(meanOf(alternating), closed_form, 0.05 * closed_form) << exponential;
+        Rng rng(8);
+        std::poisson_distribution<int> poisson(70.0);
+        const auto random = spreadDelays(description, 6000, [&](int) { return poisson(rng); }, 7);
+        EXPECT_NEAR(meanOf(random), closed_form, 0.05 * closed_form) << exponential;
+    }
+}
+
+TEST(SpreadArrivals, ABurstStaysInItsStep) {
+    // Ten times the messages in one step: 7 s of work in a second. The queue shows it at once, and serves it afterwards
+    // at 0.3 s of work per second.
+    const json description = queueAt(false, 70, 0.7);
+    std::vector<double> at_burst, after, later, much_later;
+    for (uint64_t seed = 1; seed <= 20; seed++) {
+        json spread = description;
+        spread["coupling_step"] = 1.0;
+        auto q = makeQueue(spread, seed);
+        feedBatches(*q, 70, 0, 100);
+        at_burst.push_back(feedBatches(*q, 700, 100, 101).mean());
+        after.push_back(feedBatches(*q, 70, 101, 102).mean());
+        feedBatches(*q, 70, 102, 110);
+        later.push_back(feedBatches(*q, 70, 110, 111).mean());
+        feedBatches(*q, 70, 111, 140);
+        much_later.push_back(feedBatches(*q, 70, 140, 160).mean());
+    }
+    EXPECT_NEAR(meanOf(at_burst), 3.0, 0.3);     // half of the 6.3 s of work in excess, on average over the step
+    EXPECT_NEAR(meanOf(after), 5.9, 1.0);        // 6.3 s behind, less what a second serves
+    EXPECT_NEAR(meanOf(later), 3.2, 0.4);        // nine seconds later: 2.7 s served
+    EXPECT_NEAR(meanOf(much_later), kLinkSojourn, 0.1 * kLinkSojourn);
+}
+
+TEST(SpreadArrivals, FollowsAChangeOfTraffic) {
+    // Half the messages from step 100 on: the delays are those of half the load a few steps later
+    const json description = queueAt(true, 70, 0.7);
+    std::vector<double> before, soon, settled;
+    for (uint64_t seed = 1; seed <= 40; seed++) {
+        json spread = description;
+        spread["coupling_step"] = 1.0;
+        auto q = makeQueue(spread, seed);
+        feedBatches(*q, 70, 0, 80);
+        before.push_back(feedBatches(*q, 70, 80, 100).mean());
+        feedBatches(*q, 35, 100, 110);
+        soon.push_back(feedBatches(*q, 35, 110, 120).mean());
+        feedBatches(*q, 35, 120, 140);
+        settled.push_back(feedBatches(*q, 35, 140, 200).mean());
+    }
+    EXPECT_NEAR(meanOf(before), 0.01 / 0.3, 0.05 * 0.01 / 0.3);
+    EXPECT_NEAR(meanOf(soon), 0.01 / 0.65, 0.10 * 0.01 / 0.65);
+    EXPECT_NEAR(meanOf(settled), 0.01 / 0.65, 0.05 * 0.01 / 0.65);
+}
+
+TEST(SpreadArrivals, FewMessagesAndSilences) {
+    // One message every third step, then a silence, then a stream again: each message is served, never in less than
+    // its own service, and it finds the element empty but for the rare neighbour that the stream puts next to it
+    json description = kSpreadLink;
+    auto q = makeQueue(description);
+    double sum = 0.0;
+    for (int step = 0; step < 3000; step += 3) {
+        TestInfo info(static_cast<double>(step));
+        ASSERT_FALSE(q->applyWithLoss(info));
+        ASSERT_GE(info.time_received - step, 0.01 - 1e-12) << step;
+        ASSERT_LE(info.time_received - step, 0.02 + 1e-12) << step;
+        sum += info.time_received - step;
+    }
+    EXPECT_NEAR(sum / 1000, 0.01 + steady::waitOf(0.01, 0.0, 1, 1.0 / 3.0)->mean, 0.0001);
+    auto stream = feedBatches(*q, 70, 4000, 4400);
+    for (double delay : stream.delays) ASSERT_GE(delay, 0.01 - 1e-12);
+    EXPECT_NEAR(feedBatches(*q, 70, 4400, 6400).mean(), kLinkSojourn, 0.04 * kLinkSojourn);
+}
+
+TEST(SpreadArrivals, SourcesBehindDifferentDelaysShareTheElement) {
+    // Three sources reach a shared element behind 0, 30 and 400 ms: each sees the delay of the whole stream
+    json description = queueAt(false, 210, 0.7);
+    description["coupling_step"] = 1.0;
+    auto q = makeQueue(description, 4);
+    const double upstream[3] = {0.0, 0.03, 0.4};
+    double sum[3] = {0, 0, 0};
+    const int steps = 3000;
+    for (int step = 0; step < steps; step++) {
+        for (int source = 0; source < 3; source++) {
+            for (int i = 0; i < 70; i++) {
+                TestInfo info(step + upstream[source], static_cast<double>(step));
+                ASSERT_FALSE(q->applyWithLoss(info));
+                if (step >= 50) sum[source] += info.time_received - (step + upstream[source]);
+            }
+        }
+    }
+    const double service = 0.7 / 210, closed_form = service + steady::waitOf(service, 0.0, 1, 210.0)->mean;
+    for (int source = 0; source < 3; source++) EXPECT_NEAR(sum[source] / ((steps - 50) * 70), closed_form, 0.05 * closed_form) << source;
+}
+
+TEST(SpreadArrivals, AContingencyKeepsItsInstants) {
+    // A flood of 150 % of the capacity from t = 100 to t = 130 fills the buffer of 2 s at t = 104. The messages sent at
+    // t stand for the step that ends at t: none is lost up to t = 100, every one is from t = 105 to t = 130, whatever
+    // the place of the message in the stream of the element.
+    for (uint64_t seed = 1; seed <= 20; seed++) {
+        json description = kSpreadLink;
+        description["max_backlog_seconds"] = 2.0;
+        auto q = makeQueue(description, seed);
+        EXPECT_EQ(feedBatches(*q, 70, 0, 100).lost, 0u);
+        sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 0}, {"duration", 30}}, 100.0);
+        EXPECT_EQ(feedBatches(*q, 70, 100, 101).lost, 0u) << seed;
+        auto rising = feedBatches(*q, 70, 101, 104);
+        EXPECT_EQ(rising.lost, 0u) << seed;
+        EXPECT_NEAR(rising.mean(), 0.75 + kLinkSojourn, 0.05) << seed;  // the backlog grows by 0.5 s per second
+        feedBatches(*q, 70, 104, 105);
+        auto full = feedBatches(*q, 70, 105, 131);
+        EXPECT_EQ(full.lost, full.sent) << seed;
+        feedBatches(*q, 70, 131, 134);                                  // the backlog drains
+        EXPECT_EQ(feedBatches(*q, 70, 134, 200).lost, 0u) << seed;
+    }
+}
+
+TEST(SpreadArrivals, ALateMessageSeesTheElementWhenItArrives) {
+    // Half the capacity from t = 100 to t = 150. One message per step reaches the element 10.3 s after it was sent,
+    // behind a slow element: it is served at the capacity of the instant it arrives, not of the instant it was sent.
+    json description = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"coupling_step", 1.0}};
+    auto q = makeQueue(description, 3);
+    feedBatches(*q, 20, 0, 80);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}, {"duration", 50}}, 100.0);
+    int reduced = 0, nominal = 0, late_in_reduced = 0, late_in_nominal = 0;
+    for (int step = 80; step < 200; step++) {
+        feedBatches(*q, 20, step, step + 1);
+        TestInfo late(step + 10.3, static_cast<double>(step));
+        ASSERT_FALSE(q->applyWithLoss(late));
+        const double delay = late.time_received - (step + 10.3);
+        if (step >= 91 && step < 139) {           // arrives between 101.3 and 149.3: 20 ms of service
+            late_in_reduced++;
+            if (delay >= 0.02 - 1e-12) reduced++;
+        } else if (step >= 141) {                 // sent while the capacity is reduced, arrives after: 10 ms
+            late_in_nominal++;
+            if (delay < 0.02) nominal++;
+        }
+    }
+    EXPECT_EQ(reduced, late_in_reduced);
+    EXPECT_GT(nominal, late_in_nominal / 2);      // most find the element idle
+}
+
+TEST(SpreadArrivals, ASteadyElementStartsItsSimulationFromTheSteadyState) {
+    // An element in steady state that a pattern makes simulated does not start empty: the messages of its first step
+    // find the work of its steady state ahead of them
+    for (const json& steady_description : {kSteadyExponential, kSteadyLink, json(queueAt(true, 70, 0.9))}) {
+        json description = steady_description;
+        description["offered_messages_per_second"] = 70;
+        description["coupling_step"] = 1.0;
+        const auto service = steady::serviceOf(description);
+        ASSERT_TRUE(service);
+        const double closed_form = service->mean + steady::waitOf(service->mean, service->scv, 1, 70.0)->mean;
+        double first = 0.0, second = 0.0;
+        const int runs = 3000;
+        for (int run = 0; run < runs; run++) {
+            json current = description;
+            auto q = makeQueue(current, 100 + run);
+            EXPECT_EQ(q->state(0.0).at("mode"), "steady_state");
+            sendCommand(*q, current, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 1.0}, {"duration", 100}}, 10.0);
+            first += feedBatches(*q, 70, 10, 11).mean();
+            second += feedBatches(*q, 70, 11, 12).mean();
+        }
+        EXPECT_NEAR(first / runs, closed_form, 0.06 * closed_form) << steady_description;
+        EXPECT_NEAR(second / runs, closed_form, 0.06 * closed_form) << steady_description;
+    }
+}
 
 TEST(SpreadArrivals, ExponentialServiceStartsFromTheSteadyState) {
     auto q = makeQueue(kSpreadExponential);
     EXPECT_EQ(q->state(0.0).at("mode"), "simulated");
     auto stats = feedBatches(*q, 70, 0, 2000);
     EXPECT_EQ(stats.lost, 0u);
-    // About 8 % below the M/M/1 sojourn at this load: a step brings a fixed number of messages, so the spread arrivals
-    // are more regular than a Poisson stream
-    EXPECT_NEAR(stats.mean(), 0.01 / 0.3, 0.12 * 0.01 / 0.3);
-    EXPECT_LT(stats.mean(), 0.01 / 0.3);
+    EXPECT_NEAR(stats.mean(), 0.01 / 0.3, 0.04 * 0.01 / 0.3);  // the M/M/1 sojourn at this load
     // the same queue fed the same batches at one instant shows the delay of the batch instead
     auto batch = makeQueue(without(kSpreadExponential, "coupling_step"));
     EXPECT_GT(feedBatches(*batch, 70, 0, 2000).mean(), 0.2);
@@ -1671,9 +1914,7 @@ TEST(SpreadArrivals, ExponentialServiceStartsFromTheSteadyState) {
 TEST(SpreadArrivals, LinkRateStartsFromTheSteadyState) {
     auto q = makeQueue(kSpreadLink);
     auto stats = feedBatches(*q, 70, 0, 2000);
-    // About 9 % above the M/D/1 sojourn at this load: the messages of a step are scheduled out of order, and a constant
-    // service is the case where the order of service matters most
-    EXPECT_NEAR(stats.mean(), kLinkSojourn, 0.12 * kLinkSojourn);
+    EXPECT_NEAR(stats.mean(), kLinkSojourn, 0.03 * kLinkSojourn);  // the M/D/1 sojourn at this load
 }
 
 TEST(SpreadArrivals, IsCausal) {
@@ -1693,7 +1934,7 @@ TEST(SpreadArrivals, LossRuleHoldsInSpreadTime) {
     EXPECT_LE(flooded.largest, 0.71 + 1e-9);      // an accepted message never waits more than the buffer holds
     auto after = feedBatches(*q, 70, 40, 140);
     EXPECT_EQ(after.lost, 0u);
-    EXPECT_NEAR(after.mean(), kLinkSojourn, 0.15 * kLinkSojourn);
+    EXPECT_NEAR(after.mean(), kLinkSojourn, 0.08 * kLinkSojourn);
 }
 
 TEST(SpreadArrivals, HistoryStaysBounded) {
@@ -1711,17 +1952,96 @@ TEST(SpreadArrivals, HistoryStaysBounded) {
     EXPECT_EQ(q->served() + q->dropped(), 100000u);
 }
 
-TEST(SpreadArrivals, AStepThatIsNotThePeriod) {
-    json description = kSpreadLink;
-    description["coupling_step"] = 0.5;           // the batches still come every second
-    description["max_backlog_seconds"] = 0.71;
+TEST(SpreadArrivals, MessagesSentBeforeTheLatestOne) {
+    // The element has seen a message sent at t = 25 when a pattern makes it simulated. Its next messages were sent
+    // at t = 21 to 24 and reach it 4.3 s later, behind a slow element: sent before the history that is kept, they
+    // are scheduled as single arrivals. The stream of the element starts with the first step sent after t = 25.
+    double late = 0.0, later = 0.0;
+    const int runs = 300;
+    for (int run = 0; run < runs; run++) {
+        json description = kSteadyLink;
+        description["coupling_step"] = 1.0;
+        auto q = makeQueue(description, 1 + run);
+        feedBatches(*q, 70, 0, 20);
+        TestInfo latest(25.0);
+        ASSERT_FALSE(q->applyWithLoss(latest));
+        sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 1.0}, {"duration", 100}}, 25.0);
+        for (int step = 21; step < 25; step++) {
+            for (int i = 0; i < 70; i++) {
+                TestInfo info(step + 4.3, static_cast<double>(step));
+                ASSERT_FALSE(q->applyWithLoss(info));
+                late += info.time_received - (step + 4.3);
+            }
+        }
+        feedBatches(*q, 70, 32, 33);              // once the late messages have left
+        later += feedBatches(*q, 70, 33, 37).mean();
+    }
+    EXPECT_NEAR(late / (runs * 4 * 70), kLinkSojourn, 0.12 * kLinkSojourn);  // 8 % above, as single arrivals are
+    EXPECT_NEAR(later / runs, kLinkSojourn, 0.04 * kLinkSojourn);
+}
+
+TEST(SpreadArrivals, SendTimesThatCarryNoInformation) {
+    // A caller that gives every message the send time 0 and its real arrival: no step ever starts. Each message is
+    // then scheduled on its own in the step that ends at its arrival, and the history stays bounded by its window.
+    for (bool declared : {false, true}) {
+        json description = kSpreadLink;
+        description["max_queue_messages"] = 500;
+        description["history_window"] = 5.0;
+        if (declared) description["offered_messages_per_second"] = 70;
+        auto q = makeQueue(description);
+        if (declared) sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 1.0}, {"duration", 1e6}}, 0.0);
+        EXPECT_EQ(q->state(0.0).at("mode"), "simulated");
+        const auto arrivals = poissonArrivals(70.0, 200000, 17);
+        double sum = 0.0;
+        size_t largest = 0;
+        for (size_t i = 0; i < arrivals.size(); i++) {
+            TestInfo info(arrivals[i], 0.0);
+            ASSERT_FALSE(q->applyWithLoss(info));
+            sum += info.time_received - arrivals[i];
+            if (i % 1000 == 0) largest = std::max(largest, q->historySize());
+        }
+        EXPECT_LE(largest, 3000u) << declared;
+        EXPECT_NEAR(sum / static_cast<double>(arrivals.size()), kLinkSojourn, 0.20 * kLinkSojourn) << declared;
+    }
+}
+
+TEST(SpreadArrivals, MessagesThatComeEveryThirdStep) {
+    // 21 messages every third step, 7 per second: the stream of the element runs at that rate and spreads them over
+    // the three steps, and the history stays bounded
+    json description = queueAt(false, 7, 0.7);
+    description["coupling_step"] = 1.0;
+    description["max_queue_messages"] = 500;
     auto q = makeQueue(description);
-    auto stats = feedBatches(*q, 70, 0, 2000);
-    EXPECT_EQ(stats.lost, 0u);
-    for (double delay : stats.delays) ASSERT_GE(delay, 0.01 - 1e-12);
-    auto batch = makeQueue(without(description, "coupling_step"));
-    EXPECT_GT(stats.mean(), kLinkSojourn);
-    EXPECT_LT(stats.mean(), feedBatches(*batch, 70, 0, 2000).mean());
+    size_t largest = 0;
+    double sum = 0.0;
+    int count = 0;
+    for (int step = 0; step < 30000; step += 3) {
+        auto stats = feedBatches(*q, 21, step, step + 1);
+        ASSERT_EQ(stats.lost, 0u);
+        if (step >= 300) {
+            sum += stats.sum;
+            count += 21;
+        }
+        largest = std::max(largest, q->historySize());
+    }
+    EXPECT_LE(largest, 100u);
+    const double closed_form = 0.1 + steady::waitOf(0.1, 0.0, 1, 7.0)->mean;  // against 1.1 s for a batch of 21 at one instant
+    EXPECT_NEAR(sum / count, closed_form, 0.10 * closed_form);
+}
+
+TEST(SpreadArrivals, AStepThatIsNotThePeriod) {
+    // The batches come every second whatever 'coupling_step' says: the element spreads them at the rate it observes
+    for (double step : {0.5, 2.0}) {
+        json description = kSpreadLink;
+        description["coupling_step"] = step;
+        description["max_backlog_seconds"] = 0.71;
+        auto q = makeQueue(description);
+        feedBatches(*q, 70, 0, 50);
+        auto stats = feedBatches(*q, 70, 50, 3000);
+        EXPECT_EQ(stats.lost, 0u) << step;
+        for (double delay : stats.delays) ASSERT_GE(delay, 0.01 - 1e-12);
+        EXPECT_NEAR(stats.mean(), kLinkSojourn, 0.04 * kLinkSojourn) << step;
+    }
 }
 
 TEST(SpreadArrivals, PromotedSteadyStateElementKeepsItsDelay) {
@@ -1734,17 +2054,78 @@ TEST(SpreadArrivals, PromotedSteadyStateElementKeepsItsDelay) {
     sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 1.0}, {"duration", 200}}, 100.0);
     auto promoted = feedBatches(*q, 70, 100, 300);
     EXPECT_EQ(q->state(299.0).at("mode"), "simulated");
-    EXPECT_NEAR(promoted.mean(), before.mean(), 0.15 * kLinkSojourn);
-    EXPECT_NEAR(promoted.mean(), kLinkSojourn, 0.15 * kLinkSojourn);
-    EXPECT_LT(promoted.largest, 0.6);             // the tail of a queue at this load, not the 0.7 s of a batch at one instant
+    EXPECT_NEAR(promoted.mean(), before.mean(), 0.06 * kLinkSojourn);
+    EXPECT_NEAR(promoted.mean(), kLinkSojourn, 0.06 * kLinkSojourn);
+    EXPECT_LT(promoted.largest, 0.3);             // the tail of a queue at this load, not the 0.7 s of a batch at one instant
+}
+
+TEST(SpreadArrivals, TheStreamStartsAgainAfterAReturnToTheSteadyState) {
+    // A flood, the return to the steady state, a second flood much later: the element is simulated twice, each time
+    // from its steady state, and keeps nothing in between
+    json description = kSteadyLink;
+    description["coupling_step"] = 1.0;
+    description["max_backlog_seconds"] = 2.0;
+    auto q = makeQueue(description);
+    feedBatches(*q, 70, 0, 100);
+    const json flood = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.05}, {"ramp", 0}, {"duration", 20}};
+    sendCommand(*q, description, flood, 100.0);
+    auto first = feedBatches(*q, 70, 100, 120);
+    feedBatches(*q, 70, 120, 200);
+    EXPECT_EQ(q->state(199.0).at("mode"), "steady_state");
+    EXPECT_EQ(q->historySize(), 0u);
+    sendCommand(*q, description, flood, 5000.0);  // the stream of the first flood is 4900 s behind
+    auto second = feedBatches(*q, 70, 5000, 5020);
+    EXPECT_EQ(q->state(5019.0).at("mode"), "simulated");
+    EXPECT_EQ(first.lost, 0u);
+    EXPECT_EQ(second.lost, 0u);
+    // The backlog of the flood grows by 0.05 s per second. The messages sent at t stand for the step that ends at t:
+    // those of the 20 steps meet the backlog of the 19 s that follow the start, 0.05 * 19 * 19 / 2 / 20 s on average.
+    EXPECT_NEAR(first.mean(), 0.05 * 19 * 19 / 2 / 20 + kLinkSojourn, 0.02);
+    EXPECT_NEAR(second.mean(), first.mean(), 0.02);
+    feedBatches(*q, 70, 5020, 5100);
+    EXPECT_EQ(q->state(5099.0).at("mode"), "steady_state");
+
+    // The second simulation starts as the first one does: at the declared load and from the work of the steady state
+    json loaded = queueAt(true, 70, 0.9);
+    loaded["offered_messages_per_second"] = 70;
+    loaded["coupling_step"] = 1.0;
+    const json same_capacity = {{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 1.0}, {"duration", 5}};
+    double first_step = 0.0;
+    const int runs = 600;
+    for (int run = 0; run < runs; run++) {
+        json current = loaded;
+        auto element = makeQueue(current, 500 + run);
+        sendCommand(*element, current, same_capacity, 10.0);
+        feedBatches(*element, 30, 10, 15);        // fewer messages than declared while it is simulated
+        feedBatches(*element, 70, 15, 40);
+        ASSERT_EQ(element->state(39.0).at("mode"), "steady_state") << run;
+        sendCommand(*element, current, same_capacity, 1000.0);
+        first_step += feedBatches(*element, 70, 1000, 1001).mean();
+    }
+    const double closed_form = (0.9 / 70) / 0.1;
+    EXPECT_NEAR(first_step / runs, closed_form, 0.12 * closed_form);
 }
 
 TEST(SpreadArrivals, DumpAndRestore) {
-    auto q = makeQueue(kSpreadExponential, 41);
+    // Dumped in the middle of a step, during a flood on an element that came from its steady state: the restored
+    // queue carries the stream, the rate it observed and the backlog, and gives the same delays and losses
+    json description = kSteadyExponential;
+    description["coupling_step"] = 1.0;
+    description["max_backlog_seconds"] = 0.5;
+    auto q = makeQueue(description, 41);
     feedBatches(*q, 70, 0, 50);
+    sendCommand(*q, description, kFlood20, 50.0);
+    feedBatches(*q, 70, 50, 55);
+    feedBatches(*q, 30, 55, 56);                  // the first messages of the step at t = 55
     std::shared_ptr<DelayFunction> base = q;
     auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
-    auto x = feedBatches(*q, 70, 50, 100), y = feedBatches(*restored, 70, 50, 100);
+    auto rest_x = feedBatches(*q, 40, 55, 56), rest_y = feedBatches(*restored, 40, 55, 56);
+    auto x = feedBatches(*q, 70, 56, 120), y = feedBatches(*restored, 70, 56, 120);
+    EXPECT_GT(x.lost, 0u);
+    EXPECT_EQ(rest_x.lost, rest_y.lost);
+    EXPECT_EQ(x.lost, y.lost);
+    ASSERT_EQ(rest_x.delays.size(), rest_y.delays.size());
+    for (size_t i = 0; i < rest_x.delays.size(); i++) ASSERT_DOUBLE_EQ(rest_x.delays[i], rest_y.delays[i]) << i;
     ASSERT_EQ(x.delays.size(), y.delays.size());
     for (size_t i = 0; i < x.delays.size(); i++) ASSERT_DOUBLE_EQ(x.delays[i], y.delays[i]) << i;
 }
