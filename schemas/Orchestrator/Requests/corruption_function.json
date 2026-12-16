@@ -2,11 +2,11 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CorruptionFunction",
   "type": "object",
-  "description": "Corruption function applied to links or nodes: a function of the core (acts on each message with its likelihood) or an integrity function (acts on every message of the selected signals during a time window)",
+  "description": "Corruption function applied to links or nodes: a function of the core (acts on each message with its likelihood) or an integrity function (acts on every message of the selected signals during a time window). The orchestrator checks more than this schema and answers a refused description with a message",
   "definitions": {
     "integrityPlausibility": {
       "type": "object",
-      "description": "Plausibility check of a value; a criterion that is not given is not tested",
+      "description": "Plausibility check of a value; a criterion that is not given is not tested. min must not be above max",
       "properties": {
         "abs_tolerance": {"type": "number", "description": "Accepted distance to the true value", "minimum": 0},
         "rel_tolerance": {"type": "number", "description": "Accepted distance to the true value, as a fraction of its magnitude", "minimum": 0},
@@ -32,8 +32,73 @@
     "integritySelectionSeed": {"type": "integer", "description": "Seed of the choice made by share (default: the seed of the function on its element)", "minimum": 0},
     "integrityStart": {"type": "number", "description": "Simulation time at which the window opens (default: the moment the function takes effect)"},
     "integrityDuration": {"type": "number", "description": "Length of the window in seconds (default: no end)", "exclusiveMinimum": 0},
-    "integrityRelativeTimes": {"type": "boolean", "description": "true: start is counted from the moment the function takes effect", "default": false},
-    "integrityMaxSignals": {"type": "integer", "description": "Signals the function keeps a state for", "minimum": 1, "maximum": 1073741824, "default": 65536}
+    "integrityRelativeTimes": {"type": "boolean", "description": "true: start is counted from the moment the function takes effect, and must not be negative", "default": false},
+    "integrityMaxSignals": {"type": "integer", "description": "Signals the function keeps a state for", "minimum": 1, "maximum": 1073741824, "default": 65536},
+    "integrityRelativeStart": {
+      "description": "With relative_times, start is not negative",
+      "if": {
+        "properties": {
+          "relative_times": {"const": true}
+        },
+        "required": ["relative_times"]
+      },
+      "then": {
+        "properties": {
+          "start": {"minimum": 0}
+        }
+      }
+    },
+    "integrityNeedsACheck": {
+      "description": "credibility needs a plausibility check; non_credible needs a tolerance or a range in it",
+      "allOf": [
+        {
+          "if": {"required": ["credibility"]},
+          "then": {
+            "required": ["plausibility"],
+            "properties": {
+              "plausibility": {"minProperties": 1}
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "credibility": {"const": "non_credible"}
+            },
+            "required": ["credibility"]
+          },
+          "then": {
+            "properties": {
+              "plausibility": {
+                "anyOf": [
+                  {"required": ["abs_tolerance"]},
+                  {"required": ["rel_tolerance"]},
+                  {"required": ["min"]},
+                  {"required": ["max"]}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "integrityRealStates": {
+      "description": "A state effect acts on analogue signals (states that travel as real numbers) only with their identifiers and both bounds of the valid positions",
+      "if": {
+        "properties": {
+          "kinds": {
+            "contains": {"const": "analogue"}
+          }
+        },
+        "required": ["kinds"]
+      },
+      "then": {
+        "required": ["signals", "plausibility"],
+        "properties": {
+          "plausibility": {"required": ["min", "max"]}
+        }
+      }
+    }
   },
   "oneOf": [
     {
@@ -177,7 +242,10 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "value"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
       "additionalProperties": false
     },
     {
@@ -205,7 +273,10 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "factor"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
       "additionalProperties": false
     },
     {
@@ -235,7 +306,10 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "rate"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
       "additionalProperties": false
     },
     {
@@ -264,7 +338,10 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "stddev"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
       "additionalProperties": false
     },
     {
@@ -294,7 +371,10 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "probability", "magnitude"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
       "additionalProperties": false
     },
     {
@@ -322,7 +402,10 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "value"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
       "additionalProperties": false
     },
     {
@@ -332,7 +415,12 @@
       "properties": {
         "type": {"const": "out_of_range"},
         "side": {"description": "Bound that is passed", "enum": ["high", "low"], "default": "high"},
-        "margin": {"type": "number", "description": "Distance to the bound, as a fraction of the width of the range", "exclusiveMinimum": 0, "default": 0.1},
+        "margin": {
+          "type": "number",
+          "description": "Distance to the bound, as a fraction of the width of the range; large enough to leave the range",
+          "exclusiveMinimum": 0,
+          "default": 0.1
+        },
         "signals": {"$ref": "#/definitions/integritySignals"},
         "topics": {"$ref": "#/definitions/integrityTopics"},
         "kinds": {
@@ -351,7 +439,28 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "plausibility"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"},
+        {
+          "if": {
+            "properties": {
+              "side": {"const": "low"}
+            },
+            "required": ["side"]
+          },
+          "then": {
+            "properties": {
+              "plausibility": {"required": ["min"]}
+            }
+          },
+          "else": {
+            "properties": {
+              "plausibility": {"required": ["max"]}
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     {
@@ -378,7 +487,10 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
       "additionalProperties": false
     },
     {
@@ -387,7 +499,7 @@
       "description": "Integrity function that plays the first seconds of the window again in a loop",
       "properties": {
         "type": {"const": "replay"},
-        "record": {"type": "number", "description": "Seconds recorded at the start of the window", "exclusiveMinimum": 0},
+        "record": {"type": "number", "description": "Seconds recorded at the start of the window; shorter than duration", "exclusiveMinimum": 0},
         "max_samples": {"type": "integer", "description": "Values kept per signal", "minimum": 1, "maximum": 4096, "default": 32},
         "signals": {"$ref": "#/definitions/integritySignals"},
         "topics": {"$ref": "#/definitions/integrityTopics"},
@@ -407,13 +519,16 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "record"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
       "additionalProperties": false
     },
     {
       "title": "WrongStateIntegrityFunction",
       "type": "object",
-      "description": "Integrity function that delivers another valid state",
+      "description": "Integrity function that delivers another valid state; the valid positions are given by both bounds of plausibility, or are 0 and 1",
       "properties": {
         "type": {"const": "wrong_state"},
         "signals": {"$ref": "#/definitions/integritySignals"},
@@ -422,7 +537,7 @@
           "type": "array",
           "description": "Kinds of signal acted on",
           "minItems": 1,
-          "items": {"enum": ["status", "control"]}
+          "items": {"enum": ["analogue", "status", "control"]}
         },
         "share": {"$ref": "#/definitions/integrityShare"},
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
@@ -430,11 +545,22 @@
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
         "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
-        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "plausibility": {
+          "allOf": [
+            {"$ref": "#/definitions/integrityPlausibility"},
+            {
+              "dependencies": {"min": ["max"], "max": ["min"]}
+            }
+          ]
+        },
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"},
+        {"$ref": "#/definitions/integrityRealStates"}
+      ],
       "additionalProperties": false
     },
     {
@@ -443,14 +569,14 @@
       "description": "Integrity function that delivers a position out of the valid positions declared in plausibility (min and max)",
       "properties": {
         "type": {"const": "invalid_state"},
-        "value": {"type": "number", "description": "Position delivered (default: max + 1)"},
+        "value": {"type": "integer", "description": "Position delivered, out of the valid ones (default: the first one after max)"},
         "signals": {"$ref": "#/definitions/integritySignals"},
         "topics": {"$ref": "#/definitions/integrityTopics"},
         "kinds": {
           "type": "array",
           "description": "Kinds of signal acted on",
           "minItems": 1,
-          "items": {"enum": ["status", "control"]}
+          "items": {"enum": ["analogue", "status", "control"]}
         },
         "share": {"$ref": "#/definitions/integrityShare"},
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
@@ -467,7 +593,11 @@
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "plausibility"],
-      "dependencies": {"credibility": ["plausibility"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
+        {"$ref": "#/definitions/integrityNeedsACheck"},
+        {"$ref": "#/definitions/integrityRealStates"}
+      ],
       "additionalProperties": false
     },
     {
@@ -496,6 +626,7 @@
       },
       "required": ["type", "validity"],
       "allOf": [
+        {"$ref": "#/definitions/integrityRelativeStart"},
         {
           "if": {
             "properties": {

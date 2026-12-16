@@ -203,7 +203,9 @@ A message that an effect cannot act on is left as it is: a boolean for `bias`, `
 `invalid_state`; a message without quality information for `quality`; a message whose validity is already `invalid` for
 `quality` with `"questionable"`. An integer value stays an integer: the result
 is rounded. `likelihood` is not a parameter of the integrity functions, and a parameter that is not listed here is
-refused.
+refused. The orchestrator checks more than the JSON schema says (a `min` above a `max`, a `value` of
+`invalid_state` inside the range, a `margin` too small to leave the range, a `record` not shorter than `duration`, a
+seed written as a real number) and answers a refused description with a message that says what to write.
 
 **Plausibility and credibility.** `plausibility` declares a check that a receiver without knowledge of the grid could
 apply to a value. Every criterion is optional; one that is not given is not tested:
