@@ -154,7 +154,7 @@ class QueueDelay: public DelayFunction {
                 }
             }
 
-            if (p_.max_queue_messages > 0 && inSystem(instant) >= static_cast<uint64_t>(p_.max_queue_messages)) {
+            if (p_.max_queue_messages > 0 && inSystem(instant, &arrival_place_) >= static_cast<uint64_t>(p_.max_queue_messages)) {
                 dropped_++;
                 return true;
             }
@@ -165,7 +165,7 @@ class QueueDelay: public DelayFunction {
 
             schedules_[best].commit(best_fragments_, &best_position_);
             if (p_.max_queue_messages > 0) {
-                arrivals_.insert(instant);
+                arrivals_.insert(instant, &arrival_place_);  // nothing was recorded since the count
                 departures_.insert(departure);
             }
             served_++;
@@ -545,8 +545,8 @@ class QueueDelay: public DelayFunction {
          * Messages in the element at time t: arrived at or before t and not yet departed, that is the arrivals up to t
          * minus the departures up to t. Exact whatever the order in which the messages were processed.
          */
-        uint64_t inSystem(double t) const {
-            const uint64_t arrived = arrivals_.countUpTo(t);
+        uint64_t inSystem(double t, RankedTimes::Place* arrival_place = nullptr) const {
+            const uint64_t arrived = arrivals_.countUpTo(t, arrival_place);
             const uint64_t departed = departures_.countUpTo(t);
             return arrived > departed ? arrived - departed : 0;
         }
@@ -578,6 +578,7 @@ class QueueDelay: public DelayFunction {
         ServerSchedule::Fragments candidate_;       // scratch buffers (not state)
         ServerSchedule::Fragments best_fragments_;
         ServerSchedule::Position candidate_position_, best_position_;
+        RankedTimes::Place arrival_place_;
 };
 
 }  // namespace ifm

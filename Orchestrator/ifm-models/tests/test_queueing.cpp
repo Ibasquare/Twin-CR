@@ -263,7 +263,9 @@ TEST_P(ChunkedSchedule, PositionalCommitMatchesTheReferenceExactly) {
         if (w.prune) chunked.forgetBefore(t);
         if (i % 997 == 0) {
             ASSERT_EQ(chunked.busyUntil(), reference.busyUntil());
-            if (!w.prune) ASSERT_EQ(chunked.periods(), reference.periodsEndingAfter(-1.0));
+            if (!w.prune) {
+                ASSERT_EQ(chunked.periods(), reference.periodsEndingAfter(-1.0));
+            }
         }
     }
 }
@@ -323,6 +325,78 @@ TEST(ServerSchedule, SpreadArrivalsMatchTheReference) {
     }
 }
 
+TEST(ServerSchedule, EveryChunkIsFoundOnceThereAreMany) {
+    // With many chunks the search over them goes through an index: it must follow every change of the chunks
+    ServerSchedule chunked;
+    ReferenceSchedule reference;
+    ServerSchedule::Fragments f1, f2;
+    auto samePlan = [&](double ready, double service) {
+        ASSERT_EQ(chunked.plan(ready, service, f1), reference.plan(ready, service, f2)) << "ready " << ready;
+        ASSERT_EQ(f1, f2) << "ready " << ready;
+    };
+    const int periods = 70 * static_cast<int>(ServerSchedule::kChunkMax);  // [k, k + 0.5) for every k
+    for (int k = 0; k < periods; k++) {
+        chunked.reserve(k, k + 0.5);
+        reference.commit({{static_cast<double>(k), k + 0.5}});
+        if (k % 97 == 0) {  // while the chunks are added
+            for (double part : {0.0, 0.3, 0.6, 0.9}) samePlan(part * k + 0.25, 0.7);
+        }
+    }
+    for (int k = 0; k < periods; k += 5) samePlan(k + 0.25, 1.2);
+
+    chunked.forgetBefore(periods / 3.0);  // chunks removed at the front
+    for (int k = periods / 3 + 1; k < periods; k += 5) samePlan(k + 0.25, 1.2);
+
+    // Gaps filled in the middle: periods merge, chunks empty and disappear
+    for (int k = periods / 3 + 1; k < periods - 1; k++) {
+        if (k % 4 == 0) continue;
+        samePlan(k + 0.25, 0.5);
+        chunked.commit(f1);
+        reference.commit(f2);
+        if (k % 53 == 0) {
+            for (double part : {0.4, 0.6, 0.8, 0.99}) samePlan(part * periods + 0.25, 0.7);
+        }
+    }
+    for (int k = periods / 3 + 1; k < periods; k += 3) samePlan(k + 0.25, 1.2);
+
+    // New periods in the middle: chunks split
+    for (int k = periods / 3 + 4; k < periods - 1; k += 4) {
+        for (double offset : {0.55, 0.65, 0.75, 0.85}) {
+            chunked.reserve(k + offset, k + offset + 0.05);
+            reference.commit({{k + offset, k + offset + 0.05}});
+        }
+        if (k % 51 == 0) {
+            for (double part : {0.4, 0.6, 0.8, 0.99}) samePlan(part * periods + 0.25, 0.7);
+        }
+    }
+    for (int k = periods / 3 + 1; k < periods; k += 3) samePlan(k + 0.25, 1.2);
+}
+
+TEST(ServerSchedule, ALargeScheduleSurvivesTheArchive) {
+    ServerSchedule original;
+    ReferenceSchedule reference;
+    for (int k = 0; k < 70 * static_cast<int>(ServerSchedule::kChunkMax); k++) {
+        original.reserve(k, k + 0.5);
+        reference.commit({{static_cast<double>(k), k + 0.5}});
+    }
+    std::stringstream stream;
+    {
+        ser20::BinaryOutputArchive out(stream);
+        out(original);
+    }
+    ServerSchedule restored;
+    {
+        ser20::BinaryInputArchive in(stream);
+        in(restored);
+    }
+    ServerSchedule::Fragments f1, f2;
+    EXPECT_EQ(restored.periods(), original.periods());
+    for (int k = 0; k < 70 * static_cast<int>(ServerSchedule::kChunkMax); k += 5) {
+        ASSERT_EQ(restored.plan(k + 0.25, 1.2, f1), reference.plan(k + 0.25, 1.2, f2)) << k;
+        ASSERT_EQ(f1, f2) << k;
+    }
+}
+
 TEST(ServerSchedule, APositionFromAnEarlierPlanIsNotNeeded) {
     // commit() without a position, and with the position of a plan on the fast paths, reserve the same periods
     ServerSchedule a, b;
@@ -379,6 +453,38 @@ TEST_P(RankedInstants, CountsMatchAPlainSortedVectorExactly) {
         EXPECT_GE(ranked.size(), still_needed);
         EXPECT_LE(ranked.size(), still_needed + RankedTimes::kChunkMax);
     } else {
+        EXPECT_EQ(ranked.size(), reference.size());
+    }
+}
+
+TEST_P(RankedInstants, AnInstantGoesWhereItsCountFoundIt) {
+    // The queue counts the arrivals up to an instant, then records that instant: the place is searched once
+    const auto w = GetParam();
+    RankedTimes ranked;
+    std::vector<double> reference;
+    auto countUpTo = [&reference](double t) {
+        return static_cast<uint64_t>(std::upper_bound(reference.begin(), reference.end(), t) - reference.begin());
+    };
+    Rng rng(778);
+    std::exponential_distribution<double> gap(w.rate);
+    std::uniform_real_distribution<double> jitter(0.0, 1.0);
+    RankedTimes::Place where;
+    double t = 0;
+    const int n = 60000;
+    for (int i = 0; i < n; i++) {
+        t += gap(rng);
+        double x = t + w.disorder * jitter(rng);
+        if (w.grid > 0) x = t + std::ceil((x - t) / w.grid) * w.grid;
+        ASSERT_EQ(ranked.countUpTo(x, &where), countUpTo(x)) << w.name << " instant " << i;
+        ranked.insert(x, &where);
+        reference.insert(std::upper_bound(reference.begin(), reference.end(), x), x);
+        ASSERT_EQ(ranked.countUpTo(x), countUpTo(x)) << w.name << " instant " << i;
+        const double question = t + 1.2 * w.disorder * jitter(rng);
+        ASSERT_EQ(ranked.countUpTo(question), countUpTo(question)) << w.name << " instant " << i;
+        if (w.forget) ranked.forgetUpTo(t);
+        if (i == n / 2) ranked = loadFromString<RankedTimes>(saveToString(ranked));
+    }
+    if (!w.forget) {
         EXPECT_EQ(ranked.size(), reference.size());
     }
 }

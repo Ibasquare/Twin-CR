@@ -42,6 +42,61 @@ co-simulation of power systems.
 namespace ifm {
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Searches in sorted arrays
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Binary searches without a data-dependent branch: the instants searched for are far out of order on a shared element,
+ * so a branch per step would be mispredicted half of the time.
+ */
+namespace sorted {
+
+/** Index of the first value greater than x in the sorted array, n when there is none. */
+inline size_t firstAfter(const double* values, size_t n, double x) {
+    const double* base = values;
+    while (n > 1) {
+        const size_t half = n / 2;
+        base += half & (0 - static_cast<size_t>(base[half - 1] <= x));
+        n -= half;
+    }
+    return static_cast<size_t>(base - values) + static_cast<size_t>(n == 1 && *base <= x);
+}
+
+/** Index of the first value at or after x. */
+inline size_t firstAtOrAfter(const double* values, size_t n, double x) {
+    const double* base = values;
+    while (n > 1) {
+        const size_t half = n / 2;
+        base += half & (0 - static_cast<size_t>(base[half - 1] < x));
+        n -= half;
+    }
+    return static_cast<size_t>(base - values) + static_cast<size_t>(n == 1 && *base < x);
+}
+
+/**
+ * firstAfter(), looked for around the place x has between 'low' and 'high' (about the first and the last value) when
+ * the values are evenly spread, as the instants of a loaded element are: the values read are next to each other and
+ * do not depend on each other, where the steps of a binary search over values that are not in the cache each wait for
+ * the one before. Falls back on the binary search.
+ */
+inline size_t firstAfterNear(const double* values, size_t n, double x, double low, double high) {
+    constexpr size_t kNear = 8;  // values read on each side of the expected place
+    if (n >= 4 * kNear && x > low && x < high) {
+        const size_t guess = static_cast<size_t>((x - low) / (high - low) * static_cast<double>(n - 1));
+        const size_t from = guess > kNear ? guess - kNear : 0;
+        const size_t to = std::min(n, guess + kNear);
+        if ((from == 0 || values[from - 1] <= x) && values[to - 1] > x) {
+            size_t before = 0;
+            for (size_t k = from; k < to; k++) before += static_cast<size_t>(values[k] <= x);
+            return from + before;
+        }
+    }
+    return firstAfter(values, n, x);
+}
+
+}  // namespace sorted
+
+// ---------------------------------------------------------------------------------------------------------------------
 // ServerSchedule: committed busy periods of one non-preemptive server
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -85,9 +140,9 @@ class ServerSchedule {
             }
 
             // First period ending after 'ready', then every idle fragment until the service is complete
-            size_t c = firstAfter(ends_.data(), ends_.size(), ready);
+            size_t c = chunkEndingAfter(ready);
             const Chunk* chunk = &chunks_[c];
-            size_t i = firstEndingAfter(chunk->data(), chunk->size(), ready);
+            size_t i = firstEndingAfterNear(chunk->data(), chunk->size(), ready, c > 0 ? ends_[c - 1] : chunk->front().end, ends_[c]);
             if (where) {
                 where->chunk = c;
                 where->index = i;
@@ -154,19 +209,22 @@ class ServerSchedule {
                 if (chunks_.empty() || chunks_.back().size() >= kChunkMax) {
                     chunks_.emplace_back();
                     ends_.push_back(end);
+                    indexFrom(ends_.size() - 1);
                 }
                 chunks_.back().push_back(Period{start, end});
                 ends_.back() = end;
+                indexed(ends_.size() - 1);
                 count_++;
                 return;
             }
             if (start == ends_.back()) {  // right behind the last period: extend it
                 chunks_.back().back().end = end;
                 ends_.back() = end;
+                indexed(ends_.size() - 1);
                 return;
             }
             // First period ending at or after 'start' (it exists: start < ends_.back())
-            size_t c = firstAtOrAfter(ends_.data(), ends_.size(), start);
+            size_t c = sorted::firstAtOrAfter(ends_.data(), ends_.size(), start);
             size_t i = firstEndingAtOrAfter(chunks_[c].data(), chunks_[c].size(), start);
             reserveAt(c, i, start, end);
         }
@@ -174,11 +232,12 @@ class ServerSchedule {
         /** Forget busy periods that ended at or before t (no message can arrive that early any more). O(1) when none did. */
         void forgetBefore(double t) {
             if (chunks_.empty() || chunks_.front().front().end > t) return;
-            const size_t whole = firstAfter(ends_.data(), ends_.size(), t);  // chunks that ended at or before t
+            const size_t whole = chunkEndingAfter(t);  // chunks that ended at or before t
             if (whole > 0) {
                 for (size_t c = 0; c < whole; c++) count_ -= chunks_[c].size();
                 chunks_.erase(chunks_.begin(), chunks_.begin() + static_cast<std::ptrdiff_t>(whole));
                 ends_.erase(ends_.begin(), ends_.begin() + static_cast<std::ptrdiff_t>(whole));
+                indexFrom(0);
             }
             if (chunks_.empty()) return;
             Chunk& first = chunks_.front();  // then the stale head of the first chunk, when it is worth a move
@@ -194,10 +253,18 @@ class ServerSchedule {
 
         static constexpr size_t kChunkMax = 256;   // periods per chunk: 4 kB, moved in a few tens of nanoseconds
         static constexpr size_t kPruneBatch = 4096;
+        static constexpr size_t kGroup = 16;       // chunk ends per entry of the index over them
+        static constexpr size_t kIndexMin = 64;    // chunks from which the index is kept
+        static constexpr size_t kNear = 8;       // periods read on each side of the expected place of an instant
 
         template<class Archive>
-        void serialize(Archive& ar) {
+        void save(Archive& ar) const {
             ar(chunks_, ends_, count_);
+        }
+        template<class Archive>
+        void load(Archive& ar) {
+            ar(chunks_, ends_, count_);
+            indexFrom(0);
         }
 
     private:
@@ -212,28 +279,7 @@ class ServerSchedule {
         };
         using Chunk = std::vector<Period>;
 
-        // Binary searches without a data-dependent branch: the instants searched for are far out of order on a shared
-        // element, so a branch per step would be mispredicted half of the time.
-        /** Index of the first value greater than x in the sorted array, n when there is none. */
-        static size_t firstAfter(const double* values, size_t n, double x) {
-            const double* base = values;
-            while (n > 1) {
-                const size_t half = n / 2;
-                base += half & (0 - static_cast<size_t>(base[half - 1] <= x));
-                n -= half;
-            }
-            return static_cast<size_t>(base - values) + static_cast<size_t>(n == 1 && *base <= x);
-        }
-        /** Index of the first value at or after x. */
-        static size_t firstAtOrAfter(const double* values, size_t n, double x) {
-            const double* base = values;
-            while (n > 1) {
-                const size_t half = n / 2;
-                base += half & (0 - static_cast<size_t>(base[half - 1] < x));
-                n -= half;
-            }
-            return static_cast<size_t>(base - values) + static_cast<size_t>(n == 1 && *base < x);
-        }
+        // The same searches (see 'sorted') on the ends of the periods
         /** Index of the first period ending after x. */
         static size_t firstEndingAfter(const Period* periods, size_t n, double x) {
             const Period* base = periods;
@@ -243,6 +289,25 @@ class ServerSchedule {
                 n -= half;
             }
             return static_cast<size_t>(base - periods) + static_cast<size_t>(n == 1 && base->end <= x);
+        }
+        /**
+         * The same index, looked for around the place 'x' has between 'low' and 'high' (about the first and the last
+         * end of the chunk) when the periods are evenly spread, as the arrivals of a loaded element are: the periods
+         * read are next to each other and do not depend on each other, where the steps of a binary search over a
+         * chunk that is not in the cache each wait for the one before. Falls back on the binary search.
+         */
+        static size_t firstEndingAfterNear(const Period* periods, size_t n, double x, double low, double high) {
+            if (n >= 4 * kNear && x > low && x < high) {
+                const size_t guess = static_cast<size_t>((x - low) / (high - low) * static_cast<double>(n - 1));
+                const size_t from = guess > kNear ? guess - kNear : 0;
+                const size_t to = std::min(n, guess + kNear);
+                if ((from == 0 || periods[from - 1].end <= x) && periods[to - 1].end > x) {
+                    size_t before = 0;
+                    for (size_t k = from; k < to; k++) before += static_cast<size_t>(periods[k].end <= x);
+                    return from + before;
+                }
+            }
+            return firstEndingAfter(periods, n, x);
         }
         /** Index of the first period ending at or after x. */
         static size_t firstEndingAtOrAfter(const Period* periods, size_t n, double x) {
@@ -261,6 +326,8 @@ class ServerSchedule {
          * new end touches. (c, i) is left on the period that holds the interval.
          */
         void reserveAt(size_t& c, size_t& i, double start, double end) {
+            const size_t first_chunk = c;
+            bool chunks_changed = false;
             Chunk* chunk = &chunks_[c];
             if ((*chunk)[i].start <= start) {
                 (*chunk)[i].end = std::max((*chunk)[i].end, end);  // contiguous: extend it
@@ -287,6 +354,7 @@ class ServerSchedule {
                         chunks_.erase(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1));
                         ends_.erase(ends_.begin() + static_cast<std::ptrdiff_t>(c + 1));
                         chunk = &chunks_[c];
+                        chunks_changed = true;
                     }
                 }
             }
@@ -299,15 +367,42 @@ class ServerSchedule {
                 ends_[c] = chunk->back().end;
                 chunks_.insert(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1), std::move(second));
                 ends_.insert(ends_.begin() + static_cast<std::ptrdiff_t>(c + 1), second_end);
+                chunks_changed = true;
                 if (i >= half) {
                     c++;
                     i -= half;
                 }
             }
+            if (chunks_changed) indexFrom(first_chunk);
+            else indexed(first_chunk);
+        }
+
+        /** First chunk ending after x (the number of chunks when there is none). */
+        size_t chunkEndingAfter(double x) const {
+            if (tops_.empty()) return sorted::firstAfter(ends_.data(), ends_.size(), x);
+            // The groups before this one end at or before x; the answer is in it, or right after it
+            const size_t from = sorted::firstAfter(tops_.data(), tops_.size(), x) * kGroup;
+            const size_t to = std::min(ends_.size(), from + kGroup);
+            size_t before = 0;
+            for (size_t k = from; k < to; k++) before += static_cast<size_t>(ends_[k] <= x);
+            return from + before;
+        }
+        /** The end of chunk c changed: keep the index over the chunk ends. */
+        void indexed(size_t c) {
+            if (c % kGroup == kGroup - 1 && c / kGroup < tops_.size()) tops_[c / kGroup] = ends_[c];
+        }
+        /** Chunks were added or removed from chunk c on: rebuild the index from there. */
+        void indexFrom(size_t c) {
+            const size_t groups = ends_.size() >= kIndexMin ? ends_.size() / kGroup : 0;
+            const size_t valid = std::min({c / kGroup, tops_.size(), groups});  // the entries before are unchanged
+            tops_.resize(groups);
+            for (size_t g = valid; g < groups; g++) tops_[g] = ends_[g * kGroup + kGroup - 1];
         }
 
         std::vector<Chunk> chunks_;  // non-empty chunks; periods sorted, non-overlapping and merged across chunks
         std::vector<double> ends_;   // ends_[c] == chunks_[c].back().end: contiguous search keys
+        std::vector<double> tops_;   // tops_[g] == ends_[g * kGroup + kGroup - 1] when there are many chunks: the
+                                     // search over the chunk ends then stays in a few cache lines (not serialised)
         size_t count_ = 0;
 };
 
@@ -331,19 +426,28 @@ class ServerSchedule {
  */
 class RankedTimes {
     public:
-        void insert(double x) {
+        /**
+         * Where countUpTo(t) stopped. Given to insert(t), with no change in between, the instant is recorded there
+         * without a second search.
+         */
+        struct Place {
+            static constexpr size_t kNone = std::numeric_limits<size_t>::max();  // at the back, or nothing to find
+            static constexpr size_t kSingle = kNone - 1;                         // in the single vector
+            size_t chunk = kNone;
+            size_t index = 0;
+        };
+
+        void insert(double x, const Place* where = nullptr) {
             kept_++;
             if (chunks_.empty()) {  // few instants: one sorted vector
-                if (single_.empty() || x >= single_.back()) single_.push_back(x);
-                else single_.insert(std::upper_bound(single_.begin(), single_.end(), x), x);
-                if (single_.size() > kChunkMax) {  // too many: two chunks from now on
-                    const auto half = single_.begin() + static_cast<std::ptrdiff_t>(single_.size() / 2);
-                    chunks_.emplace_back(single_.begin(), half);
-                    chunks_.emplace_back(half, single_.end());
-                    maxima_ = {chunks_[0].back(), chunks_[1].back()};
-                    Chunk().swap(single_);
-                    rebuildTree();
+                if (single_.empty() || x >= single_.back()) {
+                    single_.push_back(x);
+                } else if (where && where->chunk == Place::kSingle) {
+                    single_.insert(single_.begin() + static_cast<std::ptrdiff_t>(where->index), x);
+                } else {
+                    single_.insert(std::upper_bound(single_.begin(), single_.end(), x), x);
                 }
+                if (single_.size() > kChunkMax) splitSingle();
                 return;
             }
             if (x >= maxima_.back()) {  // at or after everything recorded: at the back
@@ -358,33 +462,39 @@ class RankedTimes {
                 return;
             }
             // First chunk whose largest value exceeds x: x goes inside it and the largest value does not change
-            const size_t c = static_cast<size_t>(std::upper_bound(maxima_.begin(), maxima_.end(), x) - maxima_.begin());
-            Chunk& chunk = chunks_[c];
-            chunk.insert(std::upper_bound(chunk.begin(), chunk.end(), x), x);
-            if (chunk.size() <= kChunkMax) {
-                addToTree(c);
+            if (where && where->chunk < Place::kSingle) {
+                insertAt(where->chunk, where->index, x);
                 return;
             }
-            const size_t half = chunk.size() / 2;  // split in two halves
-            Chunk second(chunk.begin() + static_cast<std::ptrdiff_t>(half), chunk.end());
-            chunk.resize(half);
-            const double first_max = chunk.back();
-            chunks_.insert(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1), std::move(second));  // invalidates 'chunk'
-            maxima_.insert(maxima_.begin() + static_cast<std::ptrdiff_t>(c), first_max);
-            rebuildTree();
+            const size_t c = sorted::firstAfter(maxima_.data(), maxima_.size(), x);
+            insertAt(c, placeIn(c, x), x);
         }
 
-        /** Number of instants at or before t, forgotten ones included (exact for t at or after the last forgetUpTo). */
-        uint64_t countUpTo(double t) const {
+        /**
+         * Number of instants at or before t, forgotten ones included (exact for t at or after the last forgetUpTo).
+         * 'where' receives the place of t, for insert().
+         */
+        uint64_t countUpTo(double t, Place* where = nullptr) const {
+            if (where) where->chunk = Place::kNone;
             if (chunks_.empty()) {
                 if (single_.empty() || t >= single_.back()) return forgotten_ + kept_;
-                if (t < single_.front()) return forgotten_;  // a burst at one instant: nothing has left yet
-                return forgotten_ + static_cast<uint64_t>(std::upper_bound(single_.begin(), single_.end(), t) - single_.begin());
+                // Before the first one (a burst at one instant: nothing has left yet), or inside. One source in order:
+                // the branches of this search are predicted, which is faster than the search without branches.
+                const size_t i = t < single_.front() ? 0 : static_cast<size_t>(std::upper_bound(single_.begin(), single_.end(), t) - single_.begin());
+                if (where) {
+                    where->chunk = Place::kSingle;
+                    where->index = i;
+                }
+                return forgotten_ + i;
             }
             if (t >= maxima_.back()) return forgotten_ + kept_;
-            const size_t c = static_cast<size_t>(std::upper_bound(maxima_.begin(), maxima_.end(), t) - maxima_.begin());
+            const size_t c = sorted::firstAfter(maxima_.data(), maxima_.size(), t);
             const Chunk& chunk = chunks_[c];
-            const size_t i = static_cast<size_t>(std::upper_bound(chunk.begin(), chunk.end(), t) - chunk.begin());
+            const size_t i = placeIn(c, t);
+            if (where) {
+                where->chunk = c;
+                where->index = i;
+            }
             if (c + 1 == chunks_.size()) return forgotten_ + kept_ - (chunk.size() - i);  // in the last chunk: from the back
             uint64_t before = 0;  // values in the chunks before c
             for (size_t k = c; k > 0; k -= k & (~k + 1)) before += tree_[k];
@@ -420,7 +530,7 @@ class RankedTimes {
         /** Instants kept in memory. */
         size_t size() const { return static_cast<size_t>(kept_); }
 
-        static constexpr size_t kChunkMax = 512;  // instants per chunk: 4 kB, as a chunk of ServerSchedule
+        static constexpr size_t kChunkMax = 256;  // instants per chunk: 4 kB, as a chunk of ServerSchedule
 
         template<class Archive>
         void serialize(Archive& ar) {
@@ -430,9 +540,42 @@ class RankedTimes {
     private:
         using Chunk = std::vector<double>;
 
+        /** Index of the first value after t in chunk c, the first chunk whose largest value is after t. */
+        size_t placeIn(size_t c, double t) const {
+            const Chunk& chunk = chunks_[c];
+            return sorted::firstAfterNear(chunk.data(), chunk.size(), t, c > 0 ? maxima_[c - 1] : chunk.front(), maxima_[c]);
+        }
+
+        /** The single vector became too long: two chunks from now on. */
+        void splitSingle() {
+            const auto half = single_.begin() + static_cast<std::ptrdiff_t>(single_.size() / 2);
+            chunks_.emplace_back(single_.begin(), half);
+            chunks_.emplace_back(half, single_.end());
+            maxima_ = {chunks_[0].back(), chunks_[1].back()};
+            Chunk().swap(single_);
+            rebuildTree();
+        }
+
+        /** x goes at index i of chunk c, before a larger value: the largest value of the chunk does not change. */
+        void insertAt(size_t c, size_t i, double x) {
+            Chunk& chunk = chunks_[c];
+            chunk.insert(chunk.begin() + static_cast<std::ptrdiff_t>(i), x);
+            if (chunk.size() <= kChunkMax) {
+                addToTree(c);
+                return;
+            }
+            const size_t half = chunk.size() / 2;  // split in two halves
+            Chunk second(chunk.begin() + static_cast<std::ptrdiff_t>(half), chunk.end());
+            chunk.resize(half);
+            const double first_max = chunk.back();
+            chunks_.insert(chunks_.begin() + static_cast<std::ptrdiff_t>(c + 1), std::move(second));  // invalidates 'chunk'
+            maxima_.insert(maxima_.begin() + static_cast<std::ptrdiff_t>(c), first_max);
+            rebuildTree();
+        }
+
         /** Drop the values at or before t at the head of a sorted vector, when there are enough of them to be worth a move. */
         size_t forgetHeadOf(Chunk& values, double t) {
-            const size_t stale = static_cast<size_t>(std::upper_bound(values.begin(), values.end(), t) - values.begin());
+            const size_t stale = sorted::firstAfter(values.data(), values.size(), t);
             if (stale < kChunkMax / 8 && 2 * stale < values.size()) return 0;
             values.erase(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(stale));
             kept_ -= stale;

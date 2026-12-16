@@ -144,7 +144,9 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
         if (s.spread) config["coupling_step"] = period;
         arp_links[static_cast<size_t>(a)] = make(config, 500000 + static_cast<uint64_t>(a));
     }
-    Function scada = make(s.scada_node, 7);
+    json scada_config = s.scada_node;
+    if (s.spread && !scada_config.is_null()) scada_config["coupling_step"] = period;
+    Function scada = make(scada_config, 7);
 
     // One reusable message per kind: 3 of 4 messages are measurements (TM), 1 of 4 a signalisation (TS)
     Message tm("NETWORK_LINE_P1_value", Value(1.0), extension(tase2::SignalisationType::TM), static_cast<int>(SerializableInfo::MeasurementReceived));
@@ -236,6 +238,7 @@ std::vector<Scenario> scenarios() {
         {"star-queue-scada-interleaved", "same, interleaved emission", false, true, rtu_queue, nullptr, scada_queue, 0},
         {"star-queue-scada-seconds", "star, SCADA node queue with a buffer in seconds of work (cheap on a shared element)", false, false, rtu_queue, nullptr, scada_queue_seconds, 0},
         {"star-queue-scada-messages", "star, SCADA node queue with a buffer counted in messages (shared, out of order)", false, false, rtu_queue, nullptr, scada_queue_messages, 0},
+        {"star-queue-scada-spread", "star, RTU links and the SCADA node simulated with arrivals spread over the step", false, false, rtu_queue, nullptr, scada_queue, 0, false, false, true},
         {"tree-fixed", "tree, legacy fixed delay on every link (reference)", true, false, fixed, fixed, nullptr, 0},
         {"tree-queue", "tree, queue on every RTU and ARP link (shared, out of order)", true, false, rtu_queue, arp_queue, nullptr, 0},
         {"tree-queue-interleaved", "same, interleaved emission", true, true, rtu_queue, arp_queue, nullptr, 0},
