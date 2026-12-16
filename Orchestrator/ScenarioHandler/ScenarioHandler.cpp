@@ -350,6 +350,17 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                 auto nodes = scenario.value("nodes", nlohmann::json::array());  // Defaults to empty list if not specified
                 auto links = scenario.value("links", nlohmann::json::array());
 
+                // What the model checks when the command is received: the command without the functions that it removes
+                // ({}). There is nothing to check in a removal, and the model removes a function it is handed empty
+                // whatever the mode, which would take the function away before the time of the command.
+                nlohmann::json checked;
+                if (mode == Mode::Validate) {
+                    checked = scenario;
+                    for (const char* function : {"delay_function", "drop_function"}) {
+                        if (checked.contains(function) && checked[function].empty()) checked.erase(function);
+                    }
+                }
+
                 for (const auto& node : nodes) {
                     std::string node_name = node;
 
@@ -363,7 +374,7 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                             );
                         }
                     } else {  // Mode::Validate -> Validate now
-                        information_flow_model_.addCharacteristicsToNode(node_name, scenario, mode);
+                        information_flow_model_.addCharacteristicsToNode(node_name, checked, mode);
                     }
                 }
                 for (const auto& link : links) {
@@ -380,7 +391,7 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                             );
                         }
                     } else {  // Mode::Validate -> Validate now
-                        information_flow_model_.addCharacteristicsToLink(source, destination, scenario, mode);
+                        information_flow_model_.addCharacteristicsToLink(source, destination, checked, mode);
                     }
                 }
                 break;

@@ -11,12 +11,20 @@ co-simulation of power systems.
  * scenario file and as the Game Master sends them.
  */
 
+#include "FunctionRegistry.h"
 #include "GameMasterInterface.h"
+#include "NetworkGenerator.h"
 #include "ScenarioHandlerHarness.h"
+#include "TestDoubles.h"
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace scenario_handler_tests;
@@ -308,6 +316,36 @@ TEST(StateCommands, TheLargestCommandOnANationalNetworkFitsOneMessage) {
     const size_t nats_default_payload = 1024 * 1024;
     EXPECT_LT(reply.dump(4).size(), nats_default_payload);  // as the Game Master interface writes it
     EXPECT_LT(reply.dump().size(), nats_default_payload / 3);
+}
+
+// --- Live commands: checked when they arrive, as before -------------------------------------------------------------------
+
+TEST(LiveCommands, AWrongCommandIsRefusedWhenItArrivesAndChangesNothing) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(3);
+    const json before = session.model().getLinkConfig("ARP_1", "SCADA");
+    // The removal of the delay function is valid, the drop function is not: nothing is applied, now or later
+    const json refused = session.sendLive({{"command", "change_network_characteristics"}, {"t_start", 20}, {"nodes", json::array()},
+                                           {"links", json::array({linkBetween("ARP_1", "SCADA")})},
+                                           {"delay_function", json::object()}, {"drop_function", {{"type", "randm"}}}});
+    EXPECT_NE(refused.at("status"), "OK");
+    EXPECT_EQ(session.model().getLinkConfig("ARP_1", "SCADA"), before);
+    session.run(30);
+    EXPECT_EQ(session.model().getLinkConfig("ARP_1", "SCADA"), before);
+}
+
+TEST(LiveCommands, ARemovalSentForLaterWaitsForItsTime) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(3);
+    const json accepted = session.sendLive({{"command", "change_network_characteristics"}, {"t_start", 20}, {"nodes", json::array()},
+                                            {"links", json::array({linkBetween("ARP_1", "SCADA")})}, {"delay_function", json::object()}});
+    ASSERT_EQ(accepted.at("status"), "OK");
+    session.run(10);
+    EXPECT_EQ(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").at("type"), "queue");
+    session.run(25);
+    EXPECT_TRUE(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").empty());
 }
 
 // --- Reply of the Game Master interface --------------------------------------------------------------------------------
