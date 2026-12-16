@@ -436,6 +436,31 @@ TEST_F(ElementContingencies, ACommandThatIsOnlyCheckedChangesNothing) {
     EXPECT_NE(refusal({{"corruption_functions", {pattern("frozen_values", {{"delay", "soon"}})}}}).find("Invalid"), std::string::npos);
 }
 
+TEST_F(ElementContingencies, AnEmptyDelayOrDropFunctionThatIsOnlyCheckedRemovesNothing) {
+    at(10.0);
+    command({{"delay_function", {{"type", "fixed"}, {"delay", 0.25}}}, {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}}}});
+    const json config = link().getElementConfig(), state = link().getElementState();
+    ASSERT_EQ(config.at("delay_function").at("type"), "fixed");
+    ASSERT_EQ(config.at("drop_function").at("pattern"), "failure");
+    ASSERT_FALSE(link().isAvailable());
+
+    // Checked: the element keeps its functions, and stays unavailable
+    link().setDelayFunction(json::object(), Mode::Validate);
+    link().setDropFunction(json::object(), Mode::Validate);
+    graph_->addCharacteristicsToLink("RTU_1", "ROUTER", {{"delay_function", json::object()}, {"drop_function", json::object()}}, Mode::Validate);
+    EXPECT_EQ(link().getElementConfig(), config);
+    EXPECT_EQ(link().getElementState(), state);
+    EXPECT_FALSE(link().isAvailable());
+
+    // Put in place: they are removed
+    graph_->addCharacteristicsToLink("RTU_1", "ROUTER", {{"delay_function", json::object()}, {"drop_function", json::object()}}, Mode::Execute);
+    EXPECT_TRUE(link().getDelayFunctionConfig().empty());
+    EXPECT_TRUE(link().getDropFunctionConfig().empty());
+    EXPECT_FALSE(link().getElementState().contains("delay_function"));
+    EXPECT_FALSE(link().getElementState().contains("drop_function"));
+    EXPECT_TRUE(link().isAvailable());
+}
+
 TEST_F(ElementContingencies, EachContingencyHasItsOwnRandomStream) {
     // Two noisy contingencies sent together, on two signals: with one stream they would add the same noise
     at(10.0);

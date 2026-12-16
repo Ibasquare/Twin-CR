@@ -54,8 +54,11 @@ bool CommunicationElement::apply(ControlReceived& info) {
 
 void CommunicationElement::setDelayFunction(const nlohmann::json::basic_json::value_type& config, Mode mode) {
     if (config.empty()) {
-        delay_function_.reset();
-        delay_function_config_ = {};
+        // No function: the element loses the one it has, when the description is put in place
+        if (mode == Mode::Execute) {
+            delay_function_.reset();
+            delay_function_config_ = {};
+        }
         return;
     }
 
@@ -103,10 +106,13 @@ bool CommunicationElement::clearContingencies() {
 
 void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::value_type& config, Mode mode) {
     if (config.empty()) {
-        drop_function_.reset();
-        drop_function_config_ = {};
-        availability_generation_++;
-        setAvailable(true);
+        // No function: the element loses the one it has, when the description is put in place
+        if (mode == Mode::Execute) {
+            drop_function_.reset();
+            drop_function_config_ = {};
+            availability_generation_++;
+            setAvailable(true);
+        }
         return;
     }
 
