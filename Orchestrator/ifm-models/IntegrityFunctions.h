@@ -23,9 +23,11 @@ co-simulation of power systems.
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -70,7 +72,8 @@ co-simulation of power systems.
  *                 with one bound: times the magnitude of the bound, at least 1)
  *   frozen        the first value seen in the window, for as long as the window lasts               analogue, status
  *   replay        the values of the first 'record' seconds of the window, played again in a loop    analogue, status
- *                 for the rest of it (at most 'max_samples' values per signal, default 32)
+ *                 for the rest of it (at most 'max_samples' values per signal, default 32). When
+ *                 the window opened before the function takes effect, the recording starts then.
  *   wrong_state   another valid state: the opposite boolean; for a position, the next one of the     status
  *                 declared range (both bounds, or neither: the positions are then 0 and 1)
  *   invalid_state a position out of the declared range: 'value' (a whole number), by default the      status
@@ -217,7 +220,7 @@ struct SignalState {
 };
 
 struct ReplaySample {
-    double offset = 0.0;  // seconds since the start of the window
+    double offset = 0.0;  // seconds since the start of the recording
     double value = 0.0;
 
     template<class Archive>
@@ -249,10 +252,15 @@ class IntegrityFunction: public CorruptionFunction {
             return names;
         }
 
-        /** From a function description; 'seed' is the seed of the function's random stream, 'now' the time it takes effect. */
-        static std::shared_ptr<IntegrityFunction> fromJson(const nlohmann::json& config, uint64_t seed, double now) {
+        /**
+         * From a function description; 'seed' is the seed of the function's random stream, 'now' the time it takes effect.
+         * With 'validate_only' (the description of a command is checked when it is received), a function that could do
+         * nothing because of the moment is refused too: a window that is already over, a replay with no time left to
+         * replay. Without it such a function is built and stays inactive, which its state shows.
+         */
+        static std::shared_ptr<IntegrityFunction> fromJson(const nlohmann::json& config, uint64_t seed, double now, bool validate_only = false) {
             auto f = std::make_shared<IntegrityFunction>(seed);
-            f->configure(config, seed, now);
+            f->configure(config, seed, now, validate_only);
             return f;
         }
 
@@ -363,7 +371,13 @@ class IntegrityFunction: public CorruptionFunction {
             return kind == kAnalogue ? "analogue" : kind == kStatus ? "status" : "control";
         }
 
-        void configure(const json& config, uint64_t seed, double now) {
+        static std::string numberText(double v) {
+            std::ostringstream text;
+            text << std::setprecision(10) << v;
+            return text.str();
+        }
+
+        void configure(const json& config, uint64_t seed, double now, bool validate_only) {
             if (!config.is_object() || !config.contains("type") || !config.at("type").is_string())
                 throw std::invalid_argument("Corruption function: the description must be an object with a string 'type':\n" + config.dump());
             const std::string type = config.at("type").get<std::string>();
@@ -533,6 +547,16 @@ class IntegrityFunction: public CorruptionFunction {
                 const double duration = numberOf(config, "duration", owner);
                 if (!(duration > 0)) fail(owner, "'duration' must be positive (seconds); leave it out for no end");
                 to_ = from_ + duration;
+            }
+            if (validate_only && to_ <= now)
+                fail(owner, "the window is over when the function takes effect: it ends at t = " + numberText(to_) + " and the time is " + numberText(now) +
+                            ". 'start' is a simulation time; with \"relative_times\": true it is counted from the moment the function takes effect");
+            if (effect_ == Effect::Replay) {
+                // The recording starts with the window, or when the function takes effect if the window opened before
+                b_ = std::max(from_, now);
+                if (config.contains("duration") && !(a_ < to_ - from_)) fail(owner, "'record' must be shorter than 'duration': nothing would be replayed");
+                if (validate_only && !(b_ + a_ < to_))
+                    fail(owner, "the recording would end at t = " + numberText(b_ + a_) + ", after the window (t = " + numberText(to_) + "): nothing would be replayed");
             }
 
             // Credibility
@@ -753,9 +777,11 @@ class IntegrityFunction: public CorruptionFunction {
                     candidate = signal->reference;
                     break;
                 case Effect::Replay: {
-                    const double offset = t - from_;
+                    const double offset = t - b_;
                     integrity::ReplaySample* samples = &replay_[static_cast<size_t>(signal - signals_.data()) * max_samples_];
-                    if (offset < a_) {
+                    if (offset < 0) {
+                        acts = false;  // a message of before the recording, arriving late
+                    } else if (offset < a_) {
                         // Recording: the message passes as it is. Kept in time order, whatever the order of arrival.
                         if (signal->recorded < max_samples_) {
                             uint32_t at = signal->recorded++;
@@ -933,7 +959,7 @@ class IntegrityFunction: public CorruptionFunction {
 
         Effect effect_ = Effect::Bias;
         double a_ = 0.0;           // main parameter of the effect (bias, factor, rate, deviation, magnitude, constant, margin, record)
-        double b_ = 0.0;           // second one (cap, probability, distance beyond the range)
+        double b_ = 0.0;           // second one (cap, probability, distance beyond the range, time at which the recording starts)
         bool relative_ = false;
         bool low_side_ = false;
         int validity_ = tase2::QUALITY_VALIDITY_QUESTIONABLE;

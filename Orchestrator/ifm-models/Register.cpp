@@ -161,7 +161,7 @@ IFM_REGISTER_DROP_FUNCTION("pattern", kProvider, [](const nlohmann::json& config
 // Integrity functions (IntegrityFunctions.h): one type per effect, all built from the same description
 #define IFM_REGISTER_INTEGRITY_FUNCTION(name) \
     IFM_REGISTER_CORRUPTION_FUNCTION(name, kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> { \
-        return ifm::IntegrityFunction::fromJson(config, context.seed, context.now); \
+        return ifm::IntegrityFunction::fromJson(config, context.seed, context.now, context.validate_only); \
     })
 IFM_REGISTER_INTEGRITY_FUNCTION("bias");
 IFM_REGISTER_INTEGRITY_FUNCTION("gain");

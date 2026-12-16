@@ -165,7 +165,7 @@ acts on it: with a likelihood below 1 a signal alternates between true and falsi
 | `constant` | `value` | `value` | analogue, status |
 | `out_of_range` | a value beyond the range declared in `plausibility` | `side`: `"high"` (default: above `max`) or `"low"` (below `min`); `margin`: distance to the bound as a fraction of the width of the range (default 0.1); for a range with one bound, a fraction of the magnitude of the bound, counted as at least 1. A margin too small to leave the range is refused | analogue |
 | `frozen` | the first value the signal shows in the window, for the rest of the window | | analogue, status |
-| `replay` | the values of the first `record` seconds of the window, played again in a loop for the rest of it | `record`; `max_samples`: values kept per signal, 1 to 4096 (default 32) | analogue, status |
+| `replay` | the values of the first `record` seconds of the window, played again in a loop for the rest of it. When the window opened before the function takes effect, the recording starts when it takes effect | `record`, shorter than `duration`; `max_samples`: values kept per signal, 1 to 4096 (default 32) | analogue, status |
 | `wrong_state` | another valid state: the opposite boolean; for a position, the next one of the range declared in `plausibility`, the first one after the last. The range has both bounds, or neither: the positions are then 0 and 1 | | status |
 | `invalid_state` | a position out of the range declared in `plausibility` (`min` and `max` are mandatory) | `value`: a whole number out of the range (default: the first one after `max`) | status |
 | `quality` | the validity carried with the message; the value is not changed | `validity`: `"questionable"` or `"invalid"` | analogue, status |
@@ -192,6 +192,11 @@ Time window:
 
 The time of a message is the time at which it leaves the element, after the delay of the element. A message that
 leaves the element after the end of the window is not falsified, even if it entered the element before.
+
+A command sent during the simulation is checked when it is received: a function whose window is already over at
+that moment, or a `replay` whose recording would end after its window, is refused with a message. `start` is a
+simulation time unless `relative_times` is true. A command of the scenario file is not checked before its time: such
+a function is then put in place and stays inactive, which the state of the element shows (`active`, `to`).
 
 A message that an effect cannot act on is left as it is: a boolean for `bias`, `gain`, `drift`, `noise`, `spikes` and
 `out_of_range`; a real value that is not a status for `wrong_state` and `invalid_state`; a boolean for

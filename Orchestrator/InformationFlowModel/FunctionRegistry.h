@@ -54,6 +54,10 @@ struct FunctionContext {
     // Drop function that the new one replaces on the element, if any: a function may keep it and lay itself over it
     // for a while (see the patterns of Orchestrator/ifm-models). Null in the cyber configuration file.
     std::shared_ptr<DropFunction> replaced_drop_function = nullptr;
+    // The description is only checked and the function is not kept (a command that is received). A factory may then
+    // also refuse what depends on the moment, such as a time window that is already over; it must not refuse it when
+    // the function is put in place, which for a command of a scenario happens at its time, with nobody to answer to.
+    bool validate_only = false;
 };
 
 constexpr int kCorePriority = 0;     // Legacy functions of the core

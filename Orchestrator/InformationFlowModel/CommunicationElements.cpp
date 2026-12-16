@@ -163,6 +163,7 @@ void CommunicationElement::addCorruptionFunction(const nlohmann::json::basic_jso
         // The registry (core legacy functions, bundled models or plugins) builds the function from its JSON "type".
         // Each function of the list has its own random stream.
         ifm::FunctionContext context{streamSeed(3 + corruption_functions_.size()), Orchestrator::get().getCurrentTime()};
+        context.validate_only = mode == Mode::Validate;
         auto corruption_function = ifm::CorruptionFunctionRegistry::get().create(config, context);
         if (mode == Mode::Execute) {
             corruption_functions_.push_back(std::move(corruption_function));

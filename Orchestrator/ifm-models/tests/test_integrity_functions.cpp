@@ -1625,3 +1625,67 @@ TEST(IntegrityFunction, AFunctionThatCouldNotDoWhatItSaysIsRefused) {
     EXPECT_EQ(refusal({{"type", "wrong_state"}, {"plausibility", {{"min", 1}, {"max", 3}}}}), "");
     EXPECT_EQ(refusal({{"type", "wrong_state"}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}}), "");
 }
+
+// What the registry answers when a description is only checked (a command that is received), at simulation time 'now'
+std::string refusalWhenChecked(const json& config, double now) {
+    try {
+        FunctionContext context{42, now};
+        context.validate_only = true;
+        CorruptionFunctionRegistry::get().create(config, context);
+    } catch (const std::invalid_argument& e) {
+        return e.what();
+    }
+    return "";
+}
+
+TEST(IntegrityFunction, AWindowAlreadyOverIsRefusedWhenTheDescriptionIsChecked) {
+    const json absolute = {{"type", "bias"}, {"value", 1.0}, {"start", 10.0}, {"duration", 5.0}};
+    const std::string message = refusalWhenChecked(absolute, 100.0);
+    EXPECT_NE(message.find("the window is over when the function takes effect: it ends at t = 15 and the time is 100"), std::string::npos) << message;
+    EXPECT_NE(message.find("'start' is a simulation time; with \"relative_times\": true it is counted from the moment the function takes effect"), std::string::npos) << message;
+    EXPECT_NE(refusalWhenChecked(absolute, 15.0), "");  // the end is not part of the window
+    EXPECT_EQ(refusalWhenChecked(absolute, 14.9), "");
+    EXPECT_EQ(refusalWhenChecked(absolute, 0.0), "");
+    json relative = absolute;
+    relative["relative_times"] = true;
+    EXPECT_EQ(refusalWhenChecked(relative, 100.0), "");
+    EXPECT_EQ(refusalWhenChecked({{"type", "bias"}, {"value", 1.0}, {"start", 10.0}}, 100.0), "");  // no end
+
+    // When the function is put in place (a command of a scenario reaches its time), nothing is refused: the function is
+    // there, does nothing, and its state shows a window that is over
+    auto late = make(absolute, 42, 100.0);
+    EXPECT_EQ(through(*late, "A", 5.0, 101.0), 5.0);
+    const json state = late->state(101.0);
+    EXPECT_EQ(state["active"], false);
+    EXPECT_EQ(state["to"], 15.0);
+}
+
+TEST(IntegrityEffect, ReplayRecordsFromTheMomentItTakesEffect) {
+    // The window opened at t = 100, the function takes effect at t = 130: it records from 130 to 140, then replays
+    const json config = {{"type", "replay"}, {"record", 10.0}, {"start", 100.0}, {"duration", 100.0}};
+    auto replay = make(config, 42, 130.0);
+    for (int i = 0; i < 10; i++) EXPECT_EQ(through(*replay, "A", 130.0 + i, 130.0 + i), 130.0 + i);  // recording: untouched
+    for (int i = 0; i < 10; i++) EXPECT_EQ(through(*replay, "A", 0.0, 140.0 + i), 130.0 + i);
+    for (int i = 0; i < 10; i++) EXPECT_EQ(through(*replay, "A", 0.0, 150.0 + i), 130.0 + i);
+    EXPECT_EQ(through(*replay, "A", 7.0, 200.0), 7.0);  // the window ends where it was said to
+    json state = replay->state(200.0);
+    EXPECT_EQ(state["corrupted"], 20);
+    EXPECT_FALSE(state.contains("left_unchanged"));
+    // A message of before the recording that arrives late is left as it is, and is not recorded
+    auto late = make(config, 42, 130.0);
+    EXPECT_EQ(through(*late, "A", 1.0, 131.0), 1.0);
+    EXPECT_EQ(through(*late, "A", 9.0, 129.0), 9.0);
+    EXPECT_EQ(through(*late, "A", 0.0, 140.5), 1.0);
+    // After a dump too
+    auto restored = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(late));
+    EXPECT_EQ(through(*restored, "A", 0.0, 151.5), 1.0);
+
+    // A recording that fills the window leaves nothing to replay
+    expectRefused({{"type", "replay"}, {"record", 10.0}, {"duration", 10.0}}, "'record' must be shorter than 'duration': nothing would be replayed");
+    expectRefused({{"type", "replay"}, {"record", 10.0}, {"duration", 5.0}}, "'record' must be shorter than 'duration'");
+    // And so does a window that ends before the recording does, which depends on the moment
+    const std::string message = refusalWhenChecked(config, 195.0);
+    EXPECT_NE(message.find("the recording would end at t = 205, after the window (t = 200): nothing would be replayed"), std::string::npos) << message;
+    EXPECT_EQ(refusalWhenChecked(config, 130.0), "");
+    EXPECT_EQ(refusal(config), "");
+}
