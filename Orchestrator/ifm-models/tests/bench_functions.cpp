@@ -105,5 +105,39 @@ int main() {
     int k = 0;
     bench("Queue, out-of-order arrivals", [&](double t) { BenchInfo i(t); if (k++ & 1) i.time_received += 0.03; shared->applyWithLoss(i); return i.time_received; });
 
+    // Contingency patterns while they act (the bench loop covers 500 s; every pattern is sent at t = 0)
+    const nlohmann::json pattern_link = {{"type", "queue"}, {"link_rate_bps", 100e6}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}};
+    const auto with_pattern = [&pattern_link](nlohmann::json pattern, uint64_t seed) {
+        auto queue = ifm::QueueDelay::fromJson(pattern_link, seed, 0.0);
+        pattern["type"] = "pattern";
+        queue->reconfigure(pattern, pattern_link, 0.0, true);
+        return queue;
+    };
+    auto pulsed = with_pattern({{"pattern", "pulsed_flood"}, {"period", 10}, {"duty", 0.5}, {"intensity", 1.3}, {"duration", 500}}, 15);
+    bench("Queue, pattern pulsed_flood, 50 bursts", [&](double t) { BenchInfo i(t); pulsed->applyWithLoss(i); return i.time_received; });
+
+    auto pulsed_forever = with_pattern({{"pattern", "pulsed_flood"}, {"period", 10}, {"duty", 0.5}, {"intensity", 1.3}}, 16);
+    bench("Queue, pattern pulsed_flood, no end", [&](double t) { BenchInfo i(t); pulsed_forever->applyWithLoss(i); return i.time_received; });
+
+    auto stalled = with_pattern({{"pattern", "stall"}, {"duration", 500}}, 17);
+    bench("Queue, pattern stall, every message held", [&](double t) { BenchInfo i(t); stalled->applyWithLoss(i); return i.time_received; });
+
+    auto recovering = with_pattern({{"pattern", "degraded_capacity"}, {"factor", 0.5}, {"extra_delay", 0.01}, {"duration", 100}, {"recovery", 400}}, 18);
+    bench("Queue, pattern degraded_capacity, recovery", [&](double t) { BenchInfo i(t); recovering->applyWithLoss(i); return i.time_received; });
+
+    auto fading = with_pattern({{"pattern", "ddos"}, {"intensity", 1.2}, {"ramp", 5}, {"duration", 100}, {"recovery", 400}}, 19);
+    bench("Queue, pattern ddos, recovery", [&](double t) { BenchInfo i(t); fading->applyWithLoss(i); return i.time_received; });
+
+    // An outage of 2 s every 10 s laid over the drops of the generated WAN profile, as the pattern periodic_outage does
+    std::vector<std::shared_ptr<DropFunction>> base_drops;
+    base_drops.push_back(std::make_shared<ifm::GilbertElliottDrop>(
+        GilbertElliottProcess(3600.0, 0.5, TimeFunction(1e-6), TimeFunction(0.7), 20)));
+    base_drops.push_back(std::make_shared<ifm::OutageRepairDrop>(
+        OutageRepairProcess(ShiftedDistribution::exponential(1e7), ShiftedDistribution::lognormal(300.0, 150.0), 21)));
+    ifm::WindowedDrop periodic(std::make_shared<ifm::CombinedDrop>(std::move(base_drops)),
+                               std::make_shared<ifm::OutageRepairDrop>(OutageRepairProcess(ShiftedDistribution::fixed(8.0), ShiftedDistribution::fixed(2.0), 22, 0.0, true, 0.0)),
+                               0.0, 500.0, "periodic_outage", 0.0);
+    bench("Pattern periodic_outage over the WAN drops", [&](double t) { return periodic.apply(t) ? 1.0 : 0.0; });
+
     return 0;
 }
