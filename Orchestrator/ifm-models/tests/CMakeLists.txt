@@ -81,6 +81,14 @@ target_compile_definitions(ifm_test_network_generator PRIVATE IFM_INSTALL_LIBDIR
 gtest_discover_tests(ifm_test_network_generator TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
 list(APPEND IFM_TEST_TARGETS ifm_test_network_generator)
 
+# 7. Corruption functions: the types of the core on a recorded sequence
+add_executable(ifm_test_integrity_functions test_integrity_functions.cpp ${IFM_DIR}/CorruptionFunctions.cpp)
+target_include_directories(ifm_test_integrity_functions PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_integrity_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
+target_compile_definitions(ifm_test_integrity_functions PRIVATE IFM_INSTALL_LIBDIR="lib")
+gtest_discover_tests(ifm_test_integrity_functions TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+list(APPEND IFM_TEST_TARGETS ifm_test_integrity_functions)
+
 # Same entry point as `make dsl-tests`
 add_custom_target(ifm-tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure --label-regex ifm
