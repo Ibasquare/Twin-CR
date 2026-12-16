@@ -146,9 +146,11 @@ TEST(PulsedFlood, ExpandsToOneBurstPerPeriodUntilTheEnd) {
     // Sent at t = 100: from t = 105 for 25 s, 2.5 s of flood at 4 times the capacity every 10 s
     const json update = expandQueuePattern(pattern("pulsed_flood", {{"period", 10}, {"duty", 0.25}, {"intensity", 4}, {"delay", 5}, {"duration", 25}}), kLink, 100.0);
     EXPECT_EQ(update.at("background_load"), json({{"type", "hold"}, {"times", {105.0, 107.5, 115.0, 117.5, 125.0, 127.5}}, {"values", {0.0, 4.0, 0.0, 4.0, 0.0, 4.0, 0.0}}}));
-    // Nothing else of the queue changes; the load to give back at a "clear" is recorded: none
+    // Nothing else of the queue changes; the load to give back at a "clear" is recorded (none), and the pattern joins
+    // the list of those in force
     EXPECT_EQ(update.at("_nominal"), json({{"background_load", nullptr}}));
-    EXPECT_EQ(update.size(), 2u);
+    EXPECT_EQ(update.at("_patterns"), json::array({{{"pattern", "pulsed_flood"}, {"from", 105.0}, {"to", 130.0}, {"sets", {"background_load"}}}}));
+    EXPECT_EQ(update.size(), 3u);
     // The end cuts the last burst
     const json cut = expandQueuePattern(pattern("pulsed_flood", {{"period", 10}, {"duty", 0.25}, {"intensity", 4}, {"duration", 21}}), kLink, 100.0);
     EXPECT_EQ(cut.at("background_load").at("times"), json({100.0, 102.5, 110.0, 112.5, 120.0, 121.0}));
@@ -210,11 +212,14 @@ TEST(PulsedFlood, IsExactlyTheLoadItStandsFor) {
     for (int i = 0; i < 350; i++) ASSERT_EQ(delayAt(*by_pattern, i * 0.1), delayAt(*by_hand, i * 0.1));
     ASSERT_TRUE(by_pattern->reconfigure(sent, kLink, 35.0, true));
     ASSERT_TRUE(by_hand->reconfigure(update, kLink, 35.0, true));
-    // What the element now records as its description: the same load, and the load to give back at a "clear"
+    // What the element now records as its description: the same load, the load to give back at a "clear", and the
+    // pattern that set it
     EXPECT_EQ(sent.at("_nominal"), json({{"background_load", nullptr}}));
     EXPECT_EQ(sent.at("_added"), json({"background_load"}));
+    EXPECT_EQ(sent.at("_patterns"), json::array({{{"pattern", "pulsed_flood"}, {"from", 40.0}, {"to", 70.0}, {"sets", {"background_load"}}}}));
     sent.erase("_nominal");
     sent.erase("_added");
+    sent.erase("_patterns");
     EXPECT_EQ(sent, update);
     for (int i = 350; i < 900; i++) {
         // every third message arrives 30 ms late, behind the next one
@@ -381,13 +386,24 @@ namespace {
 
 /**
  * Plain reference of a single FIFO server that serves nothing during [from, to) and keeps what it receives, for
- * messages given in order of arrival: a message that arrives during the stall is served from its end on, behind the
- * messages ahead of it; one that leaves the server during the stall is delivered at its end.
+ * messages given in order of arrival. A message in service when the stall starts is finished after its end; the
+ * buffer holds messages ('max_messages') or work ('max_work' seconds, the service of the message included), and the
+ * wait for the end of the stall is not work.
  */
 struct StalledServer {
     double from, to, service, propagation;
     size_t max_messages = 0;  // in the element, waiting or in service; 0: no limit
+    double max_work = std::numeric_limits<double>::infinity();
     std::vector<std::pair<double, double>> accepted = {};  // arrival, departure
+
+    /** Instant at which the server has worked 'work' seconds from t on. */
+    double after(double t, double work) const {
+        if (t >= to || t + work <= from) return t + work;
+        return t >= from ? to + work : to + (work - (from - t));
+    }
+
+    /** Seconds that the server works between a and b. */
+    double worked(double a, double b) const { return (b - a) - std::max(0.0, std::min(b, to) - std::max(a, from)); }
 
     /** Delivery time, or a negative number when the message is lost. */
     double deliver(double arrival) {
@@ -396,15 +412,22 @@ struct StalledServer {
             for (const auto& [a, d] : accepted) in_element += a <= arrival && d > arrival;
             if (in_element >= max_messages) return -1.0;
         }
-        double start = std::max(arrival, accepted.empty() ? arrival : accepted.back().second);
-        if (arrival >= from && arrival < to) start = std::max(start, to);
-        const double departure = start + service;
+        const double departure = after(std::max(arrival, accepted.empty() ? arrival : accepted.back().second), service);
+        if (worked(arrival, departure) > max_work * (1 + 1e-12)) return -1.0;
         accepted.emplace_back(arrival, departure);
-        return (departure >= from && departure < to ? to : departure) + propagation;
+        return departure + propagation;
     }
 };
 
 const json kPlainLink = {{"type", "queue"}, {"link_rate_bps", 256000}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}};
+// The link of the 4-bus example: 300-byte messages on 570 kbit/s, 54 of them per second
+const double kBusService = 300 * 8.0 / 570000;
+const json kBusLink = {{"type", "queue"}, {"link_rate_bps", 570000}, {"message_size_bytes", 300}};
+
+/** What the state of a queue says of its patterns, [] when it names none. */
+json patternsAt(const QueueDelay& q, double now) {
+    return q.state(now).value("patterns", json::array());
+}
 
 }  // namespace
 
@@ -421,6 +444,15 @@ TEST(Stall, ASmallCapacityFactorIsNotAStall) {
     EXPECT_GT(delayAt(*q, 19.9), 10.0);   // 12 messages of the window: 22.5 s of service, far beyond its end at t = 20
 }
 
+TEST(Stall, IsAPauseOfTheServers) {
+    // Sent at t = 35 for 5 s later: the description of the queue takes the pause, and nothing else
+    const json update = expandQueuePattern(pattern("stall", {{"delay", 5}, {"duration", 10}}), kPlainLink, 35.0);
+    EXPECT_EQ(update.at("pause"), json({{"start", 40.0}, {"end", 50.0}}));
+    EXPECT_FALSE(update.contains("background_load"));
+    EXPECT_FALSE(update.contains("propagation_delay"));
+    EXPECT_FALSE(update.contains("_nominal"));
+}
+
 TEST(Stall, HoldsWhatArrivesAndDeliversItFromTheEndOn) {
     json description = kPlainLink;
     auto q = makeQueue(description);
@@ -428,6 +460,9 @@ TEST(Stall, HoldsWhatArrivesAndDeliversItFromTheEndOn) {
     for (int i = 0; i < 350; i++) ASSERT_NEAR(delayAt(*q, i * 0.1 + 0.05), kService + 0.005, 1e-12);
     // Sent at t = 35: from t = 40, nothing is forwarded for 10 s
     sendCommand(*q, description, pattern("stall", {{"delay", 5}, {"duration", 10}}), 35.0);
+    EXPECT_FALSE(q->state(39.0).contains("paused_until"));
+    EXPECT_EQ(q->state(45.0).at("paused_until"), 50.0);
+    EXPECT_FALSE(q->state(45.0).contains("background_backlog_seconds"));   // no flood on this queue
     double previous = 0.0;
     int held = 0;
     for (int i = 350; i < 700; i++) {
@@ -435,21 +470,22 @@ TEST(Stall, HoldsWhatArrivesAndDeliversItFromTheEndOn) {
         bool lost = false;
         const double received = t + delayAt(*q, t, &lost);
         ASSERT_FALSE(lost) << t;   // no buffer limit: everything is kept
-        EXPECT_NEAR(received, reference.deliver(t), 1e-6) << t;
-        EXPECT_FALSE(received >= 40.0 && received < 50.0 + 0.005) << t;   // nothing comes out during the stall
-        EXPECT_GT(received, previous) << t;                               // and the order is kept
+        EXPECT_NEAR(received, reference.deliver(t), 1e-9) << t;
+        EXPECT_FALSE(received >= 40.0 + 0.005 && received < 50.0 + 0.005) << t;   // nothing comes out during the stall
+        EXPECT_GT(received, previous) << t;                                       // and the order is kept
         previous = received;
         held += t >= 40.0 && t < 50.0;
     }
     EXPECT_EQ(held, 100);
     EXPECT_NEAR(delayAt(*q, 39.99, nullptr), kService + 0.005, 1e-12);   // an arrival before the stall, processed late, is not held
-    EXPECT_TRUE(q->state(45.0).contains("background_backlog_seconds"));
+    EXPECT_FALSE(q->state(70.0).contains("paused_until"));
 }
 
-TEST(Stall, AMessageBeingServedOrArrivingAsItStartsIsHeldToo) {
+TEST(Stall, AMessageBeingServedIsFinishedAfterTheEnd) {
     json description = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};   // 10 ms per message
     auto q = makeQueue(description);
-    // Sent at t = 9 for t = 10. A batch of 50 messages arrives 0.195 s before the stall: 31 are still waiting when it starts
+    // Sent at t = 9 for t = 10. A batch of 50 messages arrives 0.195 s before the stall: the 20th is half served when
+    // it starts and 30 are waiting
     sendCommand(*q, description, pattern("stall", {{"delay", 1}, {"duration", 5}}), 9.0);
     std::vector<double> received;
     for (int i = 0; i < 50; i++) received.push_back(9.805 + delayAt(*q, 9.805));
@@ -457,83 +493,51 @@ TEST(Stall, AMessageBeingServedOrArrivingAsItStartsIsHeldToo) {
     for (int i = 0; i < 20; i++) received.push_back(10.0 + delayAt(*q, 10.0));
     for (int i = 0; i < 20; i++) received.push_back(12.0 + delayAt(*q, 12.0));
     for (size_t i = 0; i < received.size(); i++) {
-        if (i < 19) {
-            EXPECT_NEAR(received[i], 9.805 + 0.01 * (i + 1), 1e-9) << i;   // left before the stall
-        } else {
-            EXPECT_GE(received[i], 15.0) << i;
-        }
-        if (i > 0) {
-            EXPECT_GT(received[i], received[i - 1]) << i;                  // in order
-        }
+        // 19 left before the stall; the others take up, 5 s later, where the server stopped
+        EXPECT_NEAR(received[i], 9.805 + 0.01 * static_cast<double>(i + 1) + (i < 19 ? 0.0 : 5.0), 1e-9) << i;
     }
-    EXPECT_LT(received[69], 15.0 + 1e-4);                        // those that were being served come out together at the end
-    EXPECT_NEAR(received[70], 15.0 + 0.01, 1e-6);                // those that arrived during the stall are then served in turn
-    EXPECT_NEAR(received[89], 15.0 + 0.2, 1e-6);
+    EXPECT_NEAR(received[19], 15.005, 1e-9);   // the half that was left of the one in service
 }
 
-TEST(Stall, AStartBetweenTwoStepsOfTheQueueStillEndsAtTheEnd) {
-    // The command and the start fall anywhere between the integration steps of the queue (10 ms)
+TEST(Stall, ItsStartAndEndFallAnywhere) {
+    // The command and the start fall anywhere between the integration steps of the background load (10 ms)
     for (const double buffer : {0.0, 2.0}) {
         json description = buffer > 0 ? kLink : kPlainLink;
         auto q = makeQueue(description);
         const double now = 35.0037, from = now + 4.9981, to = from + 10.0;
         StalledServer reference{from, to, kService, 0.005};
+        if (buffer > 0) reference.max_work = buffer;
         sendCommand(*q, description, pattern("stall", {{"delay", 4.9981}, {"duration", 10}}), now);
         int kept = 0;
-        double previous = 0.0;
         for (int i = 5010; i < 9000; i++) {
             const double t = i * 0.007;
             bool lost = false;
             const double received = t + delayAt(*q, t, &lost);
-            if (buffer > 0 && t >= from && t < to) {
-                // A message that arrives more than the buffer before the end is lost. The backlog that stands for the
-                // stall rises over one step of the queue, so the 2 or 3 messages of its first two steps are kept, and
-                // it leaves the buffer on a step, so 2 around that instant may differ
-                if (t > from + 0.02 && std::abs(to - buffer - t) > 0.02) {
-                    ASSERT_EQ(lost, t < to - buffer) << t;
-                }
-                if (lost) continue;
-                kept++;
-            } else {
-                ASSERT_FALSE(lost) << t;
-            }
-            if (t + kService >= from) {
-                ASSERT_FALSE(received < to + 0.005) << t;   // nothing leaves the server during the stall
-            }
-            ASSERT_GT(received, previous) << t;
-            previous = received;
-            // the 2 or 3 messages of the first step of the stall are delivered at its end without being served after it
-            if (buffer == 0) {
-                ASSERT_NEAR(received, reference.deliver(t), 3 * kService + 1e-6) << t;
-            }
+            const double expected = reference.deliver(t);
+            ASSERT_EQ(lost, expected < 0) << t;
+            if (lost) continue;
+            ASSERT_NEAR(received, expected, 1e-9) << t;
+            kept += t >= from && t < to;
         }
         if (buffer > 0) {
-            EXPECT_NEAR(kept, 2.0 / 0.007, 5);
+            EXPECT_NEAR(kept, 2.0 / kService, 1.0);   // 2 s of work, whenever it arrived
         }
         EXPECT_NEAR(delayAt(*q, 63.5), kService + 0.005, 1e-9) << buffer;
     }
 }
 
-TEST(Stall, LongerThanTheBufferItStartsToKeepMessagesExactlyOneBufferBeforeItsEnd) {
-    // The start, the end and the instant one buffer before the end all fall between two integration steps of the queue.
-    // A lone message in the last 2 s of the stall (the buffer) waits for the end and nothing more
-    for (const double arrival : {48.2, 49.0, 49.9}) {
+TEST(Stall, ALoneMessageIsKeptWheneverItArrives) {
+    // A buffer of 2 s of work and a stall of 10 s: the wait for the end is not work, so a message alone in the element
+    // is kept, 9.9 s before the end as well as 0.1 s before
+    for (const double arrival : {40.1, 44.0, 48.2, 49.9}) {
         json description = kLink;
         auto q = makeQueue(description);
-        const double now = 35.0037, from = now + 4.9981, to = from + 10.0;
-        sendCommand(*q, description, pattern("stall", {{"delay", 4.9981}, {"duration", 10}}), now);
-        bool lost = false;
-        EXPECT_NEAR(arrival + delayAt(*q, arrival, &lost), to + kService + 0.005, 1e-9) << arrival;
+        sendCommand(*q, description, pattern("stall", {{"delay", 5}, {"duration", 10}}), 35.0);
+        bool lost = true;
+        EXPECT_NEAR(arrival + delayAt(*q, arrival, &lost), 50.0 + kService + 0.005, 1e-9) << arrival;
         EXPECT_FALSE(lost) << arrival;
         EXPECT_NEAR(delayAt(*q, 50.5), kService + 0.005, 1e-9) << arrival;
     }
-    // One that arrives earlier would wait longer than the buffer: it is lost
-    json description = kLink;
-    auto q = makeQueue(description);
-    sendCommand(*q, description, pattern("stall", {{"delay", 4.9981}, {"duration", 10}}), 35.0037);
-    bool lost = false;
-    delayAt(*q, 47.9, &lost);
-    EXPECT_TRUE(lost);
 }
 
 TEST(Stall, KeepsMessagesUpToTheBufferAndLosesTheRest) {
@@ -550,58 +554,166 @@ TEST(Stall, KeepsMessagesUpToTheBufferAndLosesTheRest) {
         const double expected = reference.deliver(t);
         ASSERT_EQ(lost, expected < 0) << t;
         if (!lost) {
-            EXPECT_NEAR(received, expected, 1e-6) << t;
+            EXPECT_NEAR(received, expected, 1e-9) << t;
         }
         lost_count += lost;
     }
     EXPECT_EQ(lost_count, 70);   // 100 messages arrive during the stall, the buffer keeps 30
 }
 
-TEST(Stall, WithABufferInSecondsTheWaitForTheEndCounts) {
-    // 2 s of buffer, a stall of 10 s: a message that would wait more than the buffer for the end of the stall is lost
-    json description = kLink;
-    auto q = makeQueue(description);
-    sendCommand(*q, description, pattern("stall", {{"delay", 5}, {"duration", 10}}), 35.0);
-    int kept = 0;
-    for (int i = 350; i < 700; i++) {
-        const double t = i * 0.1 + 0.05;
-        bool lost = false;
-        const double received = t + delayAt(*q, t, &lost);
-        if (t < 40.0 || t > 50.0) {
-            EXPECT_FALSE(lost) << t;
-        } else {
-            // the 2 s also hold the messages kept ahead and the service of this one
-            const bool fits = 50.0 - t + (kept + 1) * kService <= 2.0;
-            EXPECT_EQ(lost, !fits) << t;
-            if (!lost) {
-                EXPECT_NEAR(received, 50.0 + (kept + 1) * kService + 0.005, 1e-6) << t;
-                kept++;
+TEST(Stall, OnTheBusLinkTheBufferFillsInThreeSecondsAndEmptiesWithinItsLengthOfTheEnd) {
+    // 54 messages per second of 300 bytes on 570 kbit/s, a stall of 10 s. A buffer of 0.71 s of work is 168 messages
+    // (168 x 4.21 ms = 0.707 s), or 50 587 bytes: it is full 3.1 s into the stall, what arrives then is lost, and what
+    // it holds leaves within 0.71 s of the end. The same with the buffer given in seconds, in bytes or in messages.
+    for (const char* buffer : {"max_backlog_seconds", "max_queue_bytes", "max_queue_messages"}) {
+        json description = kBusLink;
+        description[buffer] = std::string(buffer) == "max_backlog_seconds" ? json(0.71) : std::string(buffer) == "max_queue_bytes" ? json(0.71 * 570000 / 8) : json(168);
+        auto q = makeQueue(description);
+        for (int i = 0; i < 5400; i++) ASSERT_NEAR(delayAt(*q, i / 54.0), kBusService, 1e-12);
+        sendCommand(*q, description, pattern("stall", {{"duration", 10}}), 100.0);
+        size_t held = 0, lost_count = 0;
+        double first_loss = 0.0, last_delivery = 0.0;
+        for (int i = 5400; i < 5400 + 540; i++) {
+            const double t = i / 54.0;
+            bool lost = false;
+            const double received = t + delayAt(*q, t, &lost);
+            if (lost) {
+                if (lost_count++ == 0) first_loss = t;
+                continue;
+            }
+            held++;
+            EXPECT_NEAR(received, 110.0 + static_cast<double>(held) * kBusService, 1e-9) << buffer << " " << t;
+            last_delivery = received;
+        }
+        EXPECT_EQ(held, 168u) << buffer;
+        EXPECT_EQ(lost_count, 540u - 168u) << buffer;
+        EXPECT_NEAR(first_loss, 100.0 + 168 / 54.0, 1e-9) << buffer;   // 3.1 s
+        EXPECT_GT(last_delivery, 110.7) << buffer;
+        EXPECT_LE(last_delivery, 110.71) << buffer;
+        // Once what was held has left, the link is as before
+        size_t lost_after = 0;
+        for (int i = 5400 + 540; i < 5400 + 1080; i++) {
+            bool lost = false;
+            const double delay = delayAt(*q, i / 54.0, &lost);
+            lost_after += lost;
+            if (i / 54.0 > 111.0) {
+                ASSERT_NEAR(delay, kBusService, 1e-9) << buffer << " " << i;
             }
         }
-    }
-    EXPECT_EQ(kept, 20);
-    // A stall that fits in the buffer loses nothing
-    json fitting = kLink;
-    auto short_stall = makeQueue(fitting);
-    sendCommand(*short_stall, fitting, pattern("stall", {{"duration", 1.5}}), 10.0);
-    for (int i = 100; i < 150; i++) {
-        bool lost = false;
-        delayAt(*short_stall, i * 0.1 + 0.05, &lost);
-        EXPECT_FALSE(lost) << i;
+        EXPECT_LE(lost_after, 1u) << buffer;   // the one that arrives at the very end, before any has left
     }
 }
 
-TEST(Stall, ClearGivesTheDescriptionBackButDoesNotShortenTheStall) {
+TEST(Stall, PausesEveryServer) {
+    // Two servers of 10 ms: four messages in the middle of the stall leave two by two from its end
+    json description = {{"type", "queue"}, {"service_time", 0.01}, {"servers", 2}};
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("stall", {{"duration", 5}}), 10.0);
+    std::vector<double> received;
+    for (int i = 0; i < 4; i++) received.push_back(12.0 + delayAt(*q, 12.0));
+    std::sort(received.begin(), received.end());
+    EXPECT_NEAR(received[0], 15.01, 1e-9);
+    EXPECT_NEAR(received[1], 15.01, 1e-9);
+    EXPECT_NEAR(received[2], 15.02, 1e-9);
+    EXPECT_NEAR(received[3], 15.02, 1e-9);
+}
+
+TEST(Stall, CombinesWithAFlood) {
+    // A flood at 80 % of the capacity makes no backlog while the server works. With a stall from t = 20 to t = 25 on
+    // top of it, the flood keeps arriving: 0.8 s of work per second of stall, served before what arrives behind it
+    for (const bool flood_first : {true, false}) {
+        json description = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}};
+        const json link = description;
+        auto q = makeQueue(description);
+        if (flood_first) {
+            sendCommand(*q, description, pattern("ddos", {{"intensity", 0.8}, {"ramp", 0}, {"duration", 30}}), 10.0);
+            sendCommand(*q, description, pattern("stall", {{"delay", 5}, {"duration", 5}}), 15.0);
+        } else {
+            sendCommand(*q, description, pattern("stall", {{"delay", 5}, {"duration", 5}}), 15.0);
+            sendCommand(*q, description, pattern("ddos", {{"intensity", 0.8}, {"ramp", 0}, {"delay", 2}, {"duration", 30}}), 18.0);
+        }
+        EXPECT_TRUE(description.contains("pause") && description.contains("background_load")) << flood_first;
+        EXPECT_EQ(patternsAt(*q, 21.0).size(), 2u) << flood_first;
+        bool lost = true;
+        EXPECT_NEAR(22.0 + delayAt(*q, 22.0, &lost), 25.0 + 1.6 + 0.01, 1e-9) << flood_first;
+        EXPECT_FALSE(lost);
+        delayAt(*q, 24.0, &lost);   // the flood has filled the 3 s of the buffer at t = 23.75
+        EXPECT_TRUE(lost) << flood_first;
+        // The stall ends while the flood is still in force: the buffer empties by 0.2 s per second
+        EXPECT_NEAR(30.0 + delayAt(*q, 30.0, &lost), 30.0 + 2.0 + 0.01, 1e-9) << flood_first;
+        EXPECT_FALSE(lost);
+        EXPECT_EQ(patternsAt(*q, 30.0).size(), 1u) << flood_first;
+        EXPECT_EQ(patternsAt(*q, 30.0)[0].at("pattern"), "ddos");
+        sendCommand(*q, description, pattern("clear"), 60.0);
+        EXPECT_EQ(description, link) << flood_first;
+    }
+}
+
+TEST(Stall, CombinesWithAFloodInBurstsAndWithALatency) {
+    // A latency of 0.2 s from t = 10 on, bursts of flood at twice the capacity for 1 s every 4 s from t = 12 on, and a
+    // stall from t = 20 to t = 24, over a whole period of the bursts: none ends another
+    json description = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}};
+    const json link = description;
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("latency", {{"extra_delay", 0.2}}), 10.0);
+    sendCommand(*q, description, pattern("pulsed_flood", {{"period", 4}, {"duty", 0.25}, {"intensity", 2.0}, {"duration", 40}}), 12.0);
+    EXPECT_NEAR(delayAt(*q, 11.0), 0.01 + 0.205, 1e-9);
+    EXPECT_NEAR(delayAt(*q, 13.0), 1.0 + 0.01 + 0.205, 1e-9);   // the first burst left 1 s of work
+    sendCommand(*q, description, pattern("stall", {{"duration", 4}}), 20.0);
+    const json in_force = patternsAt(*q, 21.0);
+    ASSERT_EQ(in_force.size(), 3u);
+    EXPECT_EQ(in_force[0], json({{"pattern", "latency"}, {"from", 10.0}}));
+    EXPECT_EQ(in_force[1], json({{"pattern", "pulsed_flood"}, {"from", 12.0}, {"to", 52.0}}));
+    EXPECT_EQ(in_force[2], json({{"pattern", "stall"}, {"from", 20.0}, {"to", 24.0}}));
+    // The burst of t = 20 brings 2 s of work that the server does not touch before t = 24; a message of t = 22 waits
+    // for the end, for that work, and takes the latency
+    EXPECT_NEAR(22.0 + delayAt(*q, 22.0), 24.0 + 2.0 + 0.01 + 0.205, 1e-9);
+    // After the stall the burst of t = 24 adds its second of work to the 2 s left: 3 s at t = 25, 1 s at t = 27
+    EXPECT_NEAR(delayAt(*q, 27.0), 1.0 + 0.01 + 0.205, 1e-9);
+    sendCommand(*q, description, pattern("clear"), 60.0);
+    EXPECT_EQ(description, link);
+    EXPECT_NEAR(delayAt(*q, 61.0), 0.01 + 0.005, 1e-9);
+}
+
+TEST(Stall, ClearEndsItFromThatInstant) {
     json description = kPlainLink;
     auto q = makeQueue(description);
     sendCommand(*q, description, pattern("stall", {{"duration", 10}}), 20.0);
-    EXPECT_EQ(description.at("_nominal").at("propagation_delay"), 0.005);
-    EXPECT_NEAR(22.0 + delayAt(*q, 22.0), 30.0 + kService + 0.005, 1e-6);
+    EXPECT_EQ(description.at("pause"), json({{"start", 20.0}, {"end", 30.0}}));
+    // Three messages are held. Their delivery time is given when they arrive, for the end that the stall then has
+    for (int i = 0; i < 3; i++) EXPECT_NEAR(22.0 + delayAt(*q, 22.0), 30.0 + (i + 1) * kService + 0.005, 1e-9);
+    EXPECT_EQ(q->state(23.0).at("paused_until"), 30.0);
     sendCommand(*q, description, pattern("clear"), 24.0);
     EXPECT_EQ(description, kPlainLink);
-    // The message held keeps its delivery time, and the next ones wait behind it
-    EXPECT_NEAR(26.0 + delayAt(*q, 26.0), 30.0 + 2 * kService + 0.005, 1e-6);
+    EXPECT_FALSE(q->state(24.0).contains("paused_until"));
+    EXPECT_TRUE(patternsAt(*q, 24.0).empty());
+    // The server works again from t = 24: it has the three held messages to serve, then what arrives
+    EXPECT_NEAR(q->state(24.0).at("busy_until").get<double>(), 24.0 + 3 * kService, 1e-9);
+    EXPECT_NEAR(24.0 + delayAt(*q, 24.0), 24.0 + 4 * kService + 0.005, 1e-9);
+    EXPECT_NEAR(delayAt(*q, 26.0), kService + 0.005, 1e-9);
     EXPECT_NEAR(delayAt(*q, 31.0), kService + 0.005, 1e-9);
+    // A clear on a queue without a pattern changes nothing
+    json same = kPlainLink;
+    sendCommand(*q, same, pattern("clear"), 40.0);
+    EXPECT_EQ(same, kPlainLink);
+}
+
+TEST(Stall, ANewOneReplacesTheOneInProgress) {
+    // From t = 20 to t = 30. At t = 25 a stall of 2 s is sent: the element forwards again at t = 27
+    json description = kPlainLink;
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("stall", {{"duration", 10}}), 20.0);
+    sendCommand(*q, description, pattern("stall", {{"duration", 2}}), 25.0);
+    EXPECT_EQ(patternsAt(*q, 25.0), json::array({{{"pattern", "stall"}, {"from", 25.0}, {"to", 27.0}}}));
+    EXPECT_NEAR(26.0 + delayAt(*q, 26.0), 27.0 + kService + 0.005, 1e-9);
+    EXPECT_NEAR(delayAt(*q, 28.0), kService + 0.005, 1e-9);
+    // One that starts later: the stall in progress ends at the command, the new one comes at its time
+    json later = kPlainLink;
+    auto r = makeQueue(later);
+    sendCommand(*r, later, pattern("stall", {{"duration", 10}}), 20.0);
+    sendCommand(*r, later, pattern("stall", {{"delay", 3}, {"duration", 2}}), 25.0);
+    EXPECT_NEAR(delayAt(*r, 26.0), kService + 0.005, 1e-9);
+    EXPECT_NEAR(29.0 + delayAt(*r, 29.0), 30.0 + kService + 0.005, 1e-9);
 }
 
 TEST(Stall, OnASteadyStateQueueIsSimulatedThenBack) {
@@ -614,13 +726,14 @@ TEST(Stall, OnASteadyStateQueueIsSimulatedThenBack) {
     const auto during = feedBatches(*q, 70, 10, 15);
     EXPECT_EQ(during.lost, 0u);
     EXPECT_GT(during.sum / 350, 2.0);                 // held until t = 15, then served in turn
-    EXPECT_GT(feedBatches(*q, 70, 15, 16).largest, 2.8);   // 2.8 s of work arrived during the stall and are ahead
+    EXPECT_GT(feedBatches(*q, 70, 15, 16).largest, 2.8);   // 3.5 s of work arrived during the stall and are ahead
     EXPECT_EQ(q->state(16.0).at("mode"), "simulated");
-    feedBatches(*q, 70, 16, 40);                      // the backlog drains at 0.3 s per second
+    feedBatches(*q, 70, 16, 40);                      // the queue empties at 0.3 s per second
     const auto after = feedBatches(*q, 70, 40, 140);
     EXPECT_EQ(q->state(139.0).at("mode"), "steady_state");
     EXPECT_EQ(after.lost, 0u);
     EXPECT_NEAR(after.mean(), kSteadySojourn, 0.05 * kSteadySojourn);
+    EXPECT_EQ(q->historySize(), 0u);
 }
 
 TEST(Stall, DumpAndRestoreInTheMiddleContinuesIdentically) {
@@ -631,6 +744,8 @@ TEST(Stall, DumpAndRestoreInTheMiddleContinuesIdentically) {
     for (int i = 500; i < 700; i++) delayAt(*q, i * 0.02);   // until t = 14, in the middle of the stall
     std::shared_ptr<DelayFunction> base = q;
     auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    EXPECT_EQ(q->state(14.0), restored->state(14.0));
+    EXPECT_EQ(restored->state(14.0).at("patterns"), json::array({{{"pattern", "stall"}, {"from", 11.0}, {"to", 17.0}}}));
     for (int i = 700; i < 2000; i++) {
         TestInfo x(i * 0.02), y(i * 0.02);
         ASSERT_EQ(q->applyWithLoss(x), restored->applyWithLoss(y)) << i;
@@ -642,11 +757,84 @@ TEST(Stall, DumpAndRestoreInTheMiddleContinuesIdentically) {
 
 TEST(Stall, InvalidParametersAreRefusedWithWhatToWrite) {
     EXPECT_TRUE(contains(refusal(pattern("stall")), "give the 'duration'"));
-    EXPECT_TRUE(contains(refusal(pattern("stall", {{"duration", 0.015}})), "'fluid_step'"));
     EXPECT_TRUE(contains(refusal(pattern("stall", {{"duration", 5}, {"factor", 0.1}})), "unknown parameter 'factor' (delay, duration)"));
-    EXPECT_TRUE(contains(refusal(pattern("stall", {{"duration", 5}}), false, {{"type", "queue"}, {"service_time", 0.01}, {"servers", 2}}), "single server"));
     EXPECT_TRUE(contains(refusal(pattern("stall", {{"duration", 5}}), true), "send it as \"delay_function\""));
     EXPECT_EQ(refusal(pattern("stall", {{"duration", 5}}), false, {{"type", "queue"}, {"service_time", 0.01}}), "");
+    // Any number of servers, and a stall as short as wanted
+    EXPECT_EQ(refusal(pattern("stall", {{"duration", 5}}), false, {{"type", "queue"}, {"service_time", 0.01}, {"servers", 2}}), "");
+    EXPECT_EQ(refusal(pattern("stall", {{"duration", 0.015}})), "");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The state of a queue names the patterns in force
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(PatternsInForce, EveryQueuePatternIsNamedWithItsWindow) {
+    const std::vector<std::pair<const char*, json>> all = {
+        {"ddos", {{"intensity", 1.2}}}, {"flood", json::object()}, {"pulsed_flood", {{"period", 4}}}, {"pulsed_ddos", {{"period", 4}}},
+        {"stall", json::object()}, {"degraded_capacity", {{"factor", 0.5}}}, {"latency", {{"extra_delay", 0.1}}}};
+    for (const auto& [name, parameters] : all) {
+        json description = kPlainLink;
+        auto q = makeQueue(description);
+        EXPECT_FALSE(q->state(5.0).contains("patterns")) << name;
+        json command = pattern(name, parameters);
+        command["delay"] = 2;
+        command["duration"] = 20;
+        sendCommand(*q, description, command, 10.0);
+        const json expected = json::array({{{"pattern", name}, {"from", 12.0}, {"to", 32.0}}});   // the name that was sent
+        EXPECT_EQ(q->state(10.0).at("patterns"), expected) << name;   // announced before it starts
+        EXPECT_EQ(q->state(31.9).at("patterns"), expected) << name;
+        EXPECT_FALSE(q->state(32.0).contains("patterns")) << name;    // over by itself
+        // A clear ends it and leaves the description as it was
+        sendCommand(*q, description, pattern("clear"), 15.0);
+        EXPECT_FALSE(q->state(15.0).contains("patterns")) << name;
+        EXPECT_EQ(description, kPlainLink) << name;
+    }
+}
+
+TEST(PatternsInForce, WithoutADurationThereIsNoEndAndARecoveryIsCounted) {
+    json description = kPlainLink;
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("ddos"), 10.0);
+    EXPECT_EQ(patternsAt(*q, 1e6), json::array({{{"pattern", "ddos"}, {"from", 10.0}}}));
+    // In force until the element is back to normal: 20 s of pattern and 5 s of recovery
+    sendCommand(*q, description, pattern("ddos", {{"duration", 20}, {"recovery", 5}}), 30.0);
+    const json expected = json::array({{{"pattern", "ddos"}, {"from", 30.0}, {"to", 50.0}, {"recovery", 5.0}}});
+    EXPECT_EQ(patternsAt(*q, 54.9), expected);
+    EXPECT_TRUE(patternsAt(*q, 55.0).empty());
+}
+
+TEST(PatternsInForce, APatternLeavesTheListWhenAnotherTakesAllItSet) {
+    json description = kPlainLink;
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("degraded_capacity", {{"factor", 0.5}, {"extra_delay", 0.1}, {"duration", 100}}), 10.0);
+    sendCommand(*q, description, pattern("ddos", {{"duration", 100}}), 11.0);
+    // A latency takes the propagation delay: the degraded capacity still holds the rate
+    sendCommand(*q, description, pattern("latency", {{"extra_delay", 0.3}, {"duration", 100}}), 12.0);
+    json names = json::array();
+    for (const auto& entry : patternsAt(*q, 12.0)) names.push_back(entry.at("pattern"));
+    EXPECT_EQ(names, json::array({"degraded_capacity", "ddos", "latency"}));
+    // A flood in bursts takes the background load of the flood; a second latency takes the place of the first
+    sendCommand(*q, description, pattern("pulsed_flood", {{"period", 4}, {"duration", 100}}), 13.0);
+    sendCommand(*q, description, pattern("latency", {{"extra_delay", 0.2}, {"duration", 50}}), 14.0);
+    names = json::array();
+    for (const auto& entry : patternsAt(*q, 14.0)) names.push_back(entry.at("pattern"));
+    EXPECT_EQ(names, json::array({"degraded_capacity", "pulsed_flood", "latency"}));
+    EXPECT_EQ(patternsAt(*q, 14.0)[2], json({{"pattern", "latency"}, {"from", 14.0}, {"to", 64.0}}));
+    // So does a parameter rewritten by hand: the flood is not the one of the pattern any more
+    sendCommand(*q, description, {{"type", "queue"}, {"update", true}, {"background_load", 0.3}}, 15.0);
+    names = json::array();
+    for (const auto& entry : patternsAt(*q, 15.0)) names.push_back(entry.at("pattern"));
+    EXPECT_EQ(names, json::array({"degraded_capacity", "latency"}));
+    // A queue made from that description (a restart of the element) names the same patterns
+    auto made = makeQueue(description, 1, 16.0);
+    EXPECT_EQ(patternsAt(*made, 16.0), patternsAt(*q, 16.0));
+    sendCommand(*q, description, pattern("clear"), 20.0);
+    EXPECT_EQ(description, kPlainLink);
+    // The list is kept by the queue: a description cannot bring its own
+    json written = kPlainLink;
+    written["_patterns"] = "stall";
+    EXPECT_THROW(makeQueue(written), std::invalid_argument);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -824,8 +1012,10 @@ TEST(Recovery, AFloodFadesAndALatencyComesBack) {
     ASSERT_TRUE(by_hand->reconfigure(update, kLink, 30.0, true));
     EXPECT_EQ(sent.at("_nominal"), json({{"background_load", nullptr}}));  // the load to give back at a "clear": none
     EXPECT_EQ(sent.at("_added"), json({"background_load"}));
+    EXPECT_EQ(sent.at("_patterns"), json::array({{{"pattern", "ddos"}, {"from", 30.0}, {"to", 50.0}, {"recovery", 10}, {"sets", {"background_load"}}}}));
     sent.erase("_nominal");
     sent.erase("_added");
+    sent.erase("_patterns");
     EXPECT_EQ(sent, update);
     int lost_after_the_end = 0;
     for (int i = 300; i < 800; i++) {

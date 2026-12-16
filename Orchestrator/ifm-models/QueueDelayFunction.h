@@ -103,8 +103,9 @@ co-simulation of power systems.
  * start a flood with {"type": "queue", "update": true, "relative_times": true, "background_load": {...}} without
  * restating the link. "reset": true starts from an empty queue instead. A named contingency does the same with a few
  * parameters: {"type": "pattern", "pattern": "ddos", "intensity": 1.5, "duration": 60} (ContingencyPatterns.h). While
- * a pattern acts, the description holds the values to come back to under "_nominal" and the parameters the pattern
- * had to add under "_added"; a "clear" leaves the description exactly as it was before the first pattern.
+ * a pattern acts, the description holds the values to come back to under "_nominal", the parameters the pattern
+ * had to add under "_added" and the patterns in force under "_patterns", which the state names with their windows
+ * ("patterns"); a "clear" leaves the description exactly as it was before the first pattern.
  */
 namespace ifm {
 
@@ -120,6 +121,7 @@ class QueueDelay: public DelayFunction {
             q->p_ = Parameters::parse(j);
             q->schedules_.resize(static_cast<size_t>(q->p_.servers));
             if (q->p_.background) q->background_ = FluidBacklog(*q->p_.background, now, q->p_.fluid_step, q->p_.max_backlog_seconds);
+            q->patterns_ = patternsOf(j);
             q->described_pause_ = pauseOf(j);
             if (q->described_pause_ && q->described_pause_->end > now) q->pause(q->described_pause_->start, q->described_pause_->end, now);
             q->rng_ = Rng(seed);
@@ -174,7 +176,8 @@ class QueueDelay: public DelayFunction {
             const std::string type = config.value("type", std::string());
             nlohmann::json effective;
             if (type == "pattern") {
-                if (patterns::nameOf(config) == "clear" && !current_config.contains("_nominal") && !current_config.contains("background_load")) {
+                if (patterns::nameOf(config) == "clear" && !current_config.contains("_nominal") && !current_config.contains("background_load") &&
+                    !current_config.contains("pause") && !current_config.contains("_patterns")) {
                     patterns::checkKeys(config, "clear", {});
                     config = current_config;  // no pattern acts on this queue: it stays as it is
                     return true;
@@ -205,6 +208,16 @@ class QueueDelay: public DelayFunction {
             if (effective.value("update", false)) {
                 // Only the listed parameters change: start from the current description, with its times made absolute
                 nlohmann::json merged = resolveRelativeTimes(current_config, activation_time_);
+                if (type != "pattern" && merged.contains("_patterns") && !effective.contains("_patterns")) {
+                    // A parameter rewritten by hand is not the one of the pattern that had set it any more
+                    std::vector<std::string> keys;
+                    for (const auto& [key, value] : effective.items()) {
+                        (void) value;
+                        keys.push_back(key);
+                    }
+                    nlohmann::json in_force = patterns::inForce(merged, keys, now);
+                    effective["_patterns"] = in_force.empty() ? nlohmann::json(nullptr) : std::move(in_force);
+                }
                 for (auto& [key, value] : effective.items()) {
                     if (value.is_null()) merged.erase(key);
                     else merged[key] = value;
@@ -214,6 +227,7 @@ class QueueDelay: public DelayFunction {
             effective.erase("update");
             effective.erase("reset");
             Parameters parameters = Parameters::parse(effective);  // throws on an invalid description
+            std::vector<PatternInForce> in_force = patternsOf(effective);
             const size_t requested_servers = static_cast<size_t>(parameters.servers);
             const double server_now = paused_ ? pauses_.serverTimeFrom(now) : now;  // 'now' in the clock of the servers
             if (requested_servers < schedules_.size()) {
@@ -226,6 +240,7 @@ class QueueDelay: public DelayFunction {
 
             const double backlog = background_ ? background_->at(now) : 0.0;
             p_ = std::move(parameters);
+            patterns_ = std::move(in_force);
             if (requested_servers < schedules_.size()) {
                 // Server identity has no semantics. Keep every busy schedule and remove only idle ones.
                 std::stable_partition(schedules_.begin(), schedules_.end(),
@@ -279,6 +294,13 @@ class QueueDelay: public DelayFunction {
             };
             if (background_ && (!paused_ || p_.background || last_backlog_ > 0)) s["background_backlog_seconds"] = last_backlog_;
             if (const auto* window = paused_ ? pauses_.at(now) : nullptr) s["paused_until"] = window->end;
+            for (const auto& pattern : patterns_) {
+                if (now >= pattern.to + pattern.recovery) continue;  // over
+                nlohmann::json entry = {{"pattern", pattern.name}, {"from", pattern.from}};
+                if (std::isfinite(pattern.to)) entry["to"] = pattern.to;
+                if (pattern.recovery > 0) entry["recovery"] = pattern.recovery;
+                s["patterns"].push_back(std::move(entry));
+            }
             if (reconfigurations_ > 0) s["live_changes"] = reconfigurations_;
             if (p_.offered_rate > 0 || p_.coupling_step > 0) s["mode"] = p_.steady && now >= p_.simulate_until && !draining_ ? "steady_state" : "simulated";
             return s;
@@ -298,7 +320,7 @@ class QueueDelay: public DelayFunction {
         void serialize(Archive& ar) {
             ar(ser20::base_class<DelayFunction>(this), p_, schedules_, background_, arrivals_, departures_, first_arrival_, latest_arrival_,
                now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_, draining_,
-               stream_, step_start_, step_messages_, stream_rate_, pauses_, paused_, described_pause_, kept_from_);
+               stream_, step_start_, step_messages_, stream_rate_, pauses_, paused_, described_pause_, kept_from_, patterns_);
             serializeEngine(ar, rng_);
         }
 
@@ -461,6 +483,39 @@ class QueueDelay: public DelayFunction {
                    sojourn_mean, mean_service);
             }
         };
+
+        /** A contingency pattern in force on the queue, for its state (ContingencyPatterns.h). */
+        struct PatternInForce {
+            std::string name;
+            double from = 0.0;
+            double to = std::numeric_limits<double>::infinity();
+            double recovery = 0.0;
+
+            template<class Archive>
+            void serialize(Archive& ar) {
+                ar(name, from, to, recovery);
+            }
+        };
+
+        /** The patterns that a description lists under "_patterns", where the patterns write them. */
+        static std::vector<PatternInForce> patternsOf(const nlohmann::json& j) {
+            std::vector<PatternInForce> in_force;
+            if (!j.contains("_patterns")) return in_force;
+            const auto& list = j.at("_patterns");
+            bool valid = list.is_array();
+            for (size_t i = 0; valid && i < list.size(); i++) {
+                const auto& entry = list[i];
+                valid = entry.is_object() && entry.contains("pattern") && entry.at("pattern").is_string() && entry.contains("from") && entry.at("from").is_number() &&
+                        (!entry.contains("to") || entry.at("to").is_number()) && (!entry.contains("recovery") || entry.at("recovery").is_number());
+                if (valid)
+                    in_force.push_back({entry.at("pattern").get<std::string>(), entry.at("from").get<double>(),
+                                        entry.value("to", std::numeric_limits<double>::infinity()), entry.value("recovery", 0.0)});
+            }
+            if (!valid)
+                throw std::invalid_argument("Delay function 'queue': '_patterns' is the list of the patterns in force, which the queue keeps itself: "
+                                            "leave it out and send the patterns ({\"type\": \"pattern\", \"pattern\": \"stall\", \"duration\": 10})");
+            return in_force;
+        }
 
         /** The window of the 'pause' of a description (absolute times); none when it has no pause. */
         static std::optional<ServerPauses::Window> pauseOf(const nlohmann::json& j) {
@@ -829,6 +884,7 @@ class QueueDelay: public DelayFunction {
         ServerPauses pauses_;                                   // not yet behind every future message (settlePauses())
         bool paused_ = false;                                   // pauses_ is not empty: the schedules follow the clock of the servers
         std::optional<ServerPauses::Window> described_pause_;   // 'pause' of the description in effect
+        std::vector<PatternInForce> patterns_;                  // named in the state while they are in force
         double kept_from_ = -std::numeric_limits<double>::infinity();  // history of the servers kept from there, in their clock
 };
 

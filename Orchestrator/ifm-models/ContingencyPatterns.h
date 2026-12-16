@@ -62,9 +62,10 @@ co-simulation of power systems.
  *   pulsed_flood   flood in bursts: every 'period' seconds the background load is at 'intensity' times the capacity
  *                  (default 3) for a share 'duty' of the period (default 0.5), each burst rising over 'ramp' seconds
  *                  (default 0). The queue fills in a burst and drains in a gap. Alias: pulsed_ddos.
- *   stall          the element forwards nothing for 'duration' seconds and keeps what it receives: the messages come
- *                  out from the end of the stall on, in their order, and those that its buffer cannot keep are lost
- *                  (a link under a reliable transport during a short interruption). Single server.
+ *   stall          the element forwards nothing for 'duration' seconds and keeps what it receives: its servers pause
+ *                  (the "pause" of the queue), the messages come out from the end of the stall on, in their order, and
+ *                  those that its buffer cannot hold are lost (a link under a reliable transport during a short
+ *                  interruption). A stall sent during a stall takes its place.
  *   degraded_capacity  the link rate, or the service rate of a queue described by its service time, is multiplied by
  *                  'factor' (a backup path, a failing modem), with an optional 'extra_delay' added to the
  *                  propagation delay.
@@ -73,7 +74,14 @@ co-simulation of power systems.
  *                  and the added delay go back to normal linearly over that time instead of at once (a router that
  *                  reconverges, a link that renegotiates).
  *   clear          ends every delay pattern on the element: the queue gets back the parameters they changed and
- *                  keeps its messages.
+ *                  keeps its messages. A stall ends at that instant: the servers work again, on what the element
+ *                  holds first.
+ *
+ * Patterns that act on different parameters of the queue combine: a flood (ddos or pulsed_flood, on the background
+ * load), a stall (on the pause of the servers), a degraded capacity (on the rate) and a latency (on the propagation
+ * delay) can be in force together, each with its own window. A pattern takes the place of an earlier one that acts on
+ * the same parameter. The description of the queue lists the patterns in force under "_patterns", and its state names
+ * them: "patterns": [{"pattern": "stall", "from": 100, "to": 110}].
  */
 namespace ifm {
 
@@ -387,33 +395,26 @@ inline nlohmann::json pulses(double from, double to, double period, double burst
     return {{"type", ramp <= 0 ? "hold" : "linear"}, {"times", times}, {"values", values}};
 }
 
-/** Buffer of the queue in seconds of work ('max_backlog_seconds', 'max_queue_bytes' on a constant link rate); infinite without one. */
-inline double bufferSeconds(const nlohmann::json& description) {
-    double seconds = description.value("max_backlog_seconds", kForever);
-    if (description.contains("max_queue_bytes") && description.contains("link_rate_bps") && description.at("link_rate_bps").is_number())
-        seconds = std::min(seconds, description.at("max_queue_bytes").get<double>() * 8.0 / description.at("link_rate_bps").get<double>());
-    return seconds;
-}
-
 /**
- * Background load that makes a single server serve nothing during [from, to): work that arrives at once at the start
- * and is finished at 'to', so that a message arriving at t waits until 'to' behind it. The queue integrates its
- * background load on a grid of 'step' seconds counted from 'now' (the command that carries the pattern restarts it):
- * the work arrives during the first step of the grid at or after 'from'. When the stall is longer than the buffer of
- * the queue ('buffer' seconds of work), the backlog is held at the buffer, where every message is lost, until it has
- * 'buffer' seconds left to the end.
+ * The patterns in force on a queue, as its description lists them under "_patterns": one entry per pattern, with the
+ * name that was sent, its window ("from", "to" when it has an end, "recovery" when it has one) and the parameters of
+ * the queue that it sets ("sets"). Returns the list at 'now' once the parameters 'keys' are set by something else: a
+ * pattern that has ended is left out, and so is one that has no parameter left.
  */
-inline nlohmann::json stallLoad(double from, double to, double now, double step, double buffer) {
-    const double first = std::ceil((from - now) / step - 1e-9);
-    const auto grid = [&](double i) { return now + (first + i) * step; };
-    const double arrival_load = (to - grid(0)) / step;  // leaves to - grid(1) seconds of work at grid(1)
-    if (to - grid(1) <= buffer)
-        return {{"type", "hold"}, {"times", nlohmann::json::array({grid(0), grid(1), to})}, {"values", nlohmann::json::array({0.0, arrival_load, 0.0, 0.0})}};
-    // Step of the grid at which the backlog leaves the buffer, and what it sheds in the step before to end at 'to'
-    const double release = std::max(2.0, std::ceil((to - buffer - grid(0)) / step - 1e-9));
-    const double shed = std::clamp((grid(release) + buffer - to) / step, 0.0, 1.0);
-    return {{"type", "hold"}, {"times", nlohmann::json::array({grid(0), grid(1), grid(release - 1), grid(release), std::max(to, grid(release))})},
-            {"values", nlohmann::json::array({0.0, arrival_load, 1.0, 1.0 - shed, 0.0, 0.0})}};
+inline nlohmann::json inForce(const nlohmann::json& description, const std::vector<std::string>& keys, double now) {
+    nlohmann::json kept = nlohmann::json::array();
+    if (!description.contains("_patterns") || !description.at("_patterns").is_array()) return kept;
+    for (const auto& entry : description.at("_patterns")) {
+        if (!entry.is_object() || !entry.contains("sets") || !entry.at("sets").is_array()) continue;
+        if (entry.contains("to") && entry.at("to").get<double>() + entry.value("recovery", 0.0) <= now) continue;
+        nlohmann::json sets = nlohmann::json::array();
+        for (const auto& key : entry.at("sets"))
+            if (std::find(keys.begin(), keys.end(), key.get<std::string>()) == keys.end()) sets.push_back(key);
+        if (sets.empty()) continue;
+        kept.push_back(entry);
+        kept.back()["sets"] = std::move(sets);
+    }
+    return kept;
 }
 
 }  // namespace patterns
@@ -428,8 +429,10 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     nlohmann::json update = nlohmann::json::object();
     if (name == "clear") {
         patterns::checkKeys(pattern, name, {});
+        update["pause"] = nullptr;  // a stall in progress ends here
         for (const auto& [key, value] : nominal.items()) update[key] = value;  // a null value removes what a pattern added
         update["_nominal"] = nullptr;
+        update["_patterns"] = nullptr;
         return update;
     }
     const auto [from, to] = patterns::windowOf(pattern, name, now);
@@ -490,21 +493,8 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     } else if (name == "stall") {
         patterns::checkKeys(pattern, name, {});
         if (!std::isfinite(to)) throw std::invalid_argument("Pattern 'stall': give the 'duration' of the interruption, in seconds");
-        if (description.value("servers", 1) != 1) throw std::invalid_argument("Pattern 'stall' needs a queue with a single server");
-        const double fluid_step = description.value("fluid_step", 0.01);
-        if (to - from < 2 * fluid_step)
-            throw std::invalid_argument("Pattern 'stall': 'duration' must be at least twice the 'fluid_step' of the queue (" + std::to_string(fluid_step) + " s)");
-        // What arrives waits for the end of the stall behind a background backlog, then is served in turn
-        update["background_load"] = patterns::stallLoad(from, to, now, fluid_step, patterns::bufferSeconds(description));
-        if (!nominal.contains("background_load")) nominal["background_load"] = nullptr;  // "clear" removes it
-        // What leaves the server during the stall (it was ahead of it, or arrived as it started) is delivered at its end,
-        // a millionth of the stall apart at most, in the order of leaving
-        const double propagation = patterns::nominalOf(description, "propagation_delay", name, 0.0);
-        const double just_before = -std::numeric_limits<double>::infinity();
-        nominal["propagation_delay"] = propagation;
-        update["propagation_delay"] = {{"type", "linear"}, {"times", nlohmann::json::array({std::nextafter(from, just_before), from, std::nextafter(to, just_before), to})},
-                                       {"values", nlohmann::json::array({propagation, propagation + (to - from), propagation + 1e-6 * (to - from), propagation})}};
-        update["_nominal"] = nominal;
+        // The servers pause: what arrives waits in the buffer and is served from the end on (QueueDelayFunction.h)
+        update["pause"] = {{"start", from}, {"end", to}};
     } else if (name == "degraded_capacity") {
         patterns::checkKeys(pattern, name, {"factor", "extra_delay", "recovery"});
         const double recovery = patterns::recoveryOf(pattern, name, to);
@@ -544,6 +534,18 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     } else {
         throw std::invalid_argument("Unknown delay pattern '" + name + "' (ddos, pulsed_flood, stall, degraded_capacity, latency, clear)");
     }
+    // The pattern joins the list of those in force, in the place of those whose parameters it takes
+    std::vector<std::string> sets;
+    for (const auto& [key, value] : update.items()) {
+        (void) value;
+        if (key != "_nominal") sets.push_back(key);
+    }
+    nlohmann::json in_force = patterns::inForce(description, sets, now);
+    nlohmann::json entry = {{"pattern", name}, {"from", from}, {"sets", sets}};
+    if (std::isfinite(to)) entry["to"] = to;
+    if (pattern.value("recovery", 0.0) > 0) entry["recovery"] = pattern.at("recovery");
+    in_force.push_back(std::move(entry));
+    update["_patterns"] = std::move(in_force);
     return update;
 }
 
