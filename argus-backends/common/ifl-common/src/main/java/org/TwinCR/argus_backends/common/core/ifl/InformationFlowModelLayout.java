@@ -46,41 +46,43 @@ public class InformationFlowModelLayout {
     private static final double REPULSION        = 500.0;
     private static final double DAMPING          = 0.85;
 
+    // Above this number of nodes the network is placed from its structure (see StructuredPlacement): the force
+    // layout below costs the square of the number of nodes at each iteration.
+    private static final int STRUCTURED_ABOVE = 500;
+
     private static Connection nats = null;
     private static String requestTopic = null;
     private static Set<Link> links = null;
     private static Set<String> nodeIds = null;
     private static List<GeoFeature> geo = null;
     private static List<String> cycosimNodes = null;
+    // The layout of the whole network depends on what load() read only: it is computed at the first request
+    private static LayoutResult wholeNetwork = null;
 
     public static void load(Connection nats, String requestTopic, ConfigCommon config) {
         InformationFlowModelLayout.nats = nats;
         InformationFlowModelLayout.requestTopic = requestTopic;
 
         // Load links
+        Set<Link> links = new HashSet<>();
         try {
             String cyberJson = Files.readString(config.IflConfigPath());
             JsonNode root = new ObjectMapper().readTree(cyberJson);
-            links = new HashSet<>();
-            nodeIds = new HashSet<>();
             for (JsonNode node : root.get("links")) {
                 String from = node.get("from").asText();
                 String to   = node.get("to").asText();
                 links.add(new Link(from, to));
-                nodeIds.add(from);
-                nodeIds.add(to);
             }
         } catch (IOException e) {
             throw new RuntimeException("Failed to load cyber config: " + config.IflConfigPath(), e);
         }
 
         // Load geo data
-        geo = new ArrayList<>();
+        List<GeoFeature> geo = new ArrayList<>();
         config.geoDataPath().ifPresent(path -> {
             try {
                 String geoJson = Files.readString(path);
                 JsonNode root = new ObjectMapper().readTree(geoJson);
-                geo = new ArrayList<>();
                 for (JsonNode feature : root.get("features")) {
                     JsonNode props = feature.get("properties");
                     String code = props.get("code_poste").asText();
@@ -95,18 +97,33 @@ public class InformationFlowModelLayout {
         });
 
         // Load cycosim nodes
-        cycosimNodes = new ArrayList<>();
+        List<String> cycosimNodes = new ArrayList<>();
         config.cycosimConfigPath().ifPresent(path -> {
             try {
                 String cycosimJson = Files.readString(path);
                 JsonNode root = new ObjectMapper().readTree(cycosimJson);
-                cycosimNodes = new ArrayList<>();
                 for (JsonNode node : root.get("cycosim_nodes"))
                     cycosimNodes.add(node.asText());
             } catch (IOException e) {
                 throw new RuntimeException("Failed to load cycosim config: " + path, e);
             }
         });
+
+        loadGraph(links, geo, cycosimNodes);
+    }
+
+    /** Takes the network to lay out: its links, the geographical positions known, the nodes simulated outside. */
+    static synchronized void loadGraph(Set<Link> links, List<GeoFeature> geo, List<String> cycosimNodes) {
+        Set<String> nodeIds = new HashSet<>();
+        for (Link link : links) {
+            nodeIds.add(link.from());
+            nodeIds.add(link.to());
+        }
+        InformationFlowModelLayout.links = links;
+        InformationFlowModelLayout.nodeIds = nodeIds;
+        InformationFlowModelLayout.geo = geo;
+        InformationFlowModelLayout.cycosimNodes = cycosimNodes;
+        InformationFlowModelLayout.wholeNetwork = null;
     }
 
     public record LayoutResult(Map<String, Node> nodes, Set<Link> links) {}
@@ -155,6 +172,17 @@ public class InformationFlowModelLayout {
     public static LayoutResult compute(Optional<Set<String>> selectedNodeIds, int depth) {
         if (links == null)
             throw new IllegalStateException("InformationFlowModelLayout: call load() before compute()");
+        // A selection asks the Orchestrator for paths, which can change: it is laid out at each request
+        if (selectedNodeIds.isPresent())
+            return layout(selectedNodeIds, depth);
+        synchronized (InformationFlowModelLayout.class) {
+            if (wholeNetwork == null)
+                wholeNetwork = layout(Optional.empty(), 0);
+            return wholeNetwork;
+        }
+    }
+
+    private static LayoutResult layout(Optional<Set<String>> selectedNodeIds, int depth) {
 
         // Build node map
         Map<String, Node> nodesMap = new LinkedHashMap<>();
@@ -249,6 +277,11 @@ public class InformationFlowModelLayout {
                 node.x = linearScale(node.x, minX, maxX, PADDING, WIDTH - PADDING);
                 node.y = linearScale(node.y, minY, maxY, PADDING, HEIGHT - PADDING);
             }
+        }
+
+        if (nodesMap.size() > STRUCTURED_ABOVE) {
+            StructuredPlacement.place(nodesMap.values(), visibleLinks);
+            return new LayoutResult(nodesMap, visibleLinks);
         }
 
         // Set nodes without geo-position as free nodes with random initial position
