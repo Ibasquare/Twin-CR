@@ -115,9 +115,10 @@ co-simulation of power systems.
  * value delivered (for the rate test), in at most 'max_signals' entries (default 65536); signals beyond that are left
  * as they are and counted. Everything is part of the dump. A signal is known by a 64-bit hash of its identifier.
  *
- * Cost. A message outside the window or of another kind costs two comparisons. Identifiers are compared as text
- * (up to eight listed identifiers, and patterns) and hashed only when the function needs the hash: for a share, for a
- * per-signal state, or for a long list of identifiers whose lengths include that of the message.
+ * Cost. A message outside the window costs one comparison. Identifiers are compared as text (up to eight listed
+ * identifiers, and patterns), also for a message of another kind, which is counted, and hashed only when the function
+ * needs the hash: for a share, for a per-signal state, or for a long list of identifiers whose lengths include that of
+ * the message.
  */
 namespace ifm {
 

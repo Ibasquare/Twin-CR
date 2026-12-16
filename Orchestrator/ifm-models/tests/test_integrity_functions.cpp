@@ -1689,3 +1689,191 @@ TEST(IntegrityEffect, ReplayRecordsFromTheMomentItTakesEffect) {
     EXPECT_EQ(refusalWhenChecked(config, 130.0), "");
     EXPECT_EQ(refusal(config), "");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Dump and restore: every member that shapes what a function does comes back
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+std::string mixedId(int k) {
+    return "SIG" + std::string(static_cast<size_t>(k), 'x') + "_" + std::to_string(k);  // sixteen identifiers, sixteen lengths
+}
+
+// Messages i = from .. to - 1 of a mixed traffic through 'function': sixteen signals over three topics, real and
+// integer measurements, boolean and integer signalisations, real and integer controls, one measurement without
+// TASE.2 data. Gives back every value and validity delivered.
+std::vector<double> feedMixed(CorruptionFunction& function, int from, int to) {
+    std::vector<double> delivered;
+    for (int i = from; i < to; i++) {
+        const int k = i % 16;
+        const std::string id = mixedId(k);
+        const std::string topic = "substation_" + std::to_string(k % 3);
+        const double t = 0.05 * i;
+        const double x = 10.0 * k + 0.01 * i;
+        const int validity = i % 37 == 0 ? tase2::QUALITY_VALIDITY_INVALID : tase2::QUALITY_VALIDITY_GOOD;
+        std::optional<tase2::Tase2Extension> tase2;
+        Value value(x);
+        bool is_control = false;
+        switch (k % 5) {
+            case 0:  // a real measurement; 15 has no TASE.2 data and carries whole numbers, as a state does where there is none
+                if (k != 15) tase2 = tagged(TM, validity);
+                else value = Value(std::floor(x));
+                break;
+            case 1: tase2 = tagged(TS, validity); value = Value((i / 16) % 3 == 0); break;          // a boolean signalisation
+            case 2: tase2 = tagged(TS, validity); value = Value((i / 16) % 4); break;               // a position
+            case 3: tase2 = tagged(tase2::SignalisationType::TVC, validity); is_control = true; break;  // a real set-point
+            default: tase2 = tagged(tase2::SignalisationType::TC, validity); value = Value((i / 16) % 2); is_control = true; break;  // an order
+        }
+        if (is_control) {
+            auto c = control(id, value, t, tase2, topic);
+            function.apply(c);
+            delivered.push_back(c.value.to_double());
+            delivered.push_back(c.tase2_data ? c.tase2_data->validity : -1);
+        } else {
+            auto m = measurement(id, value, t, tase2, topic);
+            function.apply(m);
+            delivered.push_back(m.value.to_double());
+            delivered.push_back(m.tase2_data ? m.tase2_data->validity : -1);
+        }
+    }
+    return delivered;
+}
+
+// The same messages through a function that was dumped and restored after 'prefix' of them, and through a twin that
+// was not: every value, every validity and the state must be the same
+void expectRestoredLikeItsTwin(const json& config, int prefix = 100, int total = 700) {
+    auto original = make(config, 77);
+    auto twin = make(config, 77);
+    const auto before = feedMixed(*original, 0, prefix);
+    ASSERT_EQ(feedMixed(*twin, 0, prefix), before) << config.dump();
+    auto restored = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(original));
+    const auto expected = feedMixed(*twin, prefix, total);
+    const auto actual = feedMixed(*restored, prefix, total);
+    ASSERT_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); i++) {
+        const bool same = actual[i] == expected[i] || (std::isnan(actual[i]) && std::isnan(expected[i]));
+        ASSERT_TRUE(same) << config.dump() << ": message " << prefix + static_cast<int>(i / 2) << (i % 2 ? " validity " : " value ") << actual[i] << " instead of " << expected[i];
+    }
+    EXPECT_EQ(restored->state(100.0), twin->state(100.0)) << config.dump();
+    // The function does something on this traffic, after the restore too: otherwise the comparison shows nothing
+    auto idle = make({{"type", "bias"}, {"value", 1.0}, {"start", 1e9}}, 77);
+    EXPECT_NE(expected, feedMixed(*idle, prefix, total)) << config.dump();
+}
+
+}  // namespace
+
+TEST(IntegrityDump, ArithmeticEffectsWithEveryParameterAwayFromItsDefault) {
+    expectRestoredLikeItsTwin({{"type", "bias"}, {"value", 0.1}, {"relative", true}, {"kinds", {"analogue", "control"}}});
+    expectRestoredLikeItsTwin({{"type", "bias"}, {"value", 0.1}, {"relative", true}, {"kinds", {"control"}}});
+    expectRestoredLikeItsTwin({{"type", "gain"}, {"factor", 1.5}, {"kinds", {"control"}}, {"start", 6.0}, {"duration", 12.0}});
+    expectRestoredLikeItsTwin({{"type", "drift"}, {"rate", 0.01}, {"cap", 0.05}, {"relative", true}, {"start", 1.0}, {"duration", 30.0}});
+    expectRestoredLikeItsTwin({{"type", "noise"}, {"stddev", 0.05}, {"relative", true}});
+    expectRestoredLikeItsTwin({{"type", "spikes"}, {"probability", 0.3}, {"magnitude", 0.2}, {"relative", true}, {"kinds", {"analogue", "control"}}});
+    expectRestoredLikeItsTwin({{"type", "out_of_range"}, {"side", "low"}, {"margin", 0.2}, {"plausibility", {{"min", -5.0}, {"max", 500.0}}}});
+    expectRestoredLikeItsTwin({{"type", "out_of_range"}, {"side", "high"}, {"margin", 0.2}, {"kinds", {"control"}}, {"plausibility", {{"min", -5.0}, {"max", 500.0}}}});
+}
+
+TEST(IntegrityDump, SelectionByListPatternTopicAndShare) {
+    // More than eight plain identifiers: looked up by hash, after a filter on their lengths. Of the analogue signals
+    // of the traffic, 10 is in the list and on a selected topic, 5 is on a selected topic and not in the list.
+    json list = json::array();
+    for (int k : {0, 2, 4, 6, 8, 10, 12, 14, 15}) list.push_back(mixedId(k));
+    expectRestoredLikeItsTwin({{"type", "noise"}, {"stddev", 0.3}, {"signals", list}, {"topics", {"substation_1", "substation_2"}}});
+    expectRestoredLikeItsTwin({{"type", "bias"}, {"value", 1.0}, {"signals", list}});
+    json mixed = list;
+    mixed.push_back("SIG*_5");
+    expectRestoredLikeItsTwin({{"type", "bias"}, {"value", 1.0}, {"signals", mixed}});
+    expectRestoredLikeItsTwin({{"type", "constant"}, {"value", 7}, {"signals", {"S*_3", "*xxxxx_*"}}, {"kinds", {"status", "control", "analogue"}}});
+    expectRestoredLikeItsTwin({{"type", "constant"}, {"value", 7}, {"topics", {"*_2"}}, {"kinds", {"status", "control", "analogue"}}});
+    expectRestoredLikeItsTwin({{"type", "constant"}, {"value", 7}, {"share", 0.5}, {"selection_seed", 5}, {"kinds", {"status", "control", "analogue"}}});
+    expectRestoredLikeItsTwin({{"type", "constant"}, {"value", 7}, {"share", 0.5}, {"kinds", {"status", "control", "analogue"}}});
+}
+
+TEST(IntegrityDump, StatesQualityAndPerSignalMemory) {
+    expectRestoredLikeItsTwin({{"type", "wrong_state"}, {"kinds", {"status", "control"}}, {"plausibility", {{"min", 0}, {"max", 3}}}});
+    expectRestoredLikeItsTwin({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {mixedId(15)}}, {"plausibility", {{"min", 0}, {"max", 200}}}}, 96, 704);
+    expectRestoredLikeItsTwin({{"type", "invalid_state"}, {"value", -2}, {"kinds", {"status", "control"}}, {"plausibility", {{"min", 0}, {"max", 3}}}});
+    expectRestoredLikeItsTwin({{"type", "quality"}, {"validity", "invalid"}, {"kinds", {"analogue", "status", "control"}}});
+    expectRestoredLikeItsTwin({{"type", "quality"}, {"validity", "questionable"}, {"kinds", {"control"}}});
+    expectRestoredLikeItsTwin({{"type", "frozen"}, {"kinds", {"control", "status"}}, {"max_signals", 4}});
+    expectRestoredLikeItsTwin({{"type", "frozen"}, {"start", 20.0}});  // dumped before the window: nothing kept yet
+    expectRestoredLikeItsTwin({{"type", "replay"}, {"record", 8.0}, {"max_samples", 3}, {"kinds", {"analogue", "control"}}});  // dumped while recording
+    expectRestoredLikeItsTwin({{"type", "replay"}, {"record", 2.0}, {"max_samples", 3}, {"duration", 20.0}});                // dumped while replaying
+}
+
+TEST(IntegrityDump, CredibilityAndItsCheck) {
+    expectRestoredLikeItsTwin({{"type", "gain"}, {"factor", 1.5}, {"credibility", "credible"}, {"plausibility", {{"rel_tolerance", 0.05}, {"max_rate", 0.2}, {"max", 140.0}}}});
+    expectRestoredLikeItsTwin({{"type", "gain"}, {"factor", 1.5}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 2.0}, {"min", 20.0}}}});
+    expectRestoredLikeItsTwin({{"type", "bias"}, {"value", 0.01}, {"kinds", {"analogue", "control"}}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}});
+    expectRestoredLikeItsTwin({{"type", "bias"}, {"value", 0.01}, {"credibility", "non_credible"}, {"plausibility", {{"min", 0.0}, {"max", 90.0}}}});
+    expectRestoredLikeItsTwin({{"type", "constant"}, {"value", 1.0}, {"kinds", {"status"}}, {"credibility", "non_credible"}, {"plausibility", {{"min", 0}, {"max", 3}}}});
+}
+
+TEST(IntegrityDump, TheTableOfSignalsGrowsAfterARestore) {
+    auto original = make({{"type", "frozen"}}, 5);
+    auto twin = make({{"type", "frozen"}}, 5);
+    for (int k = 0; k < 10; k++) {
+        through(*original, "EARLY_" + std::to_string(k), 100.0 + k, 0.0);
+        through(*twin, "EARLY_" + std::to_string(k), 100.0 + k, 0.0);
+    }
+    auto restored = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(original));
+    // Five thousand more signals after the restore, then every one again with another true value
+    for (int round = 0; round < 2; round++) {
+        for (int k = 0; k < 5000; k++) {
+            const std::string id = "LATER_" + std::to_string(k);
+            ASSERT_EQ(through(*restored, id, 7.0 * round + k, 1.0 + round), k) << id;
+            ASSERT_EQ(through(*twin, id, 7.0 * round + k, 1.0 + round), k) << id;
+        }
+        for (int k = 0; k < 10; k++) ASSERT_EQ(through(*restored, "EARLY_" + std::to_string(k), -1.0, 1.0 + round), 100.0 + k);
+    }
+    EXPECT_EQ(restored->state(3.0)["signals"], 5010);
+    // And a second dump of the grown table
+    auto again = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(restored));
+    EXPECT_EQ(through(*again, "LATER_4999", 0.0, 3.0), 4999.0);
+    EXPECT_EQ(through(*again, "EARLY_3", 0.0, 3.0), 103.0);
+    EXPECT_EQ(through(*again, "NEW", 12.0, 3.0), 12.0);
+    EXPECT_EQ(again->state(3.0)["signals"], 5011);
+}
+
+// A list of more than eight identifiers keeps the lengths of its members in 64 bits: the last one stands for 63
+// characters or more
+TEST(IntegrityFunction, LongIdentifiersInALongList) {
+    const std::string id63 = "A" + std::string(62, 'b');
+    const std::string id70 = "C" + std::string(69, 'd');
+    const std::string id200 = "E" + std::string(199, 'f');
+    json list = {id63, id70, id200};
+    for (int k = 0; k < 9; k++) list.push_back("SHORT_" + std::to_string(k));
+    auto bias = make({{"type", "bias"}, {"value", 1.0}, {"signals", list}});
+    for (const auto& id : {id63, id70, id200, std::string("SHORT_0"), std::string("SHORT_8")}) EXPECT_EQ(through(*bias, id, 10.0, 0.0), 11.0) << id;
+    // Not in the list: the same lengths, one character apart; lengths between the listed ones; 62 characters
+    for (const auto& id : {"A" + std::string(62, 'c'), "C" + std::string(69, 'e'), std::string(64, 'x'), std::string(120, 'x'), std::string(300, 'x'),
+                           "A" + std::string(61, 'b'), std::string("SHORT_9"), std::string("SHORT_00"), std::string()})
+        EXPECT_EQ(through(*bias, id, 10.0, 0.0), 10.0) << id;
+    EXPECT_EQ(bias->state(0.0)["corrupted"], 5);
+    // The same after a dump
+    auto restored = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(bias));
+    EXPECT_EQ(through(*restored, id200, 10.0, 0.0), 11.0);
+    EXPECT_EQ(through(*restored, std::string(200, 'x'), 10.0, 0.0), 10.0);
+}
+
+TEST(IntegrityFunction, AShareCloseToZero) {
+    // One signal in a thousand, of twenty thousand: about twenty, the same ones at every message
+    auto rare = make({{"type", "bias"}, {"value", 1.0}, {"share", 0.001}}, 99);
+    std::set<int> chosen;
+    for (int k = 0; k < 20000; k++)
+        if (through(*rare, "SIGNAL_" + std::to_string(k), 0.0, 0.0) == 1.0) chosen.insert(k);
+    EXPECT_NEAR(static_cast<double>(chosen.size()), 20.0, 4 * std::sqrt(20.0));
+    EXPECT_GT(chosen.size(), 0u);
+    for (int k = 0; k < 20000; k++) ASSERT_EQ(through(*rare, "SIGNAL_" + std::to_string(k), 0.0, 1.0) == 1.0, chosen.count(k) == 1) << k;
+    // A share so small that no signal of the grid falls in it: nothing is acted on, and nothing overflows
+    for (double share : {1e-12, 1e-19, 1e-300, std::numeric_limits<double>::denorm_min()}) {
+        auto none = make({{"type", "bias"}, {"value", 1.0}, {"share", share}}, 99);
+        for (int k = 0; k < 20000; k++) ASSERT_EQ(through(*none, "SIGNAL_" + std::to_string(k), 0.0, 0.0), 0.0) << share << " " << k;
+    }
+    // The other end: a share of 1 less one part in 2^53 still selects (nearly) every signal
+    auto nearly_all = make({{"type", "bias"}, {"value", 1.0}, {"share", std::nextafter(1.0, 0.0)}}, 99);
+    int acted = 0;
+    for (int k = 0; k < 20000; k++) acted += through(*nearly_all, "SIGNAL_" + std::to_string(k), 0.0, 0.0) == 1.0;
+    EXPECT_EQ(acted, 20000);
+}
