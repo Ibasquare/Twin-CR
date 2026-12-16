@@ -523,14 +523,17 @@ element delivers for a time, over the corruption functions the element is config
 | `noisy_values` | `stddev` (mandatory), `relative` | Gaussian noise | `noise` |
 | `wrong_states` | with `"credibility": "non_credible"`: `value` | another valid state; non-credible, a position that does not exist | `wrong_state`, `invalid_state` |
 | `bad_quality` (alias `invalid_quality`) | `validity`: `"invalid"` (default) or `"questionable"` | the validity carried with the message; the value is not changed | `quality` |
-| `clear` | | ends every integrity contingency of the element | |
+| `clear` | none | ends every integrity contingency of the element, at the moment the command takes effect | |
 
-Every pattern takes the keys that select the signals (`signals`, `topics`, `kinds`, `share`, `selection_seed`,
-`max_signals`) and, except `bad_quality`, `credibility` and `plausibility`. They have the meaning, the defaults and
-the limits of the integrity function the pattern applies (section 5.2): `frozen_values` and `replayed_values` accept
-`"credible"` only, and the non-credible `wrong_states` needs both bounds of the valid positions in `plausibility`. A
-key that the pattern does not take is refused with the list of those it takes. A delay or drop pattern sent in this
-list is refused with the key to send it under.
+Every pattern except `clear` takes `delay`, `duration` and the keys that select the signals (`signals`, `topics`,
+`kinds`, `share`, `selection_seed`, `max_signals`) and, except `bad_quality`, `credibility` and `plausibility`. They
+have the meaning, the defaults and the limits of the integrity function the pattern applies (section 5.2):
+`frozen_values` and `replayed_values` accept `"credible"` only, and the non-credible `wrong_states` needs both bounds
+of the valid positions in `plausibility`. A key that the pattern does not take is refused with the list of those it
+takes. `relative_times` is refused as well: the window of a pattern is always counted from the command. `clear` takes
+no key: it has no window and ends the contingencies of every signal. To end a contingency at a known time, give it a
+`duration`, or send the `clear` in a command of that time. A delay or drop pattern sent in this list is refused with
+the key to send it under.
 
 **Over the functions of the element.** A message goes through the functions the element is configured with, in their
 order, then through its contingencies, in the order they were sent. The configured functions run as they would

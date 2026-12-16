@@ -45,10 +45,11 @@ co-simulation of power systems.
  *                     by default the first one after the valid positions)
  *   bad_quality       the validity carried with the messages: 'validity' "invalid" (the default) or "questionable";
  *                     the values are not changed. Alias: invalid_quality.
- *   clear             ends every integrity contingency of the element
+ *   clear             ends every integrity contingency of the element, at once: it takes no parameter
  *
- * Every pattern takes the selection keys of the integrity functions ('signals', 'topics', 'kinds', 'share',
- * 'selection_seed', 'max_signals'), and all but bad_quality their 'credibility' and 'plausibility'.
+ * Every pattern but clear takes 'delay', 'duration' and the selection keys of the integrity functions ('signals',
+ * 'topics', 'kinds', 'share', 'selection_seed', 'max_signals'), and all but bad_quality and clear their 'credibility'
+ * and 'plausibility'.
  */
 namespace ifm {
 
@@ -71,8 +72,7 @@ inline constexpr std::initializer_list<const char*> kCredibilityKeys = {"credibi
 }
 
 /** Refuses a key that the pattern does not take, with the list of those it takes: 'own', then the keys it shares with the functions. */
-inline void checkKeys(const nlohmann::json& pattern, const std::string& name, std::initializer_list<const char*> own, bool takes_selection = true,
-                      bool takes_credibility = true) {
+inline void checkKeys(const nlohmann::json& pattern, const std::string& name, std::initializer_list<const char*> own, bool takes_credibility = true) {
     const auto among = [](const std::string& key, std::initializer_list<const char*> keys) {
         for (const char* k : keys)
             if (key == k) return true;
@@ -80,16 +80,27 @@ inline void checkKeys(const nlohmann::json& pattern, const std::string& name, st
     };
     for (const auto& [key, value] : pattern.items()) {
         (void) value;
-        if (among(key, {"type", "pattern", "delay", "duration", "relative_times"}) || among(key, own)) continue;
-        if (takes_selection && among(key, kSelectionKeys)) continue;
+        if (among(key, {"type", "pattern", "delay", "duration"}) || among(key, own) || among(key, kSelectionKeys)) continue;
         if (takes_credibility && among(key, kCredibilityKeys)) continue;
         std::string list = "delay, duration";
         for (const char* k : own) list += std::string(", ") + k;
-        if (takes_selection)
-            for (const char* k : kSelectionKeys) list += std::string(", ") + k;
+        for (const char* k : kSelectionKeys) list += std::string(", ") + k;
         if (takes_credibility)
             for (const char* k : kCredibilityKeys) list += std::string(", ") + k;
         fail(name, "unknown parameter '" + key + "' (" + list + ")");
+    }
+}
+
+/** The clear takes no key: it ends every contingency of the element, at the moment the command takes effect. */
+inline void checkClear(const nlohmann::json& pattern) {
+    for (const auto& [key, value] : pattern.items()) {
+        (void) value;
+        if (key == "type" || key == "pattern") continue;
+        if (key == "delay" || key == "duration") {
+            fail("clear", "'" + key + "' is not taken: the clear acts at once, when the command takes effect. A contingency that ends by itself "
+                          "is sent with a \"duration\"; a clear for later is a command of that time (\"t_start\")");
+        }
+        fail("clear", "unknown parameter '" + key + "': the clear takes no parameter");
     }
 }
 
@@ -115,7 +126,7 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
     IntegrityPattern p;
     p.name = patterns::nameOf(pattern);
     if (p.name == "clear") {
-        checkKeys(pattern, p.name, {}, false, false);  // no selection either: it ends every contingency of the element
+        checkClear(pattern);
         p.clear = true;
         return p;
     }
@@ -169,7 +180,7 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
             f = {{"type", "wrong_state"}};
         }
     } else if (p.name == "bad_quality" || p.name == "invalid_quality") {
-        checkKeys(pattern, p.name, {"validity"}, true, false);  // no credibility: the validity says it
+        checkKeys(pattern, p.name, {"validity"}, false);  // no credibility: the validity says it
         const nlohmann::json validity = pattern.value("validity", nlohmann::json("invalid"));
         if (validity != "invalid" && validity != "questionable") fail(p.name, "'validity' must be \"invalid\" or \"questionable\"");
         f = {{"type", "quality"}, {"validity", validity}};

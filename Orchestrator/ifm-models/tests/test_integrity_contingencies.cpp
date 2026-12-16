@@ -293,6 +293,37 @@ TEST(IntegrityPattern, ClearIsAcceptedAndDoesNothingByItself) {
     expectRefused(pattern("clear", {{"signals", {"U"}}}), "unknown parameter 'signals'");
 }
 
+TEST(IntegrityPattern, ClearActsAtOnceAndTakesNoParameter) {
+    // It has no window: a clear for later is a command sent later, and a contingency that ends by itself has a duration
+    for (const char* key : {"delay", "duration"}) {
+        const std::string what = refusal(pattern("clear", {{key, 5}}));
+        EXPECT_NE(what.find("Pattern 'clear': '" + std::string(key) + "' is not taken: the clear acts at once"), std::string::npos) << what;
+        EXPECT_NE(what.find("\"duration\""), std::string::npos) << what;  // what to write instead
+        EXPECT_NE(what.find("t_start"), std::string::npos) << what;
+    }
+    // No other key either, and the refusal names none that the clear does not take
+    for (const json& parameters : {json{{"relative_times", true}}, json{{"signals", {"U"}}}, json{{"credibility", "credible"}}, json{{"bias", 1.0}}}) {
+        const std::string what = refusal(pattern("clear", parameters));
+        const std::string key = parameters.begin().key();
+        EXPECT_NE(what.find("Pattern 'clear': unknown parameter '" + key + "'"), std::string::npos) << what;
+        EXPECT_NE(what.find("takes no parameter"), std::string::npos) << what;
+        for (const char* other : {"delay", "duration", "signals", "topics", "kinds", "share", "selection_seed", "max_signals", "credibility", "plausibility"}) {
+            if (key != other) EXPECT_EQ(what.find(other), std::string::npos) << "names '" << other << "': " << what;
+        }
+    }
+    // The same when the command is only checked
+    EXPECT_FALSE(refusal(pattern("clear", {{"delay", 5}}), 0.0, true).empty());
+    EXPECT_TRUE(refusal(pattern("clear"), 0.0, true).empty());
+}
+
+TEST(IntegrityPattern, TheWindowOfAPatternIsAlwaysCountedFromTheCommand) {
+    // 'relative_times' belongs to the functions, whose 'start' is a simulation time unless it is given: a pattern has
+    // no such choice, and does not take a key it would ignore
+    const std::string what = refusal(pattern("frozen_values", {{"delay", 5}, {"relative_times", true}}));
+    EXPECT_NE(what.find("Pattern 'frozen_values': unknown parameter 'relative_times' (delay, duration, signals"), std::string::npos) << what;
+    EXPECT_FALSE(refusal(pattern("bad_quality", {{"relative_times", false}})).empty());
+}
+
 // --- Refusals ---------------------------------------------------------------------------------------------------------
 
 TEST(IntegrityPattern, AWrongPatternIsRefusedWithWhatToWrite) {
