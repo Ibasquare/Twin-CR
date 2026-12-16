@@ -9,6 +9,7 @@ co-simulation of power systems.
 import { Component, createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { FunctionEditor } from "./FunctionEditor";
 import { ContingencySection } from "./ContingencySection";
+import { ElementStateSection } from "./ElementStateSection";
 import { changesCharacteristics } from "../model/contingencyRequest";
 import { PickInfo } from "../types";
 import { backendGet, backendPost } from "@/services/backend";
@@ -266,6 +267,11 @@ export const IflCharacteristics: Component<Props> = (props) => {
   }, { defer: true }));
 
   return (
+    <>
+    {/* The state names the contingencies in force: it is the Game Master's to see */}
+    <Show when={!props.readOnly}>
+      <ElementStateSection selected={props.selected} />
+    </Show>
     <div class="mt-3 pt-3 border-t border-border space-y-3">
       <Show when={loading()}>
         <p class="text-xs text-text-muted">Loading characteristics…</p>
@@ -305,5 +311,6 @@ export const IflCharacteristics: Component<Props> = (props) => {
         </Show>
       </Show>
     </div>
+    </>
   );
 };

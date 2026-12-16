@@ -1,0 +1,214 @@
+/*
+Copyright (c) 2025-2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+/**
+ * What the orchestrator says an element of the information flow model is doing (`get_node_state`,
+ * `get_link_state`, `get_network_state`), read for the card of the element and for the marks of the diagram.
+ * The times of a state are simulation times; they are shown as what is left from the time of the reply.
+ */
+
+type Json = Record<string, unknown>;
+
+export interface ElementState {
+  available?: boolean;
+  delay_function?: Json;
+  drop_function?: Json;
+  corruption_functions?: Json[];
+  integrity_contingencies?: Json[];
+}
+
+export interface ElementStateReply {
+  time: number;
+  state: ElementState;
+}
+
+export interface Contingency {
+  /** The pattern as the command names it. */
+  name: string;
+  /** For an integrity contingency: its effect and the values it changed so far. */
+  detail: string | null;
+  /** False for a contingency sent with a delay that has not elapsed. */
+  inForce: boolean;
+  /** Seconds before it starts; null once in force. */
+  startsIn: number | null;
+  /** Seconds before it ends; null when it has no end. */
+  endsIn: number | null;
+}
+
+export type Mark = "none" | "contingency" | "out";
+
+export interface StateLine {
+  label: string;
+  value: string;
+  alert?: boolean;
+}
+
+const YEAR = 365 * 86400;
+
+function isObject(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function numberOf(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function objectsOf(value: unknown): Json[] {
+  return Array.isArray(value) ? value.filter(isObject) : [];
+}
+
+/** A duration for a reader: one decimal under ten seconds, then the two largest units. */
+export function formatDuration(seconds: number): string {
+  const s = Math.max(0, seconds);
+  if (s >= YEAR) return "more than a year";
+  if (Math.round(s * 10) < 100) return `${s.toFixed(1)} s`;
+  if (s < 59.5) return `${Math.round(s)} s`;
+  const whole = Math.round(s);
+  if (whole < 3600) return `${Math.floor(whole / 60)} min ${whole % 60} s`;
+  if (whole < 86400) return `${Math.floor(whole / 3600)} h ${Math.floor((whole % 3600) / 60)} min`;
+  return `${Math.floor(whole / 86400)} d ${Math.floor((whole % 86400) / 3600)} h`;
+}
+
+/** The contingency of an entry that carries a pattern and its window; null once the window is over. */
+function contingencyOf(entry: Json, time: number, detail: string | null): Contingency | null {
+  const from = numberOf(entry.from);
+  const to = numberOf(entry.to);
+  if (to !== null && to <= time) return null;
+  const inForce = from === null || from <= time;
+  return {
+    name: String(entry.pattern),
+    detail,
+    inForce,
+    startsIn: inForce ? null : from! - time,
+    endsIn: to === null ? null : to - time,
+  };
+}
+
+/** Drop patterns of a drop-function state: on the function itself, under a pattern, or in a combined function. */
+function dropPatterns(state: Json, time: number, into: Contingency[]): void {
+  if (typeof state.pattern === "string") {
+    const found = contingencyOf(state, time, null);
+    if (found) into.push(found);
+  }
+  if (isObject(state.base)) dropPatterns(state.base, time, into);
+  for (const member of objectsOf(state.functions)) dropPatterns(member, time, into);
+}
+
+/** The loss processes of a drop-function state, in the order of the function. */
+function lossProcesses(state: Json, into: Json[]): void {
+  if (typeof state.state === "string") into.push(state);
+  if (isObject(state.base)) lossProcesses(state.base, into);
+  for (const member of objectsOf(state.functions)) lossProcesses(member, into);
+}
+
+function integrityDetail(entry: Json): string {
+  const changed = numberOf(entry.corrupted) ?? 0;
+  return `${String(entry.effect)}, ${changed.toLocaleString("en-US")} values changed`;
+}
+
+/** The contingencies that act on the element or are scheduled on it: queue patterns, drop patterns, integrity. */
+export function contingenciesOf(state: ElementState, time: number): Contingency[] {
+  const found: Contingency[] = [];
+  for (const pattern of objectsOf(state.delay_function?.patterns)) {
+    const entry = contingencyOf(pattern, time, null);
+    if (entry) found.push(entry);
+  }
+  if (isObject(state.drop_function)) dropPatterns(state.drop_function, time, found);
+  for (const integrity of objectsOf(state.integrity_contingencies)) {
+    const entry = contingencyOf(integrity, time, integrityDetail(integrity));
+    if (entry) found.push(entry);
+  }
+  return found;
+}
+
+/** How the diagram shows the element: out of service, under a contingency in force, or as usual. */
+export function markOf(state: ElementState, time: number): Mark {
+  if (state.available === false) return "out";
+  return contingenciesOf(state, time).some((c) => c.inForce) ? "contingency" : "none";
+}
+
+function contingencyText(c: Contingency): string {
+  const name = c.detail ? `${c.name} (${c.detail})` : c.name;
+  if (!c.inForce) return `${name}, starts in ${formatDuration(c.startsIn ?? 0)}`;
+  return c.endsIn === null ? `${name}, no end` : `${name}, ends in ${formatDuration(c.endsIn)}`;
+}
+
+function queueLines(queue: Json, time: number): StateLine[] {
+  const lines: StateLine[] = [];
+  const servers = numberOf(queue.servers);
+  if (servers === null) return lines;
+  const mode = queue.mode === "steady_state" ? "steady state" : typeof queue.mode === "string" ? queue.mode : null;
+  const count = `${servers} server${servers === 1 ? "" : "s"}`;
+  lines.push({ label: "Queue", value: mode ? `${mode}, ${count}` : count });
+  const served = numberOf(queue.served);
+  const dropped = numberOf(queue.dropped);
+  if (served !== null && dropped !== null) {
+    lines.push({
+      label: "Messages",
+      value: `${served.toLocaleString("en-US")} delivered, ${dropped.toLocaleString("en-US")} lost by the buffer`,
+    });
+  }
+  const utilisation = numberOf(queue.utilisation);
+  if (utilisation !== null) {
+    lines.push({ label: "Utilisation", value: `${(utilisation * 100).toFixed(1)} % since the start` });
+  }
+  const paused = numberOf(queue.paused_until);
+  if (paused !== null && paused > time) {
+    lines.push({ label: "Paused", value: `for another ${formatDuration(paused - time)}`, alert: true });
+  }
+  const busy = numberOf(queue.busy_until);
+  if (busy !== null && busy > time) {
+    lines.push({ label: "Backlog", value: `work scheduled for another ${formatDuration(busy - time)}` });
+  }
+  return lines;
+}
+
+function lossLine(process: Json, time: number): StateLine {
+  const state = String(process.state);
+  const next = numberOf(process.next_transition);
+  const value = next !== null && next > time ? `${state}, next change in ${formatDuration(next - time)}` : state;
+  return state === "bad" || state === "down"
+    ? { label: "Loss process", value, alert: true }
+    : { label: "Loss process", value };
+}
+
+function integrityFunctionLine(entry: Json): StateLine {
+  const active = entry.active === true ? "active" : "inactive";
+  const changed = numberOf(entry.corrupted) ?? 0;
+  return {
+    label: "Integrity function",
+    value: `${String(entry.effect)}, ${active}, ${changed.toLocaleString("en-US")} values changed`,
+  };
+}
+
+/** The lines of the state section of a card, in reading order: status, contingencies, queue, loss, integrity. */
+export function stateLines(reply: ElementStateReply): StateLine[] {
+  const { state, time } = reply;
+  const lines: StateLine[] = [
+    state.available === false
+      ? { label: "Status", value: "Out of service", alert: true }
+      : { label: "Status", value: "In service" },
+  ];
+  const contingencies = contingenciesOf(state, time);
+  const inForce = contingencies.filter((c) => c.inForce);
+  if (inForce.length === 0) lines.push({ label: "In force", value: "no contingency" });
+  for (const c of inForce) lines.push({ label: "In force", value: contingencyText(c), alert: true });
+  for (const c of contingencies.filter((entry) => !entry.inForce)) {
+    lines.push({ label: "Scheduled", value: contingencyText(c) });
+  }
+  if (isObject(state.delay_function)) lines.push(...queueLines(state.delay_function, time));
+  if (isObject(state.drop_function)) {
+    const processes: Json[] = [];
+    lossProcesses(state.drop_function, processes);
+    for (const process of processes) lines.push(lossLine(process, time));
+  }
+  for (const entry of objectsOf(state.corruption_functions)) {
+    if (typeof entry.effect === "string") lines.push(integrityFunctionLine(entry));
+  }
+  return lines;
+}
