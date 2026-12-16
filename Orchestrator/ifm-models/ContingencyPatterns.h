@@ -508,7 +508,7 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     } else if (name == "degraded_capacity") {
         patterns::checkKeys(pattern, name, {"factor", "extra_delay", "recovery"});
         const double recovery = patterns::recoveryOf(pattern, name, to);
-        if (!pattern.contains("factor")) throw std::invalid_argument("Pattern 'degraded_capacity': give the 'factor' applied to the link rate, e.g. 0.1");
+        if (!pattern.contains("factor")) throw std::invalid_argument("Pattern 'degraded_capacity': give the 'factor' applied to the capacity (the link rate, or the service rate of a queue described by 'service_time'), e.g. 0.1");
         const double factor = pattern.at("factor").get<double>();
         if (!(factor > 0)) throw std::invalid_argument("Pattern 'degraded_capacity': 'factor' must be positive");
         if (!description.contains("link_rate_bps") && description.contains("service_time")) {

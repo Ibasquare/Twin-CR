@@ -899,3 +899,11 @@ TEST(Recovery, InvalidParametersAreRefusedWithWhatToWrite) {
     EXPECT_TRUE(contains(refusal(pattern("pulsed_flood", {{"period", 5}, {"recovery", 2}})), "unknown parameter 'recovery'"));
     EXPECT_TRUE(contains(refusal(pattern("failure", {{"duration", 5}, {"recovery", 2}}), true), "unknown parameter 'recovery'"));
 }
+
+TEST(DegradedCapacity, TheRefusalWithoutAFactorNamesBothCapacities) {
+    // The factor applies to the link rate, or to the service rate of a queue described by its service time
+    const std::string on_a_link = refusal(pattern("degraded_capacity"));
+    EXPECT_TRUE(contains(on_a_link, "give the 'factor' applied to the capacity")) << on_a_link;
+    EXPECT_TRUE(contains(on_a_link, "the link rate")) << on_a_link;
+    EXPECT_TRUE(contains(on_a_link, "'service_time'")) << on_a_link;
+}
