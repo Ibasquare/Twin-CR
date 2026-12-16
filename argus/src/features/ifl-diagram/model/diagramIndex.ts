@@ -79,9 +79,12 @@ export const LABELS = {
   fontSize: 14,
   gap: 4,
   drop: 5,
-  /** Room a label takes on screen, in pixels: from the centre of its node to its text, per character, in height. */
+  /**
+   * Room a label takes on screen, in pixels: from the centre of its node to its text, per character, in height.
+   * The width of a character is that of the names in capitals in the font of the viewer, rounded up.
+   */
   offset: 14,
-  charWidth: 7.2,
+  charWidth: 9,
   height: 16,
   /** Labels of nodes with one link shown at the middle distance. */
   midLeaves: 150,
