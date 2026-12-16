@@ -239,6 +239,6 @@ paused, a delayed command) and prints every reply.
 - A plugin cannot be unloaded or reloaded in a running process; the Docker image installs `libifm_models.so` in `lib`
   but the compose files do not reference it (the models are bundled by default).
 - The Game Master view does not show the state of an element; the commands `get_node_state`, `get_link_state` and
-  `get_network_state` return it ([ifm_configuration.md, section 7.3](ifm_configuration.md#73-state-of-the-elements)).
+  `get_network_state` return it ([ifm_configuration.md, section 7.4](ifm_configuration.md#74-state-of-the-elements)).
 - A Game Master command replaces a drop function; replacing an `outage_repair` restarts its trajectory (the previous
   one is invalidated through a generation counter, so no stale callback fires).

@@ -338,7 +338,7 @@ A function with an unknown `type` is refused with the list of the available type
 reason. A `queue` given to an element that already has one keeps its backlog (`update`, `reset`: section 4.1). The getters
 `get_link_characteristics`, `get_node_characteristics` and `get_path_characteristics` return the characteristics of an
 element or of a path; `get_node_state`, `get_link_state` and `get_network_state` return what the elements are doing
-(section 7.3).
+(section 7.4).
 See [README.md, sections 4.3.5 and 4.3.6](README.md#435-communication-network-property-change).
 
 The DSL sets the constant `fixed` and `gauss` delays and the `fixed` and `random` drops; the other functions are set
@@ -467,7 +467,7 @@ others get the functions at their times, unless a `clear_network_contingencies` 
 the restart. What was sent live is not in the file: a staggered change sent live does not go on after a restart, and
 a change of the file that a live `clear_network_contingencies` stopped before the dump goes on.
 
-The elements that a staggered change has not reached are not shown by the state commands (section 7.3).
+The elements that a staggered change has not reached are not shown by the state commands (section 7.4).
 
 In Argus, the Game Master applies these patterns from the IFL viewer: select a node or a link, choose an entry of the
 **Contingency** list, fill in its parameters and press **Apply**. On a link, the list offers the router outage with
@@ -639,7 +639,7 @@ The Game Master interface writes a reply indented when it fits the largest messa
 (1 MiB unless the server is configured otherwise), and without spaces when it does not. A reply that does not fit
 either way would be lost: a refusal that says so is sent in its place.
 
-### 7.4. When a command is checked
+### 7.5. When a command is checked
 
 A command sent live is checked when it is received: a wrong one is refused in its reply and changes nothing, at once
 or at its `t_start`. A function that the command removes (`{}`) is removed at the time of the command.
