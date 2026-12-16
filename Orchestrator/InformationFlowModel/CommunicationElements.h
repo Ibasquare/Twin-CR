@@ -69,17 +69,28 @@ class CommunicationElement {
         void setDropFunction(const nlohmann::json::basic_json::value_type& function_config, Mode mode=Mode::Execute);
 
         /**
-         * Add a corruption function to the list of the element, based on the function_config json: the registry of
-         * corruption functions (FunctionRegistry.h) builds it from its "type"
+         * Give the element the next entry of a list of corruption functions, based on the function_config json: the
+         * registry of corruption functions (FunctionRegistry.h) builds it from its "type".
+         * A function is added to those the element is configured with. An entry of type "pattern" is a contingency: it
+         * is laid over the configured functions, after them and after the contingencies already in force, and the
+         * element removes it when it is over (CorruptionFunction::endsAt()); the pattern "clear" ends every contingency
+         * of the element instead.
          * If mode is set to Validate, the function_config is parsed (checking for errors), but not actually implemented
          * If mode is set to Execute, it is parsed and actually implemented
          */
         void addCorruptionFunction(const nlohmann::json::basic_json::value_type& function_config, Mode mode=Mode::Validate);
 
+        /**
+         * Start a new list of corruption functions: addCorruptionFunction() then gives its entries, one by one, at the
+         * same simulation time. The functions of the list replace those the element is configured with; its
+         * contingencies are added to those in force. A list of contingencies only therefore leaves the configured
+         * functions as they are, with their state, and an empty list removes them. No list ends a contingency.
+         */
         void clearCorruptionFunctions(Mode mode=Mode::Validate);
 
         /**
-         * End the contingency patterns that act on the element (the "clear" pattern, on its delay and drop functions).
+         * End the contingency patterns that act on the element (the "clear" pattern, on its delay and drop functions,
+         * and the contingencies laid over its corruption functions).
          * An element without a pattern is left as it is. Returns whether the element changed.
          */
         bool clearContingencies();
@@ -88,7 +99,13 @@ class CommunicationElement {
 
         nlohmann::json getDropFunctionConfig() const { return drop_function_config_; }
 
-        nlohmann::json getCorruptionFunctionConfigs() const { return corruption_function_configs_; }
+        /** The corruption functions the element is configured with: the contingencies laid over them are in its state. */
+        nlohmann::json getCorruptionFunctionConfigs() const {
+            return std::vector<nlohmann::json>(corruption_function_configs_.begin(), corruption_function_configs_.begin() + configured_corruption_functions_);
+        }
+
+        /** Number of corruption functions a message goes through on this element: the configured ones and the contingencies. */
+        size_t corruptionFunctionsApplied() const { return corruption_functions_.size(); }
 
         nlohmann::json getElementConfig() const {
             nlohmann::json config = {
@@ -109,7 +126,9 @@ class CommunicationElement {
 
         /**
          * Live state of the element: availability and the internal state of its delay, drop and corruption functions
-         * (Markov state, next transition, last departure of a FIFO channel, ...). Configuration is in getElementConfig().
+         * (Markov state, next transition, last departure of a FIFO channel, ...), and under "integrity_contingencies"
+         * the contingencies laid over its corruption functions (the pattern and the state of its function).
+         * Configuration is in getElementConfig().
          */
         nlohmann::json getElementState() const;
 
@@ -134,14 +153,16 @@ class CommunicationElement {
         static std::recursive_mutex& stateMutex();
 
         /**
-         * Re-arm the orchestrator callback that tracks the availability process of the drop function (if any).
-         * Called after a configuration change and after deserialisation (callbacks are not part of the dump).
+         * Re-arm the orchestrator callbacks of the element: the one that tracks the availability process of the drop
+         * function (if any) and the one that removes a contingency at its end.
+         * Called after deserialisation (callbacks are not part of the dump).
          */
         void rescheduleAvailabilityProcess();
 
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_, availability_generation_);
+            ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_, availability_generation_,
+               configured_corruption_functions_, contingencies_applied_, contingency_generation_);
         }
 
     protected:
@@ -171,21 +192,49 @@ class CommunicationElement {
 
         std::optional<std::shared_ptr<DelayFunction>> delay_function_;
         std::optional<std::shared_ptr<DropFunction>> drop_function_;
+        // The functions the element is configured with, then the contingencies laid over them, oldest first
         std::vector<std::shared_ptr<CorruptionFunction>> corruption_functions_;
         uint64_t seed_ = 0;
 
     private:
         void notifyObservers();
 
+        /** Arm the orchestrator callback for the next transition of the availability process of the drop function. */
+        void armAvailabilityCheck();
+
         /** Orchestrator callback: update availability from the drop function's process and re-arm. */
         void onAvailabilityCheck(uint64_t generation);
+
+        /** Arm the orchestrator callback for the earliest end of a contingency (if any); the one armed before is void. */
+        void armContingencyEnd();
+
+        /** Orchestrator callback: remove the contingencies that are over and re-arm. */
+        void onContingencyEnd(uint64_t generation);
+
+        /** Whether the list started by clearCorruptionFunctions() at this simulation time is still being given. */
+        bool corruptionListOpen(double now);
+
+        /** A list that holds a contingency before any function: the configured functions it set aside are kept. */
+        void keepConfiguredCorruptionFunctions(double now);
+
+        /** Remove the contingencies laid over the corruption functions. Returns whether there was one. */
+        bool endCorruptionContingencies();
 
         std::vector<std::shared_ptr<MonitoredPath>> observers_;
         bool available_ = true;
         uint64_t availability_generation_ = 0;  // Invalidates callbacks scheduled for a previous drop function
         nlohmann::json delay_function_config_ = {};
         nlohmann::json drop_function_config_ = {};
-        std::vector<nlohmann::json> corruption_function_configs_;
+        std::vector<nlohmann::json> corruption_function_configs_;  // one per corruption function, in the same order
+        size_t configured_corruption_functions_ = 0;  // the first ones are configured, the following ones are contingencies
+        uint64_t contingencies_applied_ = 0;          // contingencies laid over the element so far: each has its own random stream
+        uint64_t contingency_generation_ = 0;         // Invalidates the callback armed for the end of a contingency
+        // The list in progress, from clearCorruptionFunctions() to its last entry (one command: never part of a dump)
+        std::vector<std::shared_ptr<CorruptionFunction>> set_aside_corruption_functions_;
+        std::vector<nlohmann::json> set_aside_corruption_function_configs_;
+        bool corruption_list_open_ = false;
+        bool corruption_list_replaces_ = false;  // a function of the list has replaced the configured ones
+        double corruption_list_time_ = 0.0;
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);

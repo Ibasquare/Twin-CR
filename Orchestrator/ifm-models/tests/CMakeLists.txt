@@ -119,3 +119,13 @@ gtest_discover_tests(ifm_test_integrity_contingencies TEST_PREFIX "ifm." PROPERT
 add_dependencies(ifm-tests ifm_test_integrity_contingencies)
 list(APPEND IFM_TEST_TARGETS ifm_test_integrity_contingencies)
 set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
+
+# 9. Integrity contingencies on the elements of a network: the graph and its elements under the event loop of the
+#    orchestrator (the core library and the models; no broker connection, no logger, no grid simulator)
+add_executable(ifm_test_element_contingencies test_element_contingencies.cpp ${MODELS_DIR}/Register.cpp)
+target_include_directories(ifm_test_element_contingencies PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_element_contingencies PRIVATE informationflowmodel tomlplusplus::tomlplusplus fmt::fmt-header-only GTest::gtest_main)
+gtest_discover_tests(ifm_test_element_contingencies TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+add_dependencies(ifm-tests ifm_test_element_contingencies)
+list(APPEND IFM_TEST_TARGETS ifm_test_element_contingencies)
+set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)

@@ -1,0 +1,570 @@
+/*
+Copyright (c) 2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+// Tests of the integrity contingencies on the elements of a network: the real graph and its elements, driven by the
+// event loop of the orchestrator, receive the characteristics a command carries (checked, then put in place, as the
+// scenario handler does) and the messages. No broker, no logger, no grid simulator.
+
+#include "CommunicationElements.h"
+#include "CommunicationLinks.h"
+#include "FunctionRegistry.h"
+#include "Information.h"
+#include "NetworkGraph.h"
+#include "Orchestrator.h"
+
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+#include <ser20/archives/binary.hpp>
+#include <toml++/toml.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using json = nlohmann::json;
+
+namespace {
+
+void nothing() {}
+
+json pattern(const std::string& name, json parameters = json::object()) {
+    json p = {{"type", "pattern"}, {"pattern", name}};
+    p.update(parameters);
+    return p;
+}
+
+const json kClear = {{"type", "pattern"}, {"pattern", "clear"}};
+
+// RTU_1 and RTU_2 send to SCADA through ROUTER. The link from RTU_1 to ROUTER is configured with a bias of +1 on every
+// measurement, the link from RTU_2 with Gaussian noise, the router with a gain of 3 on the signals named GAIN_*.
+const json kNetwork = {
+    {"links",
+     {{{"from", "RTU_1"}, {"fromtype", "FIELD"}, {"to", "ROUTER"}, {"totype", "ROUTER"}},
+      {{"from", "RTU_2"}, {"fromtype", "FIELD"}, {"to", "ROUTER"}, {"totype", "ROUTER"}},
+      {{"from", "ROUTER"}, {"fromtype", "ROUTER"}, {"to", "SCADA"}, {"totype", "SCADA"}}}},
+    {"links_characteristics",
+     {{{"from", "RTU_1"}, {"to", "ROUTER"}, {"corruption_functions", {{{"type", "bias"}, {"value", 1.0}}}}},
+      {{"from", "RTU_2"}, {"to", "ROUTER"}, {"corruption_functions", {{{"type", "noise"}, {"stddev", 1.0}}}}}}},
+    {"nodes_characteristics", {{{"node", "ROUTER"}, {"corruption_functions", {{{"type", "gain"}, {"factor", 3.0}, {"signals", {"GAIN_*"}}}}}}}},
+};
+
+class ElementContingencies : public ::testing::Test {
+    protected:
+        void SetUp() override {
+            const auto* test = ::testing::UnitTest::GetInstance()->current_test_info();
+            dir_ = std::filesystem::temp_directory_path() / ("ifm_element_" + std::to_string(getpid()) + "_" + test->name());
+            std::filesystem::create_directories(dir_);
+            spdlog::set_level(spdlog::level::warn);
+            std::ofstream(dir_ / "cyber_config.json") << kNetwork.dump();
+            start(0.0);
+            graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        }
+
+        void TearDown() override {
+            graph_.reset();
+            std::filesystem::remove_all(dir_);
+        }
+
+        // A fresh orchestrator at simulation time t: an empty event queue, as at the start of a run or after a restore
+        void start(double t) {
+            // One period for the whole run: the time updates of the orchestrator are of no use here
+            Orchestrator::create(dir_, toml::parse("[master]\nperiod = 1e7\nspeedup = 1e9\n"), t, 1e7, "ifm_element_test");
+        }
+
+        // Let the simulation run to time t: every event due by then is processed, and the clock shows t
+        void at(double t) {
+            Orchestrator::get().scheduleEvent(t, makeCallback<&nothing>());
+            Orchestrator::get().run(t);
+            ASSERT_EQ(Orchestrator::get().getCurrentTime(), t);
+        }
+
+        double now() const { return Orchestrator::get().getCurrentTime(); }
+
+        CommunicationLink& link(const std::string& from = "RTU_1", const std::string& to = "ROUTER") { return graph_->getLinkOrThrow(from, to); }
+
+        // A command for a link, as the scenario handler passes it on: checked first, then put in place
+        void command(const json& characteristics, const std::string& from = "RTU_1", const std::string& to = "ROUTER") {
+            graph_->addCharacteristicsToLink(from, to, characteristics, Mode::Validate);
+            graph_->addCharacteristicsToLink(from, to, characteristics, Mode::Execute);
+        }
+
+        void contingency(const json& entry, const std::string& from = "RTU_1", const std::string& to = "ROUTER") {
+            command({{"corruption_functions", json::array({entry})}}, from, to);
+        }
+
+        std::string refusal(const json& characteristics) {
+            try {
+                graph_->addCharacteristicsToLink("RTU_1", "ROUTER", characteristics, Mode::Validate);
+            } catch (const std::invalid_argument& e) {
+                return e.what();
+            }
+            return "";
+        }
+
+        // The value delivered by an element for a measurement that enters it now
+        double through(CommunicationElement& element, const std::string& id, double value) {
+            MeasurementSent sent(id, Value(value), now(), "SCADA", {}, "topic", std::nullopt);
+            MeasurementReceived received(sent, now());
+            EXPECT_FALSE(element.apply(received));
+            return received.value.to_double();
+        }
+
+        double through(const std::string& id, double value) { return through(link(), id, value); }
+
+        json contingencies(CommunicationElement& element) { return element.getElementState().value("integrity_contingencies", json::array()); }
+        json contingencies() { return contingencies(link()); }
+
+        std::string dump() {
+            std::ostringstream os(std::ios::binary);
+            {
+                ser20::BinaryOutputArchive ar(os);
+                ar(*graph_);
+            }
+            return os.str();
+        }
+
+        // The network as a dump taken at time t gives it back, under a fresh orchestrator
+        void restore(const std::string& data, double t) {
+            start(t);
+            graph_ = std::make_unique<NetworkGraph>();
+            std::istringstream is(data, std::ios::binary);
+            ser20::BinaryInputArchive ar(is);
+            ar(*graph_);
+        }
+
+        std::filesystem::path dir_;
+        std::unique_ptr<NetworkGraph> graph_;
+};
+
+}  // namespace
+
+// --- Laid over, not replacing ---------------------------------------------------------------------------------------
+
+TEST_F(ElementContingencies, AContingencyIsLaidOverTheConfiguredFunctions) {
+    ASSERT_EQ(through("U", 400.0), 401.0);  // the configured bias
+    const json configured = link().getCorruptionFunctionConfigs();
+    ASSERT_EQ(configured.size(), 1u);
+
+    at(100.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}, {"duration", 20}}));
+    // The configured function first, then the contingency: (400 + 1) x 2
+    EXPECT_EQ(through("U", 400.0), 802.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 2u);
+    // The configuration of the element is what it was: the contingency is not one of its functions
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), configured);
+
+    at(119.5);
+    EXPECT_EQ(through("U", 400.0), 802.0);
+    at(120.0);  // the end of the window is not part of it
+    EXPECT_EQ(through("U", 400.0), 401.0);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), configured);
+}
+
+TEST_F(ElementContingencies, SeveralContingenciesApplyInTheOrderTheyWereSent) {
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}}));
+    at(11.0);
+    contingency(pattern("falsified_values", {{"bias", 10.0}}));
+    EXPECT_EQ(through("U", 400.0), (400.0 + 1.0) * 2.0 + 10.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 3u);
+    ASSERT_EQ(contingencies().size(), 2u);
+
+    // In one list: in the order of the list
+    at(12.0);
+    contingency(kClear);
+    command({{"corruption_functions", {pattern("falsified_values", {{"bias", 10.0}}), pattern("falsified_values", {{"gain", 2.0}})}}});
+    EXPECT_EQ(through("U", 400.0), (400.0 + 1.0 + 10.0) * 2.0);
+}
+
+TEST_F(ElementContingencies, TheConfiguredFunctionsRunAsIfNothingWasOverThem) {
+    // The noise configured on the link from RTU_2 draws the same values with and without contingencies over it: its
+    // stream and its place in the list are its own. The same messages go through the link in both runs.
+    const auto values_of_u = [this](bool with_contingencies) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        std::vector<double> values;
+        for (int i = 0; i < 40; i++) {
+            at(1.0 + i);
+            if (with_contingencies) {
+                if (i == 5) contingency(pattern("noisy_values", {{"stddev", 5.0}, {"signals", {"OTHER"}}, {"duration", 10}}), "RTU_2", "ROUTER");
+                if (i == 10) contingency(pattern("frozen_values", {{"signals", {"OTHER"}}}), "RTU_2", "ROUTER");
+                if (i == 25) contingency(kClear, "RTU_2", "ROUTER");
+            }
+            through(link("RTU_2", "ROUTER"), "OTHER", 1.0);
+            values.push_back(through(link("RTU_2", "ROUTER"), "U", 400.0));
+        }
+        return values;
+    };
+    const std::vector<double> alone = values_of_u(false);
+    const std::vector<double> under = values_of_u(true);
+    ASSERT_EQ(alone.size(), under.size());
+    for (size_t i = 0; i < alone.size(); i++) {
+        EXPECT_NE(alone[i], 400.0);
+        EXPECT_EQ(under[i], alone[i]) << "message " << i;
+    }
+}
+
+TEST_F(ElementContingencies, AListOfFunctionsReplacesTheConfiguredOnesAndKeepsTheContingencies) {
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}}));
+    ASSERT_EQ(through("U", 400.0), 802.0);
+
+    // A list of functions: they replace the configured bias, under the contingency
+    command({{"corruption_functions", {{{"type", "bias"}, {"value", 5.0}}, {{"type", "bias"}, {"value", 0.5}}}}});
+    EXPECT_EQ(through("U", 400.0), (400.0 + 5.0 + 0.5) * 2.0);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs().size(), 2u);
+    EXPECT_EQ(contingencies().size(), 1u);
+
+    // An empty list removes the configured functions; the contingency goes on
+    command({{"corruption_functions", json::array()}});
+    EXPECT_EQ(through("U", 400.0), 800.0);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs().size(), 0u);
+    EXPECT_EQ(contingencies().size(), 1u);
+
+    // A list with both, in either order: its functions replace the configured ones, its patterns are laid over
+    command({{"corruption_functions", {{{"type", "bias"}, {"value", 7.0}}, pattern("falsified_values", {{"bias", 100.0}})}}});
+    EXPECT_EQ(through("U", 400.0), (400.0 + 7.0) * 2.0 + 100.0);
+    command({{"corruption_functions", {pattern("falsified_values", {{"bias", 1000.0}}), {{"type", "bias"}, {"value", 9.0}}}}});
+    EXPECT_EQ(through("U", 400.0), (400.0 + 9.0) * 2.0 + 100.0 + 1000.0);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), json::array({{{"type", "bias"}, {"value", 9.0}}}));
+    EXPECT_EQ(contingencies().size(), 3u);
+}
+
+TEST_F(ElementContingencies, ACommandForAnotherFunctionLeavesThemAlone) {
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}}));
+    command({{"drop_function", {{"type", "fixed"}, {"value", false}}}});
+    command({{"delay_function", {{"type", "fixed"}, {"delay", 0.0}}}});
+    EXPECT_EQ(through("U", 400.0), 802.0);
+}
+
+// --- Clear ------------------------------------------------------------------------------------------------------------
+
+TEST_F(ElementContingencies, AClearEndsEveryContingencyOfTheElementAndLeavesItsFunctions) {
+    const json configured = link().getCorruptionFunctionConfigs();
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}}));
+    contingency(pattern("falsified_values", {{"bias", 10.0}, {"duration", 500}}));
+    contingency(pattern("frozen_values", {{"delay", 50}}));  // not started yet
+    ASSERT_EQ(link().corruptionFunctionsApplied(), 4u);
+    contingency(pattern("falsified_values", {{"gain", 2.0}}), "RTU_2", "ROUTER");
+
+    at(20.0);
+    contingency(kClear);
+    EXPECT_EQ(through("U", 400.0), 401.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), configured);
+    EXPECT_FALSE(link().getElementState().contains("integrity_contingencies"));
+    // Only the element of the command
+    EXPECT_EQ(contingencies(link("RTU_2", "ROUTER")).size(), 1u);
+
+    // A clear with nothing to clear changes nothing, and what was due later does not come
+    contingency(kClear);
+    at(600.0);
+    EXPECT_EQ(through("U", 400.0), 401.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+
+    // A clear, then a contingency, in one list: the new one replaces those in force
+    contingency(pattern("falsified_values", {{"gain", 2.0}}));
+    command({{"corruption_functions", {kClear, pattern("falsified_values", {{"bias", 10.0}})}}});
+    EXPECT_EQ(through("U", 400.0), 411.0);
+}
+
+TEST_F(ElementContingencies, ClearingTheNetworkEndsThemOnEveryElement) {
+    auto& router = graph_->getNode(graph_->getPath("ROUTER", "SCADA").front());
+    ASSERT_EQ(through(router, "GAIN_1", 10.0), 30.0);
+    EXPECT_EQ(graph_->clearContingencies(), 0u);  // nothing to clear: no element changes
+
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}}));
+    contingency(pattern("frozen_values", {{"duration", 100}}), "RTU_2", "ROUTER");
+    graph_->addCharacteristicsToNode("ROUTER", {{"corruption_functions", {pattern("falsified_values", {{"bias", 0.5}})}}}, Mode::Execute);
+    ASSERT_EQ(through(router, "GAIN_1", 10.0), 30.5);
+    ASSERT_EQ(through(router, "U", 10.0), 10.5);
+
+    EXPECT_EQ(graph_->clearContingencies(), 3u);
+    EXPECT_EQ(through("U", 400.0), 401.0);
+    EXPECT_EQ(through(router, "GAIN_1", 10.0), 30.0);
+    EXPECT_EQ(through(router, "U", 10.0), 10.0);
+    EXPECT_EQ(link("RTU_2", "ROUTER").corruptionFunctionsApplied(), 1u);
+    EXPECT_FALSE(router.getElementState().contains("integrity_contingencies"));
+    EXPECT_EQ(graph_->clearContingencies(), 0u);
+}
+
+// --- End of the window ------------------------------------------------------------------------------------------------
+
+TEST_F(ElementContingencies, AContingencyThatIsOverIsRemovedFromTheElement) {
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}, {"duration", 5}}));
+    contingency(pattern("falsified_values", {{"bias", 10.0}, {"delay", 20}, {"duration", 10}}));  // from 30 to 40
+    contingency(pattern("frozen_values", {{"signals", {"OTHER"}}}));                               // until cleared
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 4u);
+
+    // Nothing is sent meanwhile: the element removes a contingency at the end of its window, not at the next message
+    at(14.9);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 4u);
+    at(15.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 3u);
+    EXPECT_EQ(contingencies().size(), 2u);
+    EXPECT_EQ(through("U", 400.0), 401.0);
+    at(35.0);
+    EXPECT_EQ(through("U", 400.0), 411.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 3u);
+    at(40.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 2u);
+    EXPECT_EQ(through("U", 400.0), 401.0);
+    // One without a duration stays until it is cleared
+    at(1e6);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 2u);
+    ASSERT_EQ(contingencies().size(), 1u);
+    EXPECT_EQ(contingencies()[0]["pattern"], "frozen_values");
+}
+
+TEST_F(ElementContingencies, AContingencyClearedOrReplacedBeforeItsEndLeavesNothingBehind) {
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}, {"duration", 5}}));
+    at(12.0);
+    contingency(kClear);
+    contingency(pattern("falsified_values", {{"bias", 10.0}, {"duration", 20}}));  // until 32
+    // The end that was due at 15 for the cleared one must not take this one away
+    at(15.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 2u);
+    EXPECT_EQ(through("U", 400.0), 411.0);
+    at(32.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+}
+
+TEST_F(ElementContingencies, AMessageIsJudgedByTheTimeItLeavesTheElement) {
+    // With two seconds through the link, a message that enters before the end of the window and leaves after it is
+    // not falsified, and one that enters before the start and leaves in the window is
+    command({{"delay_function", {{"type", "fixed"}, {"delay", 2.0}}}});
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}, {"delay", 5}, {"duration", 10}}));  // from 15 to 25
+    at(12.9);
+    EXPECT_EQ(through("U", 400.0), 401.0);  // leaves at 14.9
+    at(13.0);
+    EXPECT_EQ(through("U", 400.0), 802.0);  // leaves at 15
+    at(22.9);
+    EXPECT_EQ(through("U", 400.0), 802.0);  // leaves at 24.9
+    at(23.0);
+    EXPECT_EQ(through("U", 400.0), 401.0);  // leaves at 25: the contingency is still on the element, and does nothing
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 2u);
+    at(25.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+}
+
+// --- State ------------------------------------------------------------------------------------------------------------
+
+TEST_F(ElementContingencies, TheStateOfTheElementListsTheContingenciesInForce) {
+    EXPECT_FALSE(link().getElementState().contains("integrity_contingencies"));
+    const json configured_state = link().getElementState().at("corruption_functions");
+    ASSERT_EQ(configured_state.size(), 1u);
+
+    at(100.0);
+    contingency(pattern("frozen_values", {{"signals", {"U"}}, {"duration", 60}}));
+    contingency(pattern("bad_quality", {{"delay", 30}}));
+    through("U", 400.0);
+    through("U", 405.0);
+    through("P", 12.0);
+
+    const json state = link().getElementState();
+    // The functions the element is configured with are listed as before, apart from the contingencies
+    ASSERT_EQ(state.at("corruption_functions").size(), 1u);
+    EXPECT_EQ(state["corruption_functions"][0]["effect"], "bias");
+    EXPECT_EQ(state["corruption_functions"][0]["corrupted"], 3);
+    const json in_force = state.at("integrity_contingencies");
+    ASSERT_EQ(in_force.size(), 2u);
+    EXPECT_EQ(in_force[0]["pattern"], "frozen_values");
+    EXPECT_EQ(in_force[0]["effect"], "frozen");
+    EXPECT_EQ(in_force[0]["from"], 100.0);
+    EXPECT_EQ(in_force[0]["to"], 160.0);
+    EXPECT_EQ(in_force[0]["active"], true);
+    EXPECT_EQ(in_force[0]["corrupted"], 1);  // the second value of U
+    EXPECT_EQ(in_force[0]["signals"], 1);
+    EXPECT_EQ(in_force[1]["pattern"], "bad_quality");
+    EXPECT_EQ(in_force[1]["from"], 130.0);
+    EXPECT_EQ(in_force[1]["active"], false);  // not started yet
+    EXPECT_FALSE(in_force[1].contains("to"));
+
+    at(160.0);
+    ASSERT_EQ(contingencies().size(), 1u);
+    EXPECT_EQ(contingencies()[0]["pattern"], "bad_quality");
+    EXPECT_EQ(contingencies()[0]["active"], true);
+    // The messages carry no quality information here: the state says why nothing happens
+    through("U", 400.0);
+    EXPECT_EQ(contingencies()[0]["left_unchanged"]["not_applicable"], 1);
+}
+
+// --- Checks -----------------------------------------------------------------------------------------------------------
+
+TEST_F(ElementContingencies, ACommandThatIsOnlyCheckedChangesNothing) {
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}}));
+    const json state = link().getElementState();
+    for (const json& list : {json::array({pattern("frozen_values")}), json::array({kClear}), json::array(), json::array({{{"type", "bias"}, {"value", 3.0}}})}) {
+        graph_->addCharacteristicsToLink("RTU_1", "ROUTER", {{"corruption_functions", list}}, Mode::Validate);
+        EXPECT_EQ(link().getElementState(), state) << list.dump();
+        EXPECT_EQ(link().corruptionFunctionsApplied(), 2u) << list.dump();
+    }
+    EXPECT_EQ(through("U", 400.0), 802.0);
+
+    // A wrong pattern is refused when the command is checked, with what to write
+    EXPECT_NE(refusal({{"corruption_functions", {pattern("frozen_values", {{"bias", 1}})}}}).find("Pattern 'frozen_values': unknown parameter 'bias'"), std::string::npos);
+    EXPECT_NE(refusal({{"corruption_functions", {pattern("melted_values")}}}).find("Unknown integrity pattern 'melted_values'"), std::string::npos);
+    EXPECT_NE(refusal({{"corruption_functions", {pattern("ddos")}}}).find("send it as \"delay_function\""), std::string::npos);
+    EXPECT_NE(refusal({{"corruption_functions", {pattern("frozen_values", {{"delay", "soon"}})}}}).find("Invalid"), std::string::npos);
+}
+
+TEST_F(ElementContingencies, EachContingencyHasItsOwnRandomStream) {
+    // Two noisy contingencies sent together, on two signals: with one stream they would add the same noise
+    at(10.0);
+    command({{"corruption_functions", {pattern("noisy_values", {{"stddev", 1.0}, {"signals", {"A"}}}), pattern("noisy_values", {{"stddev", 1.0}, {"signals", {"B"}}})}}});
+    const double a = through("A", 0.0), b = through("B", 0.0);
+    EXPECT_GT(std::abs(a - 1.0), 1e-6);
+    EXPECT_GT(std::abs(a - b), 1e-6);
+    // Nor the stream of a function configured afterwards at the first place of the list
+    contingency(kClear);
+    command({{"corruption_functions", {pattern("noisy_values", {{"stddev", 1.0}, {"signals", {"A"}}})}}});
+    const double first = through("A", 0.0) - 1.0;
+    contingency(kClear);
+    command({{"corruption_functions", {{{"type", "noise"}, {"stddev", 1.0}, {"signals", {"A"}}}}}});
+    EXPECT_GT(std::abs(through("A", 0.0) - first), 1e-6);
+
+    // Two on the same signal add two different noises, not twice the same one
+    const auto noise_after = [this](const json& list) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        command({{"corruption_functions", list}});
+        return through("A", 0.0);
+    };
+    const json noisy = pattern("noisy_values", {{"stddev", 1.0}, {"signals", {"A"}}});
+    const json bias = {{"type", "bias"}, {"value", 1.0}};
+    const double once = noise_after(json::array({noisy})) - 1.0;  // over the configured bias of 1
+    const double twice = noise_after({noisy, noisy}) - 1.0;
+    EXPECT_GT(std::abs(once), 1e-6);
+    EXPECT_GT(std::abs(twice - 2.0 * once), 1e-6);
+    // Nor is the stream of a contingency that of a function configured at the place after those of the element
+    const double configured_second = noise_after({bias, {{"type", "noise"}, {"stddev", 1.0}, {"signals", {"A"}}}}) - 1.0;
+    EXPECT_GT(std::abs(configured_second), 1e-6);
+    EXPECT_GT(std::abs(configured_second - once), 1e-6);
+
+    // A function keeps the stream of its place in the list, wherever the patterns of the list are written
+    const auto first_noise = [this](const json& list) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        command({{"corruption_functions", list}});
+        return through("C", 0.0);
+    };
+    const json noise = {{"type", "noise"}, {"stddev", 1.0}, {"signals", {"C"}}};
+    const double alone = first_noise(json::array({noise}));
+    EXPECT_NE(alone, 0.0);
+    EXPECT_EQ(first_noise({noise, pattern("frozen_values", {{"signals", {"A"}}})}), alone);
+    EXPECT_EQ(first_noise({pattern("frozen_values", {{"signals", {"A"}}}), noise}), alone);
+
+    // The same run again gives the same noise
+    start(0.0);
+    graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+    at(10.0);
+    command({{"corruption_functions", {pattern("noisy_values", {{"stddev", 1.0}, {"signals", {"A"}}}), pattern("noisy_values", {{"stddev", 1.0}, {"signals", {"B"}}})}}});
+    EXPECT_EQ(through("A", 0.0), a);
+    EXPECT_EQ(through("B", 0.0), b);
+}
+
+TEST_F(ElementContingencies, AListIsOverOnceTheSimulationHasMovedOn) {
+    // An empty list removes the configured functions: a contingency given to the element later, outside any list,
+    // does not bring them back
+    at(10.0);
+    command({{"corruption_functions", json::array()}});
+    EXPECT_EQ(through("U", 400.0), 400.0);
+    at(20.0);
+    link().addCorruptionFunction(pattern("falsified_values", {{"gain", 2.0}}), Mode::Execute);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs().size(), 0u);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+    EXPECT_EQ(through("U", 400.0), 800.0);
+    // Nor does a function given the same way replace those the element has by then
+    link().addCorruptionFunction({{"type", "bias"}, {"value", 1.0}}, Mode::Execute);
+    at(30.0);
+    link().addCorruptionFunction({{"type", "bias"}, {"value", 10.0}}, Mode::Execute);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs().size(), 2u);
+    EXPECT_EQ(through("U", 400.0), 822.0);  // (400 + 1 + 10) x 2: the configured functions first
+}
+
+TEST_F(ElementContingencies, ThePatternsOfTheCyberConfigurationFileStartWithTheSimulation) {
+    json network = kNetwork;
+    network["links_characteristics"][0]["corruption_functions"].push_back(pattern("falsified_values", {{"gain", 2.0}, {"delay", 10}, {"duration", 20}}));
+    std::ofstream(dir_ / "cyber_config.json") << network.dump();
+    start(0.0);
+    graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs().size(), 1u);
+    EXPECT_EQ(through("U", 400.0), 401.0);
+    at(10.0);
+    EXPECT_EQ(through("U", 400.0), 802.0);
+    at(30.0);
+    EXPECT_EQ(through("U", 400.0), 401.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+}
+
+// --- Dump and restore -------------------------------------------------------------------------------------------------
+
+TEST_F(ElementContingencies, ADumpInTheMiddleOfAContingencyContinuesIdentically) {
+    // What the link from RTU_2 (configured noise) delivers from t = 1 to t = 80, with a noisy contingency, a frozen
+    // one and a replayed one in force over different stretches, and a clear at t = 70
+    const auto drive = [this](double from, double to, std::vector<double>& delivered) {
+        for (double t = from; t < to; t += 1.0) {
+            at(t);
+            if (t == 10.0) contingency(pattern("noisy_values", {{"stddev", 2.0}, {"duration", 35}}), "RTU_2", "ROUTER");
+            if (t == 20.0) contingency(pattern("frozen_values", {{"signals", {"FROZEN"}}, {"duration", 40}}), "RTU_2", "ROUTER");
+            if (t == 25.0) contingency(pattern("replayed_values", {{"signals", {"REPLAYED"}}, {"record", 5}}), "RTU_2", "ROUTER");
+            if (t == 70.0) contingency(kClear, "RTU_2", "ROUTER");
+            for (const char* id : {"U", "FROZEN", "REPLAYED"}) delivered.push_back(through(link("RTU_2", "ROUTER"), id, 100.0 + 3.0 * std::sin(0.3 * t)));
+        }
+    };
+    std::vector<double> straight;
+    drive(1.0, 80.0, straight);
+    const json final_state = link("RTU_2", "ROUTER").getElementState();
+
+    for (double dump_at : {15.0, 32.0, 50.0}) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        std::vector<double> resumed;
+        drive(1.0, dump_at, resumed);
+        at(dump_at - 0.5);
+        const json state_at_dump = link("RTU_2", "ROUTER").getElementState();
+        const size_t applied_at_dump = link("RTU_2", "ROUTER").corruptionFunctionsApplied();
+        restore(dump(), dump_at - 0.5);
+        EXPECT_EQ(link("RTU_2", "ROUTER").getElementState(), state_at_dump) << "dump at " << dump_at;
+        EXPECT_EQ(link("RTU_2", "ROUTER").corruptionFunctionsApplied(), applied_at_dump) << "dump at " << dump_at;
+        drive(dump_at, 80.0, resumed);
+        ASSERT_EQ(resumed.size(), straight.size());
+        for (size_t i = 0; i < straight.size(); i++) EXPECT_EQ(resumed[i], straight[i]) << "dump at " << dump_at << ", value " << i;
+        EXPECT_EQ(link("RTU_2", "ROUTER").getElementState(), final_state) << "dump at " << dump_at;
+    }
+}
+
+TEST_F(ElementContingencies, AfterARestoreAContingencyStillEndsAndIsRemoved) {
+    at(10.0);
+    contingency(pattern("falsified_values", {{"gain", 2.0}, {"duration", 30}}));
+    contingency(pattern("falsified_values", {{"bias", 10.0}, {"duration", 50}}));
+    at(20.0);
+    restore(dump(), 20.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 3u);
+    EXPECT_EQ(through("U", 400.0), 812.0);
+    at(40.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 2u);
+    EXPECT_EQ(through("U", 400.0), 411.0);
+    at(60.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+    // A contingency sent after the restore has a stream of its own too: the count of those applied is part of the dump
+    contingency(pattern("falsified_values", {{"gain", 2.0}}));
+    EXPECT_EQ(contingencies().size(), 1u);
+}
