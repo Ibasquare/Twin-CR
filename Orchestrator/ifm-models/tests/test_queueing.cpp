@@ -2958,6 +2958,370 @@ TEST(QueuePause, InvalidPausesAreRefusedWithWhatToWrite) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Messages held while the servers pause (DelayFunction::setHolding)
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** What became of a message: lost, or delivered at 'time'. */
+struct Outcome {
+    bool lost = false;
+    double time = std::numeric_limits<double>::quiet_NaN();
+    bool held = false;
+};
+
+/** A message that reaches the queue at 'arrival' and was sent at 'sent'. */
+struct Arrival {
+    double arrival;
+    double sent;
+};
+
+/** A command that reaches the queue at 'at'. */
+struct TimedCommand {
+    double at;
+    json command;
+};
+
+json stall(double duration, double delay = 0.0) {
+    json command = {{"type", "pattern"}, {"pattern", "stall"}, {"duration", duration}};
+    if (delay > 0) command["delay"] = delay;
+    return command;
+}
+
+const json kClearPattern = {{"type", "pattern"}, {"pattern", "clear"}};
+
+/** How the owner of a queue that holds comes back for what it holds. */
+enum class Owner {
+    None,    // holding off
+    OnTime,  // at nextRelease() and after every command, as an element does
+    Late,    // only once every message has been sent
+};
+
+/**
+ * The messages through a queue made from 'description', each command sent before the first message sent at or after
+ * its time. A held message gets the time the queue gives it when it lets it go. 'held' counts the messages held.
+ */
+std::vector<Outcome> runQueue(const json& description, uint64_t seed, const std::vector<TimedCommand>& commands, const std::vector<Arrival>& arrivals,
+                              Owner owner, size_t* held_count = nullptr) {
+    auto q = makeQueue(description, seed);
+    json config = description;
+    if (owner != Owner::None) { EXPECT_TRUE(q->setHolding(true)); }
+    std::vector<Outcome> outcomes(arrivals.size());
+    std::vector<size_t> held;  // the messages held, in the order they were held
+    std::vector<DelayFunction::Released> released;
+    const auto collect = [&](double now) {
+        released.clear();
+        q->release(now, released);
+        std::vector<char> gone(held.size(), 0);
+        for (const auto& r : released) {
+            EXPECT_LT(r.index, held.size());
+            if (r.index >= held.size()) continue;
+            EXPECT_FALSE(gone[r.index]) << "released twice";
+            gone[r.index] = 1;
+            outcomes[held[r.index]].time = r.time_received;
+            if (owner == Owner::OnTime) { EXPECT_GE(r.time_received, now); }
+        }
+        size_t kept = 0;
+        for (size_t i = 0; i < held.size(); i++)
+            if (!gone[i]) held[kept++] = held[i];
+        held.resize(kept);
+        EXPECT_EQ(q->held(), held.size());
+    };
+    size_t next_command = 0;
+    for (size_t i = 0; i < arrivals.size(); i++) {
+        const double sent = arrivals[i].sent;
+        for (int guard = 0; owner == Owner::OnTime && q->nextRelease() <= sent && guard < 1000; guard++) collect(q->nextRelease());
+        for (; next_command < commands.size() && commands[next_command].at <= sent; next_command++) {
+            json command = commands[next_command].command;
+            const double at = commands[next_command].at;
+            EXPECT_TRUE(q->reconfigure(command, config, at, true));
+            config = command;
+            if (owner == Owner::OnTime) collect(at);  // what it holds may wait for something else now
+        }
+        TestInfo info(arrivals[i].arrival, sent);
+        const double before = info.time_received;
+        const bool lost = q->applyWithLoss(info);
+        if (lost && q->wasHeld()) {
+            EXPECT_EQ(info.time_received, before);
+            held.push_back(i);
+            outcomes[i].held = true;
+            if (held_count) ++*held_count;
+        } else if (lost) {
+            outcomes[i].lost = true;
+        } else {
+            outcomes[i].time = info.time_received;
+        }
+        EXPECT_FALSE(q->wasHeld());  // read once
+    }
+    collect(std::numeric_limits<double>::max());
+    EXPECT_TRUE(held.empty());
+    EXPECT_EQ(q->nextRelease(), std::numeric_limits<double>::infinity());
+    return outcomes;
+}
+
+struct HoldingCase {
+    const char* name;
+    json description;
+    double rate;   // messages per second, Poisson; 0: batches of 54 sent at each whole second
+    double jitter = 0.0;  // the messages reach the queue up to this many seconds after they are sent, in any order
+};
+
+std::vector<HoldingCase> holdingCases() {
+    json link = kBusLink;
+    link["max_backlog_seconds"] = 0.71;
+    link["propagation_delay"] = 0.002;
+    json servers = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.03}}}, {"servers", 3}, {"max_queue_messages", 60},
+                    {"propagation_delay", 0.002}};
+    json spread = link;
+    spread["coupling_step"] = 1.0;
+    json steady = link;
+    steady["offered_messages_per_second"] = 54;
+    json steady_spread = steady;
+    steady_spread["coupling_step"] = 1.0;
+    json flood = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}, {"background_load", 0.5}};
+    json messages = link;
+    messages.erase("max_backlog_seconds");
+    messages["max_queue_messages"] = 168;
+    return {{"link", link, 54.0},        {"three servers", servers, 80.0}, {"spread", spread, 0.0},       {"steady state", steady, 54.0},
+            {"steady spread", steady_spread, 0.0}, {"flood", flood, 20.0}, {"message buffer", messages, 54.0}, {"link batches", link, 0.0},
+            {"out of order", messages, 54.0, 0.3}};
+}
+
+std::vector<Arrival> arrivalsOf(const HoldingCase& c, double until) {
+    std::vector<Arrival> arrivals;
+    if (c.rate > 0) {
+        Rng rng(22);
+        std::uniform_real_distribution<double> jitter(0.0, c.jitter);
+        for (double t : poissonArrivals(c.rate, static_cast<size_t>(c.rate * until * 1.2), 21))
+            if (t < until) arrivals.push_back({t + (c.jitter > 0 ? jitter(rng) : 0.0), t});
+    } else {
+        for (int s = 1; s < until; s++)
+            for (int k = 0; k < 54; k++) arrivals.push_back({double(s), double(s)});
+    }
+    return arrivals;
+}
+
+}  // namespace
+
+TEST(QueueHolding, AtTheNaturalEndAHeldMessageGetsTheTimeOfAQueueThatDoesNotHold) {
+    // A stall of 10 s at t = 100: the messages held get, when the stall is over, the very time that a queue that
+    // does not hold gives them at once, whether the owner comes back at the end of the stall or much later
+    for (const auto& c : holdingCases()) {
+        const auto arrivals = arrivalsOf(c, 140.0);
+        const std::vector<TimedCommand> commands = {{100.0, stall(10.0)}};
+        size_t held = 0;
+        const auto expected = runQueue(c.description, 3, commands, arrivals, Owner::None);
+        for (Owner owner : {Owner::OnTime, Owner::Late}) {
+            const auto got = runQueue(c.description, 3, commands, arrivals, owner, &held);
+            ASSERT_EQ(got.size(), expected.size());
+            for (size_t i = 0; i < got.size(); i++) {
+                ASSERT_EQ(got[i].lost, expected[i].lost) << c.name << " " << i;
+                if (!got[i].lost) { ASSERT_EQ(got[i].time, expected[i].time) << c.name << " " << i << " sent " << arrivals[i].sent; }
+            }
+        }
+        EXPECT_GT(held, 100u) << c.name;
+    }
+}
+
+TEST(QueueHolding, WhatIsHeldLeavesAsFromAQueueWhosePauseEndedThen) {
+    // A clear, a shorter or a longer stall sent during a stall, a clear of a stall that started later than its command:
+    // the queue that holds gives every message the time that a queue paused from the start until the new end gives
+    // it, and loses the messages that a queue that does not hold loses. (A clear also ends the flood of the queue: the
+    // reference is cleared too, at the end of its stall.)
+    struct Scenario {
+        const char* name;
+        std::vector<TimedCommand> commands;
+        std::vector<TimedCommand> reference;
+    };
+    const std::vector<Scenario> scenarios = {
+        {"clear", {{100.0, stall(10.0)}, {104.0, kClearPattern}}, {{100.0, stall(4.0)}, {104.0, kClearPattern}}},
+        {"shorter", {{100.0, stall(10.0)}, {101.5, stall(1.0)}}, {{100.0, stall(2.5)}}},
+        {"longer", {{100.0, stall(10.0)}, {101.5, stall(15.0)}}, {{100.0, stall(16.5)}}},
+        {"delayed then cleared", {{98.0, stall(10.0, 2.0)}, {104.0, kClearPattern}}, {{98.0, stall(4.0, 2.0)}, {104.0, kClearPattern}}},
+    };
+    for (const auto& c : holdingCases()) {
+        const auto arrivals = arrivalsOf(c, 140.0);
+        for (const auto& s : scenarios) {
+            size_t held = 0;
+            const auto reference = runQueue(c.description, 3, s.reference, arrivals, Owner::None);
+            const auto not_holding = runQueue(c.description, 3, s.commands, arrivals, Owner::None);
+            for (Owner owner : {Owner::OnTime, Owner::Late}) {
+                const auto got = runQueue(c.description, 3, s.commands, arrivals, owner, &held);
+                for (size_t i = 0; i < got.size(); i++) {
+                    ASSERT_EQ(got[i].lost, not_holding[i].lost) << c.name << ", " << s.name << " " << i;
+                    if (!got[i].lost && !got[i].held) {
+                        ASSERT_EQ(got[i].time, not_holding[i].time) << c.name << ", " << s.name << " " << i;
+                    }
+                    // A message processed before the command but reaching the queue after it keeps the place in the
+                    // schedule that the pause known then gave it: with arrivals out of order, the reference is not exact
+                    if (c.jitter > 0) continue;
+                    ASSERT_EQ(got[i].lost, reference[i].lost) << c.name << ", " << s.name << " " << i;
+                    if (!got[i].lost) { ASSERT_NEAR(got[i].time, reference[i].time, 1e-9) << c.name << ", " << s.name << " " << i << " sent " << arrivals[i].sent; }
+                }
+            }
+            EXPECT_GT(held, 40u) << c.name << ", " << s.name;
+        }
+    }
+}
+
+TEST(QueueHolding, AClearLetsWhatIsHeldLeaveInItsOrderBeforeWhatComesAfter) {
+    // 10 ms per message, a buffer of 0.505 s (50 messages), 20 messages per second, a stall of 10 s from t = 20 cleared
+    // at t = 24: 80 messages arrive during the stall, 50 are held and 30 lost. The 50 leave from t = 24 on, one every
+    // 10 ms, then the messages that arrive from t = 24 on: what is held still fills the buffer at that instant
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"propagation_delay", 0.005}, {"max_backlog_seconds", 0.505}};
+    std::vector<Arrival> arrivals;
+    for (int i = 0; i < 400; i++) arrivals.push_back({18.0 + i * 0.05, 18.0 + i * 0.05});
+    size_t held = 0;
+    const auto got = runQueue(link, 1, {{20.0, stall(10.0)}, {24.0, kClearPattern}}, arrivals, Owner::OnTime, &held);
+    EXPECT_EQ(held, 50u);
+    int k = 0, lost = 0;
+    double last_held = 0.0;
+    for (size_t i = 0; i < got.size(); i++) {
+        const double t = arrivals[i].sent;
+        if (t < 20.0 - 1e-9) {
+            EXPECT_NEAR(got[i].time, t + 0.015, 1e-9) << t;
+        } else if (t < 24.0 - 1e-9) {
+            if (got[i].lost) {
+                lost++;
+                continue;
+            }
+            EXPECT_NEAR(got[i].time, 24.0 + 0.01 * ++k + 0.005, 1e-9) << t;
+            last_held = got[i].time;
+        } else if (i == 120) {
+            EXPECT_TRUE(got[i].lost);   // t = 24: the buffer is full of what the element holds
+        } else {
+            EXPECT_FALSE(got[i].lost) << t;
+            EXPECT_GT(got[i].time, last_held) << t;
+        }
+    }
+    EXPECT_EQ(k, 50);
+    EXPECT_EQ(lost, 30);
+    // The message of t = 24.05 leaves right after the 50, and the one of t = 25 finds an empty queue
+    EXPECT_NEAR(got[121].time, 24.0 + 0.51 + 0.005, 1e-9);
+    EXPECT_NEAR(got[140].time, 25.0 + 0.015, 1e-9);
+}
+
+TEST(QueueHolding, WhatItHoldsIsPartOfItsDump) {
+    // Dumped at t = 23 with messages held, then left to the natural end of the stall, or cleared at t = 25
+    for (const bool clear : {false, true}) {
+        const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_queue_messages", 80}};
+        auto q = makeQueue(link);
+        ASSERT_TRUE(q->setHolding(true));
+        json command = stall(10.0), config = link;
+        ASSERT_TRUE(q->reconfigure(command, config, 20.0, true));
+        config = command;
+        for (int i = 0; i < 60; i++) {
+            TestInfo info(20.0 + i * 0.05);
+            ASSERT_TRUE(q->applyWithLoss(info));
+            ASSERT_TRUE(q->wasHeld());
+        }
+        std::shared_ptr<DelayFunction> base = q;
+        auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+        EXPECT_EQ(restored->held(), 60u);
+        EXPECT_TRUE(restored->mayHold());
+        EXPECT_EQ(restored->nextRelease(), 30.0);
+        for (auto* f : {static_cast<DelayFunction*>(q.get()), restored.get()}) {
+            if (!clear) continue;
+            json c = kClearPattern;
+            ASSERT_TRUE(f->reconfigure(c, config, 25.0, true));
+        }
+        std::vector<DelayFunction::Released> a, b;
+        const double at = clear ? 25.0 : 30.0;
+        q->release(at, a);
+        restored->release(at, b);
+        ASSERT_EQ(a.size(), 60u);
+        ASSERT_EQ(b.size(), 60u);
+        for (size_t i = 0; i < a.size(); i++) {
+            EXPECT_EQ(a[i].index, b[i].index);
+            EXPECT_EQ(a[i].time_received, b[i].time_received);
+            EXPECT_NEAR(a[i].time_received, at + 0.01 * static_cast<double>(a[i].index + 1), 1e-9);
+        }
+        for (int i = 0; i < 20; i++) {
+            TestInfo x(at + i * 0.05), y(at + i * 0.05);
+            ASSERT_EQ(q->applyWithLoss(x), restored->applyWithLoss(y));
+            ASSERT_EQ(x.time_received, y.time_received);
+        }
+        EXPECT_EQ(q->state(40.0), restored->state(40.0));
+    }
+}
+
+TEST(QueueHolding, NothingIsHeldWithoutAPauseOrWithHoldingOff) {
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_queue_messages", 5}};
+    // Holding on, no pause: a message lost by the buffer is lost, not held
+    auto q = makeQueue(link);
+    ASSERT_TRUE(q->setHolding(true));
+    EXPECT_FALSE(q->mayHold());
+    for (int i = 0; i < 8; i++) {
+        TestInfo info(10.0);
+        if (q->applyWithLoss(info)) { EXPECT_FALSE(q->wasHeld()); }
+    }
+    EXPECT_EQ(q->dropped(), 3u);
+    EXPECT_EQ(q->held(), 0u);
+    EXPECT_EQ(q->nextRelease(), std::numeric_limits<double>::infinity());
+    std::vector<DelayFunction::Released> released;
+    q->release(100.0, released);
+    EXPECT_TRUE(released.empty());
+    // A stall makes it able to hold; its end and the departure of what it held leave it unable again
+    json command = stall(5.0), config = link;
+    ASSERT_TRUE(q->reconfigure(command, config, 20.0, true));
+    EXPECT_TRUE(q->mayHold());
+    TestInfo during(21.0);
+    EXPECT_TRUE(q->applyWithLoss(during));
+    EXPECT_TRUE(q->wasHeld());
+    EXPECT_EQ(q->nextRelease(), 25.0);
+    q->release(25.0, released);
+    ASSERT_EQ(released.size(), 1u);
+    EXPECT_NEAR(released[0].time_received, 25.01, 1e-9);
+    for (double t : {40.0, 41.0}) {
+        TestInfo after(t);
+        EXPECT_FALSE(q->applyWithLoss(after));
+    }
+    EXPECT_FALSE(q->mayHold());   // the pause is behind every message now: it is taken out
+    // Holding off, with a pause: the time is given at once, as it always was
+    auto plain = makeQueue(withPause(link, 20.0, 30.0));
+    EXPECT_FALSE(plain->mayHold());
+    TestInfo held(22.0);
+    EXPECT_FALSE(plain->applyWithLoss(held));
+    EXPECT_NEAR(held.time_received, 30.01, 1e-9);
+    EXPECT_FALSE(plain->wasHeld());
+    EXPECT_EQ(plain->held(), 0u);
+    // A function of the core cannot hold
+    FixedDelay fixed(0.1);
+    EXPECT_FALSE(fixed.setHolding(true));
+    EXPECT_FALSE(fixed.mayHold());
+}
+
+TEST(QueueHolding, AMessageWhoseWorkEndsBeforeALaterPauseIsNotHeld) {
+    // A batch of 100 messages (1 s of work) at t = 9.5, a stall from t = 10 sent at t = 9: the first 50 leave before
+    // it and are given their time, the others are held. Cleared at t = 11 they leave from then on
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+    auto q = makeQueue(link);
+    ASSERT_TRUE(q->setHolding(true));
+    json command = stall(2.0, 1.0), config = link;
+    ASSERT_TRUE(q->reconfigure(command, config, 9.0, true));
+    config = command;
+    int given = 0, held = 0;
+    for (int i = 0; i < 100; i++) {
+        TestInfo info(9.5);
+        if (q->applyWithLoss(info)) {
+            ASSERT_TRUE(q->wasHeld());
+            held++;
+        } else {
+            given++;
+            EXPECT_LE(info.time_received, 10.0 + 1e-12);
+        }
+    }
+    EXPECT_NEAR(given, 50, 1);
+    EXPECT_EQ(given + held, 100);
+    json clear = kClearPattern;
+    ASSERT_TRUE(q->reconfigure(clear, config, 11.0, true));
+    std::vector<DelayFunction::Released> released;
+    q->release(11.0, released);
+    ASSERT_EQ(released.size(), static_cast<size_t>(held));
+    for (const auto& r : released) EXPECT_NEAR(r.time_received, 11.0 + 0.01 * static_cast<double>(given + static_cast<int>(r.index) + 1) - 0.5, 1e-9);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The steady state after a contingency, with spread arrivals: the element is in its steady state again only once
 // the schedule holds no work where its next message will stand, which with spread arrivals is behind its arrival
 // ---------------------------------------------------------------------------------------------------------------------

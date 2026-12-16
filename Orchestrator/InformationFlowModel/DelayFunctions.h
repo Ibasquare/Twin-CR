@@ -14,7 +14,10 @@ co-simulation of power systems.
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstddef>
+#include <limits>
 #include <random>
+#include <vector>
 
 /**
  * Abstract class for delay functions (part of the frozen model interface, see FunctionRegistry.h).
@@ -50,6 +53,33 @@ class DelayFunction {
             (void) config; (void) current_config; (void) now; (void) apply;
             return false;
         }
+
+        /**
+         * Holding. A function whose delay depends on something that is not over yet (the pause of the servers of a
+         * queue, which a later command can end or move) may hold the message instead of giving it a time, when its
+         * owner can keep it. The owner turns holding on; the function returns whether it can hold (default: no).
+         * With holding off, the default, a function behaves as if these methods did not exist.
+         *
+         * With holding on, applyWithLoss() returns true for a held message as for a lost one, and wasHeld() then says
+         * that it was a hold (reading it clears it). The function keeps, in the order it held them, what it needs to
+         * give each message its time later; the owner keeps the messages, in the same order. nextRelease() is the
+         * earliest simulation time at which the owner must come back (infinite while nothing is held); release(now)
+         * gives the time (time_received) of each held message whose time no longer depends on anything unfinished at
+         * 'now', by its index in that order, and keeps the others, in their order. After a reconfigure() that ends or
+         * moves what they wait for, the owner calls release() again. What a function holds is part of its dump.
+         * mayHold() is false while the function cannot hold a message: the owner keeps nothing then.
+         */
+        virtual bool setHolding(bool on) { (void) on; return false; }
+        virtual bool wasHeld() { return false; }
+        virtual bool mayHold() const { return false; }
+        virtual size_t held() const { return 0; }
+        virtual double nextRelease() const { return std::numeric_limits<double>::infinity(); }
+
+        struct Released {
+            size_t index;          // in the order of the messages held before the call
+            double time_received;  // when the message leaves the function
+        };
+        virtual void release(double now, std::vector<Released>& released) { (void) now; (void) released; }
 
         template<class Archive>
         void serialize(Archive& ar) {
