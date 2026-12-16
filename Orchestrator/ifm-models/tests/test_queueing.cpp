@@ -2059,6 +2059,21 @@ TEST(SpreadArrivals, PromotedSteadyStateElementKeepsItsDelay) {
     EXPECT_LT(promoted.largest, 0.3);             // the tail of a queue at this load, not the 0.7 s of a batch at one instant
 }
 
+TEST(SpreadArrivals, ASimulatedElementShowsTheDelayOfTheTrafficThatIsLeft) {
+    // Half of the declared traffic reaches the element (an outage upstream). In steady state it keeps the delay of
+    // its declared load; made simulated by a pattern that leaves its capacity as it is, it shows the delay of the
+    // traffic that is left.
+    json description = kSteadyLink;
+    description["coupling_step"] = 1.0;
+    auto q = makeQueue(description);
+    EXPECT_NEAR(feedBatches(*q, 35, 0, 1000).mean(), kLinkSojourn, 0.03 * kLinkSojourn);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 1.0}, {"duration", 5000}}, 1000.0);
+    feedBatches(*q, 35, 1000, 1020);
+    const double left = 0.01 + steady::waitOf(0.01, 0.0, 1, 35.0)->mean;
+    EXPECT_NEAR(feedBatches(*q, 35, 1020, 4000).mean(), left, 0.03 * left);
+    EXPECT_EQ(q->state(3999.0).at("mode"), "simulated");
+}
+
 TEST(SpreadArrivals, TheStreamStartsAgainAfterAReturnToTheSteadyState) {
     // A flood, the return to the steady state, a second flood much later: the element is simulated twice, each time
     // from its steady state, and keeps nothing in between

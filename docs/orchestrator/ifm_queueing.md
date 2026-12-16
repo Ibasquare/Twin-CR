@@ -391,8 +391,10 @@ which are refused.
 - A network-calculus bound checker is not implemented. The steady state of a whole cyber configuration is computed by
   the network generator for a tree with one sink.
 - The steady state of a queue uses its declared load (section 1.7). When an outage upstream removes traffic, the
-  elements downstream keep their nominal delay, slightly too high; a simulated element sees the messages that reach
-  it. The steady state has no transient: an element shows its nominal delay from its first message.
+  elements downstream keep their nominal delay, too high by at most their wait at the nominal load; a simulated
+  element sees the messages that reach it, so a pattern that makes such an element simulated (`degraded_capacity`
+  with a factor of 1) gives it the delay of the traffic that is left. The steady state has no transient: an element
+  shows its nominal delay from its first message.
 - In steady state the delays of two messages are drawn independently, so two messages of the same step may leave an
   element in the other order. So may they with spread arrivals: the messages are served in the order in which they
   reach the element, but each adds its own time in the element to its arrival. A queue simulated without
