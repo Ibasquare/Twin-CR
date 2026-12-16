@@ -728,7 +728,9 @@ would be right only after a live command (a pattern on an element that a live co
 is refused: such a command is to be sent live too.
 
 A command of the file that the session does not apply is not checked: in a session restarted from a dump, one whose
-time is the instant of the dump or before (section 7.2).
+time is the instant of the dump or before (section 7.2). A command whose time is after the end of the simulation is
+checked like the others, and a wrong one stops the start: the end time belongs to the job of the power system
+simulator and the check does not know it. Such a command is to be corrected or taken out of the file.
 
 ## 8. Generated networks
 

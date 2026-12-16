@@ -675,6 +675,23 @@ TEST(ScenarioFile, ARefusalKeepsItsPlaceInTheFileWhateverTheFactoryThrows) {
     }
 }
 
+TEST(ScenarioFile, AWrongCommandIsRefusedWhereverItsTimeLiesAlsoAfterTheEndOfTheSimulation) {
+    // The handler is not told when the simulation ends (the end time comes from the job of the power system
+    // simulator), and the event loop still runs the first event that follows the end time: the check takes no
+    // account of it
+    SessionDirectory directory;
+    SessionOptions options;
+    options.end_time = 100;
+    options.scenario_text = fileOf({kValidCommand, R"({"t_start": 500, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+                                                       "drop_function": {"type": "pattern", "pattern": "failure", "duraton": 5}})"});
+    try {
+        Session session(directory, options);
+        ADD_FAILURE() << "the file loaded";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_TRUE(contains(e.what(), "command 2 of 2 (\"change_network_characteristics\", t_start 500) is refused for node 'ARP_1': Pattern 'failure': unknown parameter 'duraton'")) << e.what();
+    }
+}
+
 TEST(ScenarioFile, ARemovalWrittenInTheFileWaitsForItsTime) {
     SessionDirectory directory;
     SessionOptions options;
