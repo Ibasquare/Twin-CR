@@ -553,6 +553,12 @@ of the command; `clear` sent as a delay or drop function ends the patterns of th
 `clear_network_contingencies` ends them on every element, with the delay and drop patterns. In all cases the
 functions of the element are left as they are.
 
+The end of a failure is followed at once by a general interrogation, and the states sent again cross the elements as
+they are at that moment. `clear_network_contingencies` therefore ends the integrity contingencies of every element
+before any failure, and each element of a command gets the `corruption_functions` list of the command before its
+delay and drop functions: the states sent again are delivered as they are when the same clear ends both, and
+through the list of the command when it carries one.
+
 **State and configuration.** The state of an element lists its contingencies under `integrity_contingencies`, oldest
 first: the `pattern`, then what the state shows for an integrity function (effect, `kinds`, `from`, `to`, `active`,
 `corrupted`, `signals`, `left_unchanged`). A contingency that has ended or was cleared is no longer listed. The

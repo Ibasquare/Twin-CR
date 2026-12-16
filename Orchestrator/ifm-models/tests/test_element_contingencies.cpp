@@ -16,6 +16,7 @@ co-simulation of power systems.
 #include "Information.h"
 #include "NetworkGraph.h"
 #include "Orchestrator.h"
+#include "Tase2.h"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -27,7 +28,9 @@ co-simulation of power systems.
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
+#include <ostream>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -145,6 +148,102 @@ class ElementContingencies : public ::testing::Test {
 
         std::filesystem::path dir_;
         std::unique_ptr<NetworkGraph> graph_;
+};
+
+// The SCADA watches the path to RTU_A, a node of type RTU: when the path becomes available again it asks for the
+// states (general interrogation), and RTU_A sends again, at once, the last value of each state that went through it.
+const json kWatchedNetwork = {
+    {"links", {{{"from", "RTU_A"}, {"fromtype", "RTU"}, {"to", "SCADA"}, {"totype", "SCADA"}}}},
+};
+
+struct Delivery {
+    std::string id;
+    double value;
+    double time_received;
+    bool operator==(const Delivery&) const = default;
+};
+
+std::ostream& operator<<(std::ostream& os, const Delivery& d) {
+    return os << d.id << " = " << d.value << " at " << d.time_received;
+}
+
+// The elements between RTU_A and the SCADA with the messages carried through them as the information flow model
+// carries them: each message that is sent crosses the elements of its path, then is delivered at the time it shows.
+class ResentStates : public ElementContingencies {
+    protected:
+        void SetUp() override {
+            ElementContingencies::SetUp();
+            std::ofstream(dir_ / "cyber_config.json") << kWatchedNetwork.dump();
+            start(0.0);
+            graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+            Orchestrator::get().subscribe<MeasurementSent>([this](const MeasurementSent& sent) { carry<MeasurementReceived>(sent); });
+            Orchestrator::get().subscribe<ControlSent>([this](const ControlSent& sent) { carry<ControlReceived>(sent); });
+            Orchestrator::get().subscribe<MeasurementReceived>(
+                [this](const MeasurementReceived& m) { delivered_.push_back({m.id, m.value.to_double(), m.time_received}); });
+        }
+
+        template <class Received, class Sent>
+        void carry(const Sent& sent) {
+            Received received(sent, now());
+            const auto& path = received.path;
+            for (size_t i = 0; i < path.size(); i++) {
+                if (graph_->getNode(path[i]).apply(received)) return;
+                if (i + 1 < path.size() && graph_->getLink(path[i], path[i + 1]).apply(received)) return;
+            }
+            const double time = received.time_received;
+            Orchestrator::get().emitLater(std::move(received), time);
+        }
+
+        CommunicationNode& rtu() { return graph_->getNode(graph_->getPath("RTU_A", "SCADA").front()); }
+        CommunicationLink& uplink() { return link("RTU_A", "SCADA"); }
+
+        // RTU_A sends the state 'id' to the SCADA, now
+        void sendState(const std::string& id, bool value) {
+            const auto type = tase2::SignalisationType::TS;
+            Orchestrator::get().emit(MeasurementSent(id, Value(value), now(), "SCADA", graph_->getPath("RTU_A", "SCADA"), "topic",
+                                                     tase2::Tase2Extension(id, type, tase2::getDefaultCause(type), tase2::QUALITY_VALIDITY_GOOD, false)));
+        }
+
+        // What the SCADA received since the last call, in the order of the identifiers
+        std::vector<Delivery> received() {
+            std::vector<Delivery> all = std::move(delivered_);
+            delivered_.clear();
+            std::sort(all.begin(), all.end(), [](const Delivery& a, const Delivery& b) { return a.id < b.id; });
+            return all;
+        }
+
+        // The states OPEN (false) and CLOSED (true) went through RTU_A, then the element 'failed' fails while the
+        // link to the SCADA delivers wrong states
+        void failWithWrongStates(const std::function<void(const json&)>& fail) {
+            at(1.0);
+            sendState("CLOSED", true);
+            sendState("OPEN", false);
+            at(2.0);
+            ASSERT_EQ(received(), (std::vector<Delivery>{{"CLOSED", 1.0, 1.0}, {"OPEN", 0.0, 1.0}}));
+            at(10.0);
+            contingency(pattern("wrong_states"), "RTU_A", "SCADA");
+            sendState("CLOSED", true);
+            at(11.0);
+            ASSERT_EQ(received(), (std::vector<Delivery>{{"CLOSED", 0.0, 10.0}}));  // the contingency acts on this link
+            fail({{"drop_function", pattern("failure")}});
+            sendState("CLOSED", true);
+            at(12.0);
+            ASSERT_TRUE(received().empty());  // nothing goes through any more
+        }
+
+        void failTheRtu() {
+            failWithWrongStates([this](const json& failure) { graph_->addCharacteristicsToNode("RTU_A", failure); });
+            ASSERT_FALSE(rtu().isAvailable());
+        }
+
+        void failTheLink() {
+            failWithWrongStates([this](const json& failure) { command(failure, "RTU_A", "SCADA"); });
+            ASSERT_FALSE(uplink().isAvailable());
+        }
+
+        const std::vector<Delivery> kTrueStatesAt20 = {{"CLOSED", 1.0, 20.0}, {"OPEN", 0.0, 20.0}};
+
+        std::vector<Delivery> delivered_;
 };
 
 }  // namespace
@@ -769,4 +868,148 @@ TEST_F(ElementContingencies, AfterARestoreAContingencyStillEndsAndIsRemoved) {
     // A contingency sent after the restore has a stream of its own too: the count of those applied is part of the dump
     contingency(pattern("falsified_values", {{"gain", 2.0}}));
     EXPECT_EQ(contingencies().size(), 1u);
+}
+
+// --- The states sent again when an element comes back -----------------------------------------------------------------
+
+TEST_F(ResentStates, AClearOfTheNetworkDeliversTheStatesSentAgainAsTheyAre) {
+    // The failure is on the node, the integrity contingency on its link: two elements, cleared by one command
+    failTheRtu();
+    at(20.0);
+    EXPECT_EQ(graph_->clearContingencies(), 2u);
+    EXPECT_TRUE(rtu().isAvailable());
+    EXPECT_TRUE(contingencies(uplink()).empty());
+    at(21.0);
+    EXPECT_EQ(received(), kTrueStatesAt20);
+}
+
+TEST_F(ResentStates, AClearOfTheNetworkCountsAnElementOnceAndClearsItsIntegrityContingenciesFirst) {
+    // The failure and the integrity contingency are on the same link
+    failTheLink();
+    at(20.0);
+    EXPECT_EQ(graph_->clearContingencies(), 1u);
+    EXPECT_TRUE(uplink().isAvailable());
+    at(21.0);
+    EXPECT_EQ(received(), kTrueStatesAt20);
+    EXPECT_EQ(graph_->clearContingencies(), 0u);
+}
+
+TEST_F(ResentStates, AnElementEndsItsIntegrityContingenciesBeforeItsFailure) {
+    // The clear of one element, as the element does it by itself
+    failTheLink();
+    at(20.0);
+    EXPECT_TRUE(uplink().clearContingencies());
+    EXPECT_TRUE(uplink().isAvailable());
+    EXPECT_TRUE(contingencies(uplink()).empty());
+    at(21.0);
+    EXPECT_EQ(received(), kTrueStatesAt20);
+    EXPECT_FALSE(uplink().clearContingencies());
+}
+
+TEST_F(ResentStates, ACommandThatClearsBothOnALinkDeliversTheStatesSentAgainAsTheyAre) {
+    // What the "Clear contingencies" entry of the Argus card sends for one element
+    failTheLink();
+    at(20.0);
+    command({{"drop_function", kClear}, {"corruption_functions", json::array({kClear})}}, "RTU_A", "SCADA");
+    EXPECT_TRUE(uplink().isAvailable());
+    at(21.0);
+    EXPECT_EQ(received(), kTrueStatesAt20);
+}
+
+TEST_F(ResentStates, ACommandThatClearsBothOnANodeDeliversTheStatesSentAgainAsTheyAre) {
+    // The states that RTU_A sends again cross RTU_A itself first
+    at(1.0);
+    sendState("CLOSED", true);
+    sendState("OPEN", false);
+    at(10.0);
+    received();
+    const json failed = {{"drop_function", pattern("failure")}, {"corruption_functions", json::array({pattern("wrong_states")})}};
+    graph_->addCharacteristicsToNode("RTU_A", failed);
+    ASSERT_FALSE(rtu().isAvailable());
+    ASSERT_EQ(contingencies(rtu()).size(), 1u);
+    at(20.0);
+    const json clear = {{"drop_function", kClear}, {"corruption_functions", json::array({kClear})}};
+    graph_->addCharacteristicsToNode("RTU_A", clear, Mode::Validate);
+    graph_->addCharacteristicsToNode("RTU_A", clear, Mode::Execute);
+    at(21.0);
+    EXPECT_EQ(received(), kTrueStatesAt20);
+    // and the same through the clear of the whole network
+    graph_->addCharacteristicsToNode("RTU_A", failed);
+    at(30.0);
+    EXPECT_EQ(graph_->clearContingencies(), 1u);
+    at(31.0);
+    EXPECT_EQ(received(), (std::vector<Delivery>{{"CLOSED", 1.0, 30.0}, {"OPEN", 0.0, 30.0}}));
+}
+
+TEST_F(ResentStates, ACommandThatRemovesTheDropFunctionAndClearsDeliversTheStatesSentAgainAsTheyAre) {
+    failTheLink();
+    at(20.0);
+    command({{"drop_function", json::object()}, {"corruption_functions", json::array({kClear})}}, "RTU_A", "SCADA");
+    EXPECT_TRUE(uplink().isAvailable());
+    at(21.0);
+    EXPECT_EQ(received(), kTrueStatesAt20);
+}
+
+TEST_F(ResentStates, TheCorruptionListOfACommandIsInPlaceWhenItsDropFunctionMakesTheElementAvailable) {
+    // The command that ends the failure of the link also lays a contingency over it: the states sent again cross it
+    at(1.0);
+    sendState("CLOSED", true);
+    sendState("OPEN", false);
+    at(10.0);
+    command({{"drop_function", pattern("failure")}}, "RTU_A", "SCADA");
+    at(20.0);
+    received();
+    command({{"drop_function", kClear}, {"corruption_functions", json::array({pattern("wrong_states")})}}, "RTU_A", "SCADA");
+    at(21.0);
+    EXPECT_EQ(received(), (std::vector<Delivery>{{"CLOSED", 0.0, 20.0}, {"OPEN", 1.0, 20.0}}));
+}
+
+TEST_F(ResentStates, AFailureAndAContingencyOfTheSameDurationEndTogether) {
+    at(1.0);
+    sendState("CLOSED", true);
+    sendState("OPEN", false);
+    at(10.0);
+    received();
+    command({{"drop_function", pattern("failure", {{"duration", 10}})}, {"corruption_functions", json::array({pattern("wrong_states", {{"duration", 10}})})}},
+            "RTU_A", "SCADA");
+    ASSERT_FALSE(uplink().isAvailable());
+    at(21.0);
+    EXPECT_TRUE(uplink().isAvailable());
+    EXPECT_EQ(received(), kTrueStatesAt20);  // the end of the window is not part of it
+}
+
+TEST_F(ElementContingencies, ACommandGivesWhatItsThreeFunctionsGiveOneByOne) {
+    // A delay function, a drop function and a corruption list in one command, on an element that stays available: the
+    // element delivers what it delivers when the three are sent in three commands, in any order. Each draws from its
+    // own stream.
+    const json delay = {{"type", "gauss"}, {"mean", 0.1}, {"stddev", 0.02}};
+    const json drop = {{"type", "random"}, {"value", 0.3}};
+    const json corruption = json::array({{{"type", "noise"}, {"stddev", 1.0}}, pattern("noisy_values", {{"stddev", 5.0}})});
+    struct Outcome {
+        bool dropped;
+        double value, time_received;
+        bool operator==(const Outcome&) const = default;
+    };
+    const auto outcomes = [&](const std::vector<json>& commands) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        at(10.0);
+        for (const json& c : commands) command(c, "RTU_2", "ROUTER");
+        std::vector<Outcome> all;
+        size_t dropped = 0;
+        for (int i = 0; i < 300; i++) {
+            at(10.0 + 0.1 * (i + 1));
+            MeasurementSent sent("U", Value(100.0 + i), now(), "SCADA", {}, "topic", std::nullopt);
+            MeasurementReceived received(sent, now());
+            const bool lost = link("RTU_2", "ROUTER").apply(received);
+            dropped += lost;
+            all.push_back({lost, received.value.to_double(), received.time_received});
+        }
+        EXPECT_GT(dropped, 50u);
+        EXPECT_LT(dropped, 150u);
+        return all;
+    };
+    const auto together = outcomes({{{"delay_function", delay}, {"drop_function", drop}, {"corruption_functions", corruption}}});
+    EXPECT_EQ(together, outcomes({{{"delay_function", delay}}, {{"drop_function", drop}}, {{"corruption_functions", corruption}}}));
+    EXPECT_EQ(together, outcomes({{{"corruption_functions", corruption}}, {{"drop_function", drop}}, {{"delay_function", delay}}}));
 }

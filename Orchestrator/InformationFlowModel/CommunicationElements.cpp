@@ -86,7 +86,9 @@ void CommunicationElement::setDelayFunction(const nlohmann::json::basic_json::va
 
 bool CommunicationElement::clearContingencies() {
     static const nlohmann::json clear = {{"type", "pattern"}, {"pattern", "clear"}};
-    bool changed = false;
+    // The integrity contingencies first: the end of a failure, below, makes the element available again, and the
+    // states that are sent again at that moment must cross none of the contingencies that this clear ends
+    bool changed = endCorruptionContingencies();
     // A delay function that takes patterns in place gives up those it carries; the others carry none
     if (delay_function_ && *delay_function_) {
         nlohmann::json effective = clear;
@@ -100,7 +102,6 @@ bool CommunicationElement::clearContingencies() {
         setDropFunction(clear, Mode::Execute);
         changed = true;
     }
-    if (endCorruptionContingencies()) changed = true;
     return changed;
 }
 

@@ -83,11 +83,18 @@ class CommunicationElement {
         void setCorruptionFunctions(const nlohmann::json& list, Mode mode=Mode::Validate);
 
         /**
-         * End the contingency patterns that act on the element (the "clear" pattern, on its delay and drop functions,
-         * and the contingencies laid over its corruption functions).
+         * End the contingency patterns that act on the element (the contingencies laid over its corruption functions,
+         * then the "clear" pattern on its delay and drop functions).
          * An element without a pattern is left as it is. Returns whether the element changed.
          */
         bool clearContingencies();
+
+        /**
+         * Remove the contingencies laid over the corruption functions, and nothing else. Returns whether there was one.
+         * A clear of several elements calls it on each of them before clearContingencies() on any: the end of a failure
+         * makes states cross other elements at once.
+         */
+        bool endCorruptionContingencies();
 
         nlohmann::json getDelayFunctionConfig() const { return delay_function_config_; }
 
@@ -204,9 +211,6 @@ class CommunicationElement {
 
         /** Orchestrator callback: remove the contingencies that are over and re-arm. */
         void onContingencyEnd(uint64_t generation);
-
-        /** Remove the contingencies laid over the corruption functions. Returns whether there was one. */
-        bool endCorruptionContingencies();
 
         std::vector<std::shared_ptr<MonitoredPath>> observers_;
         bool available_ = true;

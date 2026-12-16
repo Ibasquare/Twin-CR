@@ -395,14 +395,16 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
     try {
         auto& node = getNode(node_name_to_id_[node_name]);
 
+        // The corruption list first: a drop function can make the element available again, and the states that are
+        // sent again at that moment cross the element as the command leaves it
+        if (characteristics.contains("corruption_functions")) {
+            node.setCorruptionFunctions(characteristics["corruption_functions"], mode);
+        }
         if (characteristics.contains("delay_function")) {
             node.setDelayFunction(characteristics["delay_function"], mode);
         }
         if (characteristics.contains("drop_function")) {
             node.setDropFunction(characteristics["drop_function"], mode);
-        }
-        if (characteristics.contains("corruption_functions")) {
-            node.setCorruptionFunctions(characteristics["corruption_functions"], mode);
         }
     } catch (const nlohmann::detail::type_error& e) {
         throw std::invalid_argument("Invalid node characteristics: " + std::string(e.what()) + " in:\n" + characteristics.dump());
@@ -410,9 +412,17 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
 }
 
 size_t NetworkGraph::clearContingencies() {
+    std::vector<CommunicationElement*> elements;
+    for (auto& [_, node] : graph_.get_vertices()) elements.push_back(node.get());
+    for (auto& [_, link] : graph_.get_edges()) elements.push_back(link.get());
+    // Two passes. The end of a failure makes its element available again, and the states that are sent again at that
+    // moment cross other elements: every contingency laid over corruption functions is ended before any failure is
+    std::vector<char> changed(elements.size());
+    for (size_t i = 0; i < elements.size(); i++) changed[i] = elements[i]->endCorruptionContingencies();
     size_t cleared = 0;
-    for (auto& [_, node] : graph_.get_vertices()) cleared += node->clearContingencies();
-    for (auto& [_, link] : graph_.get_edges()) cleared += link->clearContingencies();
+    for (size_t i = 0; i < elements.size(); i++) {
+        if (elements[i]->clearContingencies() || changed[i]) cleared++;
+    }
     return cleared;
 }
 
@@ -420,14 +430,16 @@ void NetworkGraph::addCharacteristicsToLink(std::string source, std::string dest
     try {
         auto& link = getLinkOrThrow(source, destination);
 
+        // The corruption list first: a drop function can make the element available again, and the states that are
+        // sent again at that moment cross the element as the command leaves it
+        if (characteristics.contains("corruption_functions")) {
+            link.setCorruptionFunctions(characteristics["corruption_functions"], mode);
+        }
         if (characteristics.contains("delay_function")) {
             link.setDelayFunction(characteristics["delay_function"], mode);
         }
         if (characteristics.contains("drop_function")) {
             link.setDropFunction(characteristics["drop_function"], mode);
-        }
-        if (characteristics.contains("corruption_functions")) {
-            link.setCorruptionFunctions(characteristics["corruption_functions"], mode);
         }
     } catch (const nlohmann::detail::type_error& e) {
         throw std::invalid_argument("Invalid link characteristics: " + std::string(e.what()) + " in:\n" + characteristics.dump());
