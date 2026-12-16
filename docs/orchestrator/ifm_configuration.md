@@ -231,8 +231,8 @@ tolerance.
 at most 2^30). The signals beyond that number are left as they are. A signal is known by a 64-bit hash of its
 identifier. `replay` keeps the first `max_samples` values of each signal in the recorded window and ignores the
 following ones; a signal that showed no value in the recorded window is left as it is. The random draws of `noise` and
-`spikes` come from the stream of the function on its element (section 2), and only the messages the function acts on
-take from it. Streams and states are part of a dump.
+`spikes` come from the stream of the function on its element (section 2); a message outside the window or of a signal
+that is not selected takes nothing from it. Streams and states are part of a dump.
 
 The state of an element lists, for each of its integrity functions, the effect, the window (`from`, `to`), whether it
 is `active`, the number of values `corrupted`, the number of `signals` it keeps a state for, and under
