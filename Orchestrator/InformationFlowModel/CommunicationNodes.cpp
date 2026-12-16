@@ -50,6 +50,18 @@ bool CommunicationNode::apply(ControlReceived& info) {
     return dropped;
 }
 
+void CommunicationNode::afterRelease(MeasurementReceived& info) {
+    if (publish_intermediary_info_ && info.destination != name_) {
+        Orchestrator::get().scheduleEvent(info.time_received, makeCallback<&CommunicationNode::publishIntermediaryMeasurement>(this, info));
+    }
+}
+
+void CommunicationNode::afterRelease(ControlReceived& info) {
+    if (publish_intermediary_info_ && info.destination != name_) {
+        Orchestrator::get().scheduleEvent(info.time_received, makeCallback<&CommunicationNode::publishIntermediaryControl>(this, info));
+    }
+}
+
 void CommunicationNode::publishIntermediaryMeasurement(const MeasurementReceived& info) {
     Broker::get().publishIntermediaryMeasurement(info, name_);
 }

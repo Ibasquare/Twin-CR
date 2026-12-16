@@ -56,6 +56,15 @@ class NetworkGraph {
         NetworkGraph(std::filesystem::path cyber_config_path, const std::string& scada_location, std::optional<nlohmann::json> cycosim_config, uint64_t seed = 0);
 
         NetworkGraph() = default;  // Default constructor needed for deserialization
+        NetworkGraph(const NetworkGraph&) = delete;  // Its elements point to it (CommunicationElement::setGraph)
+        NetworkGraph& operator=(const NetworkGraph&) = delete;
+
+        /**
+         * A message that 'element' held goes on: the elements of its path after 'element', as the information flow
+         * model goes through them, then its delivery at its time_received, unless one of them loses or holds it.
+         */
+        void carryOn(const CommunicationElement& element, MeasurementReceived& info);
+        void carryOn(const CommunicationElement& element, ControlReceived& info);
 
         CommunicationNode& getNode(graaf::vertex_id_t id) const { return *graph_fast_node_accesser_[id]; }
         std::shared_ptr<CommunicationNode> getNodePtr(graaf::vertex_id_t id) { return graph_fast_node_accesser_[id]; }
@@ -186,6 +195,8 @@ class NetworkGraph {
             for (auto& [key, edge] : edges) {
                 graph_.add_edge(key.first, key.second, edge);
             }
+            for (auto& node : graph_fast_node_accesser_) node->setGraph(this);
+            for (auto& [key, link] : graph_fast_link_accesser_) link->setGraph(this);
             // Orchestrator callbacks are not part of the dump
             rescheduleAvailabilityProcesses();
         }
@@ -193,6 +204,8 @@ class NetworkGraph {
     private:
         void addCommunicationNodeToGraph(std::string name, std::string type);
         void addCommunicationLinkToGraph(std::string source, std::string destination, std::string channel_type);
+        template <class T>
+        void carryOnAfter(const CommunicationElement& element, T& info);
         std::optional<std::vector<graaf::vertex_id_t>> breadthFirstSearchWithCache(graaf::vertex_id_t source, graaf::vertex_id_t destination);
 
         /**

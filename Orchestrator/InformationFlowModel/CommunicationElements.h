@@ -22,6 +22,7 @@ co-simulation of power systems.
 
 #include <cassert>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -30,6 +31,33 @@ co-simulation of power systems.
 #include <nlohmann/json.hpp>
 
 class MonitoredPath;
+class NetworkGraph;
+
+/**
+ * Copy of a message that an element holds (DelayFunction::setHolding): what it needs to go on along its path when the
+ * element lets it go. 'time_received' is set then.
+ */
+struct HeldMessage {
+    HeldMessage() = default;  // For deserialization
+    HeldMessage(const InformationReceived& info, bool control_) :
+        control(control_), id(info.id), value(info.value), time_sent(info.time_sent), destination(info.destination), path(info.path),
+        topic(info.topic), tase2_data(info.tase2_data), time_received(info.time_received) {}
+
+    bool control = false;  // a ControlReceived, else a MeasurementReceived
+    std::string id;
+    Value value;
+    double time_sent = 0.0;
+    std::string destination;
+    std::vector<graaf::vertex_id_t> path;
+    std::string topic;
+    std::optional<tase2::Tase2Extension> tase2_data;
+    double time_received = 0.0;
+
+    template<class Archive>
+    void serialize(Archive& ar) {
+        ar(control, id, value, time_sent, destination, path, topic, tase2_data, time_received);
+    }
+};
 
 /**
  * Abstract class for CommunicationLinks and CommunicationNodes
@@ -156,15 +184,25 @@ class CommunicationElement {
 
         /**
          * Re-arm the orchestrator callbacks of the element: the one that tracks the availability process of the drop
-         * function (if any) and the one that removes a contingency at its end.
+         * function (if any), the one that removes a contingency at its end and the one that lets go what it holds.
          * Called after deserialisation (callbacks are not part of the dump).
          */
         void rescheduleAvailabilityProcess();
 
+        /**
+         * The graph the element is part of. An element of a graph turns holding on for its delay function: a message
+         * that the function holds (the pause of a queue that a command may still end or move) is kept by the element,
+         * and goes on along its path from the element, through the graph, when the function gives it its time.
+         */
+        void setGraph(NetworkGraph* graph) { graph_ = graph; }
+
+        /** Messages the element holds. */
+        size_t heldMessages() const { return held_.size() + leaving_.size(); }
+
         template<class Archive>
         void serialize(Archive& ar) {
             ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_, availability_generation_,
-               configured_corruption_functions_, contingencies_applied_, contingency_generation_);
+               configured_corruption_functions_, contingencies_applied_, contingency_generation_, held_, leaving_);
         }
 
     protected:
@@ -180,6 +218,7 @@ class CommunicationElement {
             if (delay_function_) {
                 [[maybe_unused]] double time_before = info.time_received;
                 if ((*delay_function_)->applyWithLoss(info)) {
+                    if (may_hold_) return keepIfHeld(info);  // held, or lost
                     return 1;  // lost by the delay function (e.g. buffer overflow of a queue)
                 }
                 assert(info.time_received >= time_before && "A delay function must never move time_received backwards");
@@ -198,7 +237,33 @@ class CommunicationElement {
         std::vector<std::shared_ptr<CorruptionFunction>> corruption_functions_;
         uint64_t seed_ = 0;
 
+        /**
+         * What a node does after the functions of the element for a message that goes on (CommunicationNode, RTU):
+         * called for a message the element held, when it lets it go.
+         */
+        virtual void afterRelease(MeasurementReceived& info) { (void) info; }
+        virtual void afterRelease(ControlReceived& info) { (void) info; }
+
     private:
+        /** A message that the delay function did not deliver: kept if it was held. Returns 1 (not delivered now). */
+        [[gnu::noinline, gnu::cold]] bool keepIfHeld(const MeasurementReceived& info);
+        [[gnu::noinline, gnu::cold]] bool keepIfHeld(const ControlReceived& info);
+
+        /** After a change of the delay function: whether it may hold, and a release at once if the element holds messages. */
+        void afterDelayChange();
+
+        /** The messages held leave now: the delay function that held them is replaced. */
+        void letGo();
+
+        /** Arm the orchestrator callback that lets go what the element holds at 'at'; the one armed before is void. */
+        void armRelease(double at);
+
+        /** Orchestrator callback: the messages whose time is known leave the element, in order of time; then re-arm. */
+        void onRelease(uint64_t generation);
+
+        /** A message leaves the element at its time_received: the corruption functions, the node, then its path. */
+        void carryOn(HeldMessage& message);
+
         void notifyObservers();
 
         /** Arm the orchestrator callback for the next transition of the availability process of the drop function. */
@@ -222,11 +287,16 @@ class CommunicationElement {
         size_t configured_corruption_functions_ = 0;  // the first ones are configured, the following ones are contingencies
         uint64_t contingencies_applied_ = 0;          // contingencies laid over the element so far: each has its own random stream
         uint64_t contingency_generation_ = 0;         // Invalidates the callback armed for the end of a contingency
+        // Messages held (DelayFunction::setHolding), last so that the members read on the message path keep their place
+        bool may_hold_ = false;                       // the delay function may hold a message
+        NetworkGraph* graph_ = nullptr;               // not part of the dump: set by the graph
+        std::vector<HeldMessage> held_;               // in the order the delay function held them
+        std::vector<HeldMessage> leaving_;            // given their time already, leaving at the next release
+        uint64_t release_generation_ = 0;             // Invalidates the callback armed for a release
+        double release_at_ = std::numeric_limits<double>::infinity();  // time of the callback armed, if any
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);
-
-class NetworkGraph;
 
 class MonitoredPath : public std::enable_shared_from_this<MonitoredPath> {
     public:

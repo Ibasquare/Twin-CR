@@ -33,6 +33,7 @@ co-simulation of power systems.
 #include <ostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using json = nlohmann::json;
@@ -1012,4 +1013,345 @@ TEST_F(ElementContingencies, ACommandGivesWhatItsThreeFunctionsGiveOneByOne) {
     const auto together = outcomes({{{"delay_function", delay}, {"drop_function", drop}, {"corruption_functions", corruption}}});
     EXPECT_EQ(together, outcomes({{{"delay_function", delay}}, {{"drop_function", drop}}, {{"corruption_functions", corruption}}}));
     EXPECT_EQ(together, outcomes({{{"corruption_functions", corruption}}, {{"drop_function", drop}}, {{"delay_function", delay}}}));
+}
+
+// --- Messages held by a stalled queue -----------------------------------------------------------------------------------
+
+namespace {
+
+// 10 ms per message, a buffer of 0.505 s of work (50 messages)
+const json kQueue = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 0.505}};
+
+json stallFor(double duration, double delay = 0.0) {
+    json p = pattern("stall", {{"duration", duration}});
+    if (delay > 0) p["delay"] = delay;
+    return p;
+}
+
+// The network of the fixture above, its messages carried as the information flow model carries them: a message crosses
+// the elements of its path when it is sent and is delivered at the time it shows; one that an element holds goes on
+// from that element when the element lets it go.
+class HeldMessages : public ElementContingencies {
+    protected:
+        void SetUp() override {
+            ElementContingencies::SetUp();
+            subscribe();
+            command({{"delay_function", kQueue}});
+        }
+
+        void subscribe() {
+            Orchestrator::get().subscribe<MeasurementSent>([this](const MeasurementSent& sent) { carry<MeasurementReceived>(sent); });
+            Orchestrator::get().subscribe<ControlSent>([this](const ControlSent& sent) { carry<ControlReceived>(sent); });
+            Orchestrator::get().subscribe<MeasurementReceived>(
+                [this](const MeasurementReceived& m) { delivered_.push_back({m.id, m.value.to_double(), m.time_received}); });
+            Orchestrator::get().subscribe<ControlReceived>(
+                [this](const ControlReceived& c) { delivered_.push_back({c.id, c.value.to_double(), c.time_received}); });
+        }
+
+        template <class Received, class Sent>
+        void carry(const Sent& sent) {
+            Received received(sent, now());
+            const auto& path = received.path;
+            for (size_t i = 0; i < path.size(); i++) {
+                if (graph_->getNode(path[i]).apply(received)) return;
+                if (i + 1 < path.size() && graph_->getLink(path[i], path[i + 1]).apply(received)) return;
+            }
+            const double time = received.time_received;
+            Orchestrator::get().emitLater(std::move(received), time);
+        }
+
+        // RTU_1 sends the measurement 'id' to the SCADA, now
+        void send(const std::string& id, double value) {
+            Orchestrator::get().emit(MeasurementSent(id, Value(value), now(), "SCADA", graph_->getPath("RTU_1", "SCADA"), "topic", std::nullopt));
+        }
+
+        // The SCADA sends the command 'id' to RTU_1, now
+        void order(const std::string& id, double value) {
+            Orchestrator::get().emit(ControlSent(id, Value(value), now(), "RTU_1", graph_->getPath("SCADA", "RTU_1"), "topic", std::nullopt));
+        }
+
+        void restoreAt(double t) {
+            restore(dump(), t);
+            subscribe();
+        }
+
+        // What was delivered since the last call, in the order of delivery
+        std::vector<Delivery> received() {
+            std::vector<Delivery> all = std::move(delivered_);
+            delivered_.clear();
+            return all;
+        }
+
+        size_t held(CommunicationElement& element) { return element.getElementState().value("held_messages", size_t(0)); }
+        size_t held() { return held(link()); }
+
+        // No callback of any element is left in the event queue: the clock does not move (the orchestrator of the
+        // tests keeps one event of its own, at the end of its first two periods)
+        void nothingLeftArmed() {
+            const double t = now();
+            Orchestrator::get().run(1e6);
+            EXPECT_EQ(now(), t);
+        }
+
+        // Five measurements M0..M4 of values 0..4 sent at t = 12 through a link stalled from t = 10 to t = 20
+        void fiveHeld() {
+            at(10.0);
+            command({{"delay_function", stallFor(10.0)}});
+            at(12.0);
+            for (int i = 0; i < 5; i++) send("M" + std::to_string(i), i);
+            at(19.9);
+            ASSERT_TRUE(received().empty());
+            ASSERT_EQ(held(), 5u);
+        }
+
+        // M0..M4 delivered from 'from' on, one every 10 ms, with the bias of +1 of their link
+        static std::vector<Delivery> fiveFrom(double from, double added = 1.0) {
+            std::vector<Delivery> d;
+            for (int i = 0; i < 5; i++) d.push_back({"M" + std::to_string(i), i + added, from + 0.01 * (i + 1)});
+            return d;
+        }
+
+        static void expectSame(const std::vector<Delivery>& got, const std::vector<Delivery>& expected) {
+            ASSERT_EQ(got.size(), expected.size());
+            for (size_t i = 0; i < got.size(); i++) {
+                EXPECT_EQ(got[i].id, expected[i].id) << i;
+                EXPECT_EQ(got[i].value, expected[i].value) << i;
+                EXPECT_NEAR(got[i].time_received, expected[i].time_received, 1e-9) << i;
+            }
+        }
+
+        std::vector<Delivery> delivered_;
+};
+
+}  // namespace
+
+TEST_F(HeldMessages, AtTheEndOfTheStallWhatTheLinkHeldLeavesInItsOrder) {
+    fiveHeld();
+    EXPECT_EQ(link().getElementState().at("delay_function").at("paused_until"), 20.0);
+    at(21.0);
+    expectSame(received(), fiveFrom(20.0));
+    EXPECT_EQ(held(), 0u);
+    EXPECT_FALSE(link().getElementState().contains("held_messages"));
+    nothingLeftArmed();
+}
+
+TEST_F(HeldMessages, AClearLetsWhatIsHeldLeaveFromThatInstantBeforeWhatComesAfter) {
+    fiveHeld();
+    at(15.0);
+    command({{"delay_function", kClear}});
+    EXPECT_TRUE(received().empty());  // they leave from the event loop, on the simulation thread
+    send("AFTER", 9.0);
+    at(15.5);
+    auto expected = fiveFrom(15.0);
+    expected.push_back({"AFTER", 10.0, 15.06});
+    expectSame(received(), expected);
+    EXPECT_EQ(held(), 0u);
+    at(21.0);  // the callback armed for the end of the stall finds nothing to do
+    EXPECT_TRUE(received().empty());
+}
+
+TEST_F(HeldMessages, ClearingTheNetworkLetsWhatIsHeldLeave) {
+    fiveHeld();
+    at(15.0);
+    EXPECT_EQ(graph_->clearContingencies(), 1u);
+    at(15.5);
+    expectSame(received(), fiveFrom(15.0));
+}
+
+TEST_F(HeldMessages, TheBufferLosesWhatItLostWithoutHolding) {
+    // 80 messages during the stall, one every 50 ms: the buffer keeps 50 and loses 30; the 50 leave at the clear
+    at(10.0);
+    command({{"delay_function", stallFor(10.0)}});
+    for (int i = 0; i < 80; i++) {
+        at(10.0 + 0.05 * i);
+        send("M" + std::to_string(i), i);
+    }
+    EXPECT_EQ(held(), 50u);
+    EXPECT_EQ(link().getElementState().at("delay_function").at("dropped"), 30);
+    at(15.0);
+    command({{"delay_function", kClear}});
+    at(16.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 50u);
+    for (size_t i = 0; i < got.size(); i++) {
+        EXPECT_EQ(got[i].id, "M" + std::to_string(i));
+        EXPECT_NEAR(got[i].time_received, 15.0 + 0.01 * static_cast<double>(i + 1), 1e-9);
+    }
+}
+
+TEST_F(HeldMessages, AStallReplacedByAShorterOrALongerOneMovesTheirDeparture) {
+    fiveHeld();
+    at(14.0);
+    command({{"delay_function", stallFor(2.0)}});   // ends at t = 16 instead of t = 20
+    at(15.9);
+    EXPECT_TRUE(received().empty());
+    at(17.0);
+    expectSame(received(), fiveFrom(16.0));
+    // and a longer one: from t = 30 to t = 40, made longer at t = 35 until t = 50
+    at(30.0);
+    command({{"delay_function", stallFor(10.0)}});
+    at(31.0);
+    for (int i = 0; i < 5; i++) send("M" + std::to_string(i), i);
+    at(35.0);
+    command({{"delay_function", stallFor(15.0)}});
+    at(49.9);
+    EXPECT_TRUE(received().empty());
+    at(51.0);
+    expectSame(received(), fiveFrom(50.0));
+}
+
+TEST_F(HeldMessages, AStallThatStartsLaterHoldsTheMessagesWhoseWorkCrossesItsStart) {
+    // A stall from t = 10, sent at t = 9; 100 messages at t = 9.5 (1 s of work): those served before t = 10 leave,
+    // the others are held, and leave from the clear at t = 11 on
+    at(9.0);
+    command({{"delay_function", stallFor(2.0, 1.0)}});
+    command({{"delay_function", {{"type", "queue"}, {"update", true}, {"max_backlog_seconds", 2.0}}}});
+    at(9.5);
+    for (int i = 0; i < 100; i++) send("M" + std::to_string(i), i);
+    at(10.5);
+    const auto before = received();
+    EXPECT_NEAR(static_cast<double>(before.size()), 50.0, 1.0);
+    for (const auto& d : before) EXPECT_LE(d.time_received, 10.0 + 1e-9);
+    EXPECT_EQ(held(), 100u - before.size());
+    command({{"delay_function", kClear}});   // at t = 10.5: the servers work again
+    at(12.0);
+    const auto after = received();
+    ASSERT_EQ(after.size(), 100u - before.size());
+    for (size_t i = 0; i < after.size(); i++) EXPECT_NEAR(after[i].time_received, 10.5 + 0.01 * static_cast<double>(before.size() + i + 1) - 0.5, 1e-9) << i;
+}
+
+TEST_F(HeldMessages, MeasurementsAndCommandsAreHeldByANode) {
+    // The router stalls: the measurements of RTU_1 and the commands of the SCADA wait in it, in their order
+    graph_->addCharacteristicsToNode("ROUTER", {{"delay_function", kQueue}});
+    at(10.0);
+    graph_->addCharacteristicsToNode("ROUTER", {{"delay_function", stallFor(5.0)}});
+    at(12.0);
+    send("M", 1.0);
+    order("OPEN", 0.0);
+    send("N", 2.0);
+    at(14.0);
+    EXPECT_TRUE(received().empty());
+    EXPECT_EQ(held(graph_->getNode(graph_->getPath("RTU_1", "SCADA")[1])), 3u);
+    at(16.0);
+    expectSame(received(), {{"M", 2.0, 15.01}, {"OPEN", 0.0, 15.02}, {"N", 3.0, 15.03}});
+}
+
+TEST_F(HeldMessages, AMessageHeldByTwoElementsInARowWaitsForBoth) {
+    // The link stalls until t = 20, the router behind it until t = 25
+    graph_->addCharacteristicsToNode("ROUTER", {{"delay_function", kQueue}});
+    at(10.0);
+    command({{"delay_function", stallFor(10.0)}});
+    graph_->addCharacteristicsToNode("ROUTER", {{"delay_function", stallFor(15.0)}});
+    at(12.0);
+    for (int i = 0; i < 5; i++) send("M" + std::to_string(i), i);
+    at(21.0);
+    EXPECT_TRUE(received().empty());
+    EXPECT_EQ(held(), 0u);
+    EXPECT_EQ(held(graph_->getNode(graph_->getPath("RTU_1", "SCADA")[1])), 5u);
+    at(26.0);
+    expectSame(received(), fiveFrom(25.0));
+}
+
+TEST_F(HeldMessages, TheCorruptionOfTheElementIsJudgedWhenTheMessageLeavesIt) {
+    // A falsification of +10 laid over the link from t = 18 to t = 23: the messages held from t = 12 leave at t = 20,
+    // inside its window; one that left at t = 5 was not in it. A falsification that is over when they leave does not act.
+    at(5.0);
+    send("EARLY", 0.0);
+    at(10.0);
+    command({{"delay_function", stallFor(10.0)}});
+    contingency(pattern("falsified_values", {{"bias", 10.0}, {"delay", 8.0}, {"duration", 5.0}}));
+    contingency(pattern("falsified_values", {{"bias", 100.0}, {"delay", 1.0}, {"duration", 4.0}}));
+    at(12.0);
+    for (int i = 0; i < 5; i++) send("M" + std::to_string(i), i);
+    at(21.0);
+    auto expected = fiveFrom(20.0, 11.0);
+    expected.insert(expected.begin(), {"EARLY", 1.0, 5.01});
+    expectSame(received(), expected);
+}
+
+TEST_F(HeldMessages, ADumpKeepsWhatIsHeldForTheEndOfTheStallOrAClear) {
+    for (const bool clear : {false, true}) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        subscribe();
+        command({{"delay_function", kQueue}});
+        fiveHeld();
+        restoreAt(19.9);
+        EXPECT_EQ(held(), 5u);
+        if (clear) {
+            at(19.95);
+            command({{"delay_function", kClear}});
+            at(21.0);
+            expectSame(received(), fiveFrom(19.95));
+        } else {
+            at(21.0);
+            expectSame(received(), fiveFrom(20.0));
+        }
+        EXPECT_EQ(held(), 0u);
+        nothingLeftArmed();
+    }
+}
+
+TEST_F(HeldMessages, AnotherDelayFunctionLetsWhatIsHeldLeaveAtOnce) {
+    for (const json& replacement : {json{{"type", "fixed"}, {"delay", 0.1}}, json{{"type", "queue"}, {"reset", true}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}},
+                                    json::object()}) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        subscribe();
+        command({{"delay_function", kQueue}});
+        fiveHeld();
+        at(15.0);
+        command({{"delay_function", replacement}});
+        at(16.0);
+        std::vector<Delivery> expected;
+        for (int i = 0; i < 5; i++) expected.push_back({"M" + std::to_string(i), i + 1.0, 15.0});
+        expectSame(received(), expected);
+        EXPECT_EQ(held(), 0u);
+        at(21.0);  // the callback armed for the end of the stall finds nothing to do
+        EXPECT_TRUE(received().empty());
+        nothingLeftArmed();
+    }
+}
+
+TEST_F(HeldMessages, WhatIsHeldLeavesOnTheSimulationThreadWhateverTheThreadOfTheCommand) {
+    // A command applied by another thread (as when the simulation is paused): the messages leave from the event loop
+    fiveHeld();
+    std::vector<std::thread::id> threads;
+    Orchestrator::get().subscribe<MeasurementReceived>([&threads](const MeasurementReceived&) { threads.push_back(std::this_thread::get_id()); });
+    at(15.0);
+    std::thread other([this] { command({{"delay_function", kClear}}); });
+    other.join();
+    EXPECT_TRUE(received().empty());
+    at(15.5);
+    expectSame(received(), fiveFrom(15.0));
+    ASSERT_EQ(threads.size(), 5u);
+    for (const auto& id : threads) EXPECT_EQ(id, std::this_thread::get_id());
+}
+
+TEST_F(HeldMessages, AQueueThatHoldsNothingLeavesNoCallbackAndNoState) {
+    // A queue without a stall: messages lost by its buffer are lost, nothing is held, nothing is armed
+    at(10.0);
+    for (int i = 0; i < 60; i++) send("M" + std::to_string(i), i);
+    at(11.0);
+    EXPECT_EQ(received().size(), 50u);
+    EXPECT_FALSE(link().getElementState().contains("held_messages"));
+    nothingLeftArmed();
+}
+
+TEST_F(ResentStates, AStateHeldByTheRtuIsKeptByItWhenItLeaves) {
+    // RTU_A stalls while it sends CLOSED: the state leaves RTU_A at the end of the stall, and RTU_A keeps it then, so
+    // that it sends it again at the next general interrogation (behind the interrogation in the queue of RTU_A)
+    graph_->addCharacteristicsToNode("RTU_A", {{"delay_function", kQueue}});
+    at(1.0);
+    graph_->addCharacteristicsToNode("RTU_A", {{"delay_function", stallFor(4.0)}});
+    sendState("CLOSED", true);
+    at(4.0);
+    EXPECT_TRUE(received().empty());
+    at(6.0);
+    EXPECT_EQ(received(), (std::vector<Delivery>{{"CLOSED", 1.0, 5.01}}));
+    command({{"drop_function", pattern("failure")}}, "RTU_A", "SCADA");
+    at(10.0);
+    command({{"drop_function", kClear}}, "RTU_A", "SCADA");
+    at(11.0);
+    EXPECT_EQ(received(), (std::vector<Delivery>{{"CLOSED", 1.0, 10.02}}));
 }

@@ -19,12 +19,7 @@ CommunicationNode(name, type) {
     vertex_id_ = vertex_id;
 }
 
-bool RTU::apply(MeasurementReceived& info) {
-    bool dropped = CommunicationNode::apply(info);
-    if (dropped) {
-        return dropped;
-    }
-
+void RTU::keepState(const MeasurementReceived& info) {
     // Save TS if more recent than currently saved value
     if (info.tase2_data.has_value() && info.tase2_data->signalisation_type == tase2::SignalisationType::TS) {
         if (!saved_TSes_.contains(info.id)) {
@@ -35,16 +30,9 @@ bool RTU::apply(MeasurementReceived& info) {
             }
         }
     }
-
-    return dropped;
 }
 
-bool RTU::apply(ControlReceived& info) {
-    bool dropped = CommunicationNode::apply(info);
-    if (dropped) {
-        return dropped;
-    }
-
+void RTU::answerInterrogation(const ControlReceived& info) {
     // Resend saved TSes when receives a CG
     if (info.tase2_data.has_value() && info.tase2_data->signalisation_type == tase2::SignalisationType::CG && info.destination == name_) {
         for (const auto& [id, info] : saved_TSes_) {
@@ -56,6 +44,32 @@ bool RTU::apply(ControlReceived& info) {
             Orchestrator::get().emit(MeasurementSent(info.id, info.value, info.time_sent, info.destination, remaining_route, info.topic, info.tase2_data));
         }
     }
+}
 
+bool RTU::apply(MeasurementReceived& info) {
+    bool dropped = CommunicationNode::apply(info);
+    if (dropped) {
+        return dropped;
+    }
+    keepState(info);
+    return dropped;
+}
+
+void RTU::afterRelease(MeasurementReceived& info) {
+    CommunicationNode::afterRelease(info);
+    keepState(info);
+}
+
+void RTU::afterRelease(ControlReceived& info) {
+    CommunicationNode::afterRelease(info);
+    answerInterrogation(info);
+}
+
+bool RTU::apply(ControlReceived& info) {
+    bool dropped = CommunicationNode::apply(info);
+    if (dropped) {
+        return dropped;
+    }
+    answerInterrogation(info);
     return dropped;
 }

@@ -56,8 +56,10 @@ void CommunicationElement::setDelayFunction(const nlohmann::json::basic_json::va
     if (config.empty()) {
         // No function: the element loses the one it has, when the description is put in place
         if (mode == Mode::Execute) {
+            letGo();
             delay_function_.reset();
             delay_function_config_ = {};
+            afterDelayChange();
         }
         return;
     }
@@ -68,7 +70,10 @@ void CommunicationElement::setDelayFunction(const nlohmann::json::basic_json::va
             // A stateful function may take the new description in place and keep its state (see DelayFunction::reconfigure)
             nlohmann::json effective = config;
             if ((*delay_function_)->reconfigure(effective, delay_function_config_, now, mode == Mode::Execute)) {
-                if (mode == Mode::Execute) delay_function_config_ = std::move(effective);
+                if (mode == Mode::Execute) {
+                    delay_function_config_ = std::move(effective);
+                    afterDelayChange();  // what it holds may wait for another end now
+                }
                 return;
             }
         }
@@ -76,8 +81,11 @@ void CommunicationElement::setDelayFunction(const nlohmann::json::basic_json::va
         ifm::FunctionContext context{streamSeed(1), now};
         auto delay_function = ifm::DelayFunctionRegistry::get().create(config, context);
         if (mode == Mode::Execute) {
+            letGo();
+            if (graph_) delay_function->setHolding(true);
             delay_function_ = delay_function;
             delay_function_config_ = config;
+            afterDelayChange();
         }
     } catch (const nlohmann::detail::exception& e) {
         throw std::invalid_argument("Invalid config: " + std::string(e.what()) + " in:\n" + config.dump());
@@ -92,10 +100,12 @@ bool CommunicationElement::clearContingencies() {
     // A delay function that takes patterns in place gives up those it carries; the others carry none
     if (delay_function_ && *delay_function_) {
         nlohmann::json effective = clear;
-        if ((*delay_function_)->reconfigure(effective, delay_function_config_, Orchestrator::get().getCurrentTime(), true) &&
-            effective != delay_function_config_) {
-            delay_function_config_ = std::move(effective);
-            changed = true;
+        if ((*delay_function_)->reconfigure(effective, delay_function_config_, Orchestrator::get().getCurrentTime(), true)) {
+            if (effective != delay_function_config_) {
+                delay_function_config_ = std::move(effective);
+                changed = true;
+            }
+            afterDelayChange();  // a stall ends here
         }
     }
     if (isPattern(drop_function_config_)) {
@@ -142,6 +152,92 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
 void CommunicationElement::rescheduleAvailabilityProcess() {
     armAvailabilityCheck();
     armContingencyEnd();
+    release_at_ = std::numeric_limits<double>::infinity();
+    afterDelayChange();
+}
+
+bool CommunicationElement::keepIfHeld(const MeasurementReceived& info) {
+    if (!(*delay_function_)->wasHeld()) return 1;  // lost
+    held_.emplace_back(info, false);
+    if ((*delay_function_)->nextRelease() < release_at_) armRelease((*delay_function_)->nextRelease());
+    return 1;
+}
+
+bool CommunicationElement::keepIfHeld(const ControlReceived& info) {
+    if (!(*delay_function_)->wasHeld()) return 1;  // lost
+    held_.emplace_back(info, true);
+    if ((*delay_function_)->nextRelease() < release_at_) armRelease((*delay_function_)->nextRelease());
+    return 1;
+}
+
+void CommunicationElement::afterDelayChange() {
+    may_hold_ = delay_function_ && (*delay_function_)->mayHold();
+    // The release runs on the simulation thread, from the event loop, whatever the thread of the command
+    if (!held_.empty() || !leaving_.empty()) armRelease(Orchestrator::get().getCurrentTime());
+}
+
+void CommunicationElement::letGo() {
+    const double now = Orchestrator::get().getCurrentTime();
+    for (auto& message : held_) {
+        message.time_received = now;
+        leaving_.push_back(std::move(message));
+    }
+    held_.clear();
+}
+
+void CommunicationElement::armRelease(double at) {
+    release_generation_++;
+    release_at_ = at;
+    const double now = Orchestrator::get().getCurrentTime();
+    Orchestrator::get().scheduleEvent(std::max(at, now), makeCallback<&CommunicationElement::onRelease>(this, release_generation_));
+}
+
+void CommunicationElement::onRelease(uint64_t generation) {
+    // Orchestrator callback (main simulation thread). The generation counter discards a callback armed before a
+    // change of the delay function or an earlier release.
+    std::lock_guard<std::recursive_mutex> lock(stateMutex());
+    if (generation != release_generation_) return;
+    release_at_ = std::numeric_limits<double>::infinity();
+    const double now = Orchestrator::get().getCurrentTime();
+    std::vector<HeldMessage> leaving = std::move(leaving_);
+    leaving_.clear();
+    if (delay_function_ && !held_.empty()) {
+        std::vector<DelayFunction::Released> released;
+        (*delay_function_)->release(now, released);
+        std::vector<char> gone(held_.size(), 0);
+        for (const auto& r : released) {
+            held_[r.index].time_received = r.time_received;
+            leaving.push_back(std::move(held_[r.index]));
+            gone[r.index] = 1;
+        }
+        size_t kept = 0;
+        for (size_t i = 0; i < held_.size(); i++) {
+            if (gone[i]) continue;
+            if (kept != i) held_[kept] = std::move(held_[i]);
+            kept++;
+        }
+        held_.resize(kept);
+    }
+    may_hold_ = delay_function_ && (*delay_function_)->mayHold();
+    if (!held_.empty()) armRelease((*delay_function_)->nextRelease());
+    std::stable_sort(leaving.begin(), leaving.end(), [](const HeldMessage& a, const HeldMessage& b) { return a.time_received < b.time_received; });
+    for (auto& message : leaving) carryOn(message);
+}
+
+void CommunicationElement::carryOn(HeldMessage& m) {
+    // As genericApply() and the node would have done if the delay function had given the time at once, the corruption
+    // functions read at the time the message leaves the element; then the rest of its path (NetworkGraph::carryOn)
+    if (m.control) {
+        ControlReceived info(ControlSent(m.id, m.value, m.time_sent, m.destination, m.path, m.topic, m.tase2_data), m.time_received);
+        for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
+        afterRelease(info);
+        graph_->carryOn(*this, info);
+    } else {
+        MeasurementReceived info(MeasurementSent(m.id, m.value, m.time_sent, m.destination, m.path, m.topic, m.tase2_data), m.time_received);
+        for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
+        afterRelease(info);
+        graph_->carryOn(*this, info);
+    }
 }
 
 void CommunicationElement::armAvailabilityCheck() {
@@ -168,6 +264,7 @@ nlohmann::json CommunicationElement::getElementState() const {
     nlohmann::json state = {{"available", available_}};
     if (delay_function_) state["delay_function"] = (*delay_function_)->state(now);
     if (drop_function_) state["drop_function"] = (*drop_function_)->state(now);
+    if (heldMessages() > 0) state["held_messages"] = heldMessages();
     // Corruption functions the element is configured with: listed when one of them has a state to show (the
     // functions of the core have none)
     nlohmann::json corruption_states = nlohmann::json::array();

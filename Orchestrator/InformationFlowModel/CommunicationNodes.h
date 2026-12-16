@@ -50,6 +50,11 @@ class CommunicationNode : public CommunicationElement {
         }
 
     protected:
+        /** A message held by the node leaves it: it is published as one that went through the node at once is. */
+        void afterRelease(MeasurementReceived& info) override;
+        void afterRelease(ControlReceived& info) override;
+
+    protected:
         std::string name_;
         std::string type_;
         bool publish_intermediary_info_;

@@ -23,6 +23,18 @@ class RTU : public CommunicationNode {
         virtual bool apply(MeasurementReceived& info) override;
         virtual bool apply(ControlReceived& info) override;
 
+    protected:
+        /** A message held by the RTU leaves it: what it keeps and sends again is as for one that went through at once. */
+        void afterRelease(MeasurementReceived& info) override;
+        void afterRelease(ControlReceived& info) override;
+
+    private:
+        // Inlined in apply(), whose code stays what it was; defined in RTU.cpp, their only user
+        [[gnu::always_inline]] inline void keepState(const MeasurementReceived& info);
+        [[gnu::always_inline]] inline void answerInterrogation(const ControlReceived& info);
+
+    public:
+
         template<class Archive>
         void serialize(Archive& ar) {
             ar(ser20::base_class<CommunicationNode>(this), saved_TSes_, vertex_id_);
