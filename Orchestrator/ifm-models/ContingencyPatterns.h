@@ -10,6 +10,7 @@ co-simulation of power systems.
 #define IFM_CONTINGENCY_PATTERNS_H
 
 #include "DropFunctions.h"
+#include "SelectiveDrop.h"
 #include "StochasticProcesses.h"
 
 #include <nlohmann/json.hpp>
@@ -52,6 +53,9 @@ co-simulation of power systems.
  *                  'period', for a number of 'cycles' or a 'duration' (a fault that comes back, a periodic jammer).
  *   packet_loss    a share 'rate' of the messages is lost; with 'mean_burst' (seconds) the losses come in bursts of
  *                  that mean length (Gilbert-Elliott) with the same average rate.
+ *   selective_loss the messages selected by 'topics', 'signals', 'kinds', 'share' (with 'per' and 'selection_seed')
+ *                  are lost, with probability 'rate' (default 1): the drop function "selective" (SelectiveDrop.h).
+ *                  The element stays in service.
  *   clear          ends every drop pattern on the element.
  *
  * Delay patterns (elements with a "queue" delay function):
@@ -117,7 +121,7 @@ inline std::pair<double, double> windowOf(const nlohmann::json& pattern, const s
 
 inline bool isDropPattern(const std::string& name) {
     return name == "failure" || name == "router_failure" || name == "major_router_failure" || name == "node_failure" || name == "link_failure" || name == "outage" ||
-           name == "flapping" || name == "periodic_outage" || name == "packet_loss";
+           name == "flapping" || name == "periodic_outage" || name == "packet_loss" || name == "selective_loss";
 }
 
 inline bool isQueuePattern(const std::string& name) {
@@ -190,10 +194,16 @@ inline DropPattern expandDropPattern(const nlohmann::json& pattern, double now) 
         } else {
             p.function = {{"type", "random"}, {"value", rate}};
         }
+    } else if (p.name == "selective_loss") {
+        patterns::checkKeys(pattern, p.name, {"topics", "signals", "kinds", "share", "per", "rate", "selection_seed"});
+        p.function = {{"type", "selective"}};
+        for (const char* key : SelectiveDrop::kKeys)
+            if (pattern.contains(key)) p.function[key] = pattern.at(key);
+        SelectiveDrop::fromJson(p.function, 0, "Pattern 'selective_loss'");  // refuses a wrong selection in the words of the pattern
     } else if (patterns::isQueuePattern(p.name)) {
         throw std::invalid_argument("Pattern '" + p.name + "' acts on the queue of an element: send it as \"delay_function\", not \"drop_function\"");
     } else {
-        throw std::invalid_argument("Unknown drop pattern '" + p.name + "' (failure, flapping, periodic_outage, packet_loss, clear)");
+        throw std::invalid_argument("Unknown drop pattern '" + p.name + "' (failure, flapping, periodic_outage, packet_loss, selective_loss, clear)");
     }
     return p;
 }
@@ -251,6 +261,7 @@ class WindowedDrop: public DropFunction {
             nlohmann::json s = {{"pattern", name_}, {"from", from_}};
             if (std::isfinite(to_)) s["to"] = to_;
             if (base_) s["base"] = base_->state(now);
+            if (overlay_->decidesFromMessage()) s["overlay"] = overlay_->state(now);  // what it selected and lost
             return s;
         }
 

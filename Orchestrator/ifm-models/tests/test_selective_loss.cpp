@@ -15,6 +15,8 @@ co-simulation of power systems.
 #include "ContingencyPatterns.h"
 #include "FunctionRegistry.h"
 #include "Information.h"
+#include "NetworkGraph.h"
+#include "Orchestrator.h"
 #include "SelectiveDrop.h"
 #include "StochasticDropFunctions.h"
 #include "Tase2.h"
@@ -22,8 +24,12 @@ co-simulation of power systems.
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <ser20/archives/binary.hpp>
+#include <toml++/toml.h>
+#include <unistd.h>
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -517,4 +523,223 @@ TEST(Selective, WrongDescriptionsAreRefusedWithWhatToWrite) {
     EXPECT_EQ(refusal(selective({{"kinds", {"control"}}})), "");
     EXPECT_EQ(refusal(selective({{"share", 1}, {"per", "signal"}, {"rate", 1}})), "");
     EXPECT_TRUE(contains(refusal(selective({{"kinds", {"x"}}})), "Drop function 'selective': "));
+}
+
+// --- On the elements of a network --------------------------------------------------------------------------------------
+
+namespace {
+
+void nothing() {}
+
+// substation_1 and substation_2 send to the SCADA through ROUTER; the SCADA sends its controls back the same way
+const json kNetwork = {
+    {"links",
+     {{{"from", "substation_1"}, {"fromtype", "FIELD"}, {"to", "ROUTER"}, {"totype", "ROUTER"}},
+      {{"from", "substation_2"}, {"fromtype", "FIELD"}, {"to", "ROUTER"}, {"totype", "ROUTER"}},
+      {{"from", "ROUTER"}, {"fromtype", "ROUTER"}, {"to", "SCADA"}, {"totype", "SCADA"}}}},
+};
+
+class SelectiveOnElements : public ::testing::Test {
+    protected:
+        void SetUp() override {
+            const auto* test = ::testing::UnitTest::GetInstance()->current_test_info();
+            dir_ = std::filesystem::temp_directory_path() / ("ifm_selective_" + std::to_string(getpid()) + "_" + test->name());
+            std::filesystem::create_directories(dir_);
+            spdlog::set_level(spdlog::level::warn);
+            std::ofstream(dir_ / "cyber_config.json") << kNetwork.dump();
+            start(0.0);
+            graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        }
+
+        void TearDown() override {
+            graph_.reset();
+            std::filesystem::remove_all(dir_);
+        }
+
+        void start(double t) {
+            Orchestrator::create(dir_, toml::parse("[master]\nperiod = 1e7\nspeedup = 1e9\n"), t, 1e7, "ifm_selective_test");
+        }
+
+        void at(double t) {
+            Orchestrator::get().scheduleEvent(t, makeCallback<&nothing>());
+            Orchestrator::get().run(t);
+            ASSERT_EQ(Orchestrator::get().getCurrentTime(), t);
+        }
+
+        double now() const { return Orchestrator::get().getCurrentTime(); }
+
+        CommunicationLink& router() { return graph_->getLinkOrThrow("ROUTER", "SCADA"); }
+
+        // A command for the link ROUTER -> SCADA, as the scenario handler passes it on: checked first, then put in place
+        void command(const json& characteristics) {
+            graph_->addCharacteristicsToLink("ROUTER", "SCADA", characteristics, Mode::Validate);
+            graph_->addCharacteristicsToLink("ROUTER", "SCADA", characteristics, Mode::Execute);
+        }
+
+        std::string refusal(const json& characteristics) {
+            try {
+                graph_->addCharacteristicsToLink("ROUTER", "SCADA", characteristics, Mode::Validate);
+            } catch (const std::invalid_argument& e) {
+                return e.what();
+            }
+            return "";
+        }
+
+        // Whether the link loses a measurement of 'topic' that enters it now, and a control
+        bool losesMeasurement(const std::string& topic, const std::string& id = "A_P_value") {
+            auto m = measurement(id, now(), topic);
+            return router().apply(m);
+        }
+
+        bool losesControl(const std::string& id = "BREAKER") {
+            auto c = control(id, now());
+            return router().apply(c);
+        }
+
+        json dropState() { return router().getElementState().value("drop_function", json::object()); }
+
+        std::string dump() {
+            std::ostringstream os(std::ios::binary);
+            {
+                ser20::BinaryOutputArchive ar(os);
+                ar(*graph_);
+            }
+            return os.str();
+        }
+
+        void restore(const std::string& data, double t) {
+            start(t);
+            graph_ = std::make_unique<NetworkGraph>();
+            std::istringstream is(data, std::ios::binary);
+            ser20::BinaryInputArchive ar(is);
+            ar(*graph_);
+        }
+
+        std::filesystem::path dir_;
+        std::unique_ptr<NetworkGraph> graph_;
+};
+
+json lossPattern(json parameters) {
+    json p = {{"type", "pattern"}, {"pattern", "selective_loss"}};
+    p.update(parameters);
+    return p;
+}
+
+}  // namespace
+
+TEST_F(SelectiveOnElements, ConfiguredOnALinkItLosesTheCommandsOnly) {
+    command({{"drop_function", selective({{"kinds", {"control"}}})}});
+    for (int i = 0; i < 10; i++) {
+        EXPECT_TRUE(losesControl());
+        EXPECT_FALSE(losesMeasurement("substation_1"));
+        EXPECT_FALSE(losesMeasurement("substation_2", "S"));
+    }
+    EXPECT_TRUE(router().isAvailable());
+    EXPECT_EQ(dropState().at("selected"), 10);
+    EXPECT_EQ(dropState().at("lost"), 10);
+}
+
+TEST_F(SelectiveOnElements, ConfiguredOnALinkItLosesTheMeasurementsOfOneSource) {
+    command({{"drop_function", selective({{"topics", {"substation_2"}}, {"kinds", {"analogue", "status"}}})}});
+    EXPECT_TRUE(losesMeasurement("substation_2"));
+    EXPECT_FALSE(losesMeasurement("substation_1"));
+    EXPECT_FALSE(losesControl());
+}
+
+TEST_F(SelectiveOnElements, APatternLosesForItsWindowAndSurvivesADump) {
+    command({{"drop_function", {{"type", "random"}, {"value", 0.2}}}});
+    at(10.0);
+    command({{"drop_function", lossPattern({{"topics", {"substation_*"}}, {"share", 0.5}, {"rate", 0.5}, {"duration", 20}})}});
+    EXPECT_TRUE(router().isAvailable());
+    const auto exchange = [this](int n) {
+        std::vector<bool> lost;
+        for (int k = 0; k < n; k++) {
+            lost.push_back(losesMeasurement("substation_" + std::to_string(k % 23)));
+            lost.push_back(losesControl());
+        }
+        return lost;
+    };
+    at(15.0);
+    exchange(200);
+    const json before = dropState();
+    EXPECT_EQ(before.at("pattern"), "selective_loss");
+    EXPECT_EQ(before.at("to"), 30.0);
+    EXPECT_GT(before.at("overlay").at("selected").get<uint64_t>(), 0u);
+
+    // A dump in the middle of the window: the restored network goes on as the original, counters included
+    const std::string data = dump();
+    at(20.0);
+    const std::vector<bool> original = exchange(300);
+    const json original_state = dropState();
+    at(40.0);
+    const std::vector<bool> original_after = exchange(300);  // the window is over: the random loss alone
+
+    restore(data, 15.0);
+    EXPECT_EQ(dropState(), before);
+    at(20.0);
+    EXPECT_EQ(exchange(300), original);
+    EXPECT_EQ(dropState(), original_state);
+    at(40.0);
+    EXPECT_EQ(exchange(300), original_after);
+    EXPECT_EQ(dropState().at("overlay"), original_state.at("overlay"));  // nothing more selected after the window
+}
+
+TEST_F(SelectiveOnElements, ARefusedSelectionSaysWhatToWrite) {
+    EXPECT_NE(refusal({{"drop_function", lossPattern({{"rate", 0.5}})}}).find("give at least one of 'topics', 'signals', 'kinds', 'share'"), std::string::npos);
+    EXPECT_NE(refusal({{"drop_function", selective({{"per", "signal"}, {"kinds", {"status"}}})}}).find("give 'share' too"), std::string::npos);
+    EXPECT_EQ(refusal({{"drop_function", lossPattern({{"kinds", {"control"}}, {"duration", 5}})}}), "");
+}
+
+// --- The Argus catalogue ---------------------------------------------------------------------------------------------
+
+TEST(SelectiveLossCatalogue, WhatTheCardSendsIsAcceptedOnceASelectorIsGiven) {
+    std::ifstream file(IFM_ARGUS_CATALOGUE);
+    ASSERT_TRUE(file.good()) << IFM_ARGUS_CATALOGUE;
+    const json catalogue = json::parse(file);
+    json entry;
+    for (const auto& p : catalogue.at("patterns"))
+        if (p.value("pattern", "") == "selective_loss") entry = p;
+    ASSERT_FALSE(entry.is_null()) << "no entry for selective_loss";
+    EXPECT_EQ(entry.at("functionKey"), "drop_function");
+    const auto made = [](const json& request) {
+        try {
+            makeDrop(request, 10.0);
+        } catch (const std::invalid_argument& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+
+    // As the card opens nothing is selected: the request is refused, and the refusal says what to give
+    json opened = {{"type", "pattern"}, {"pattern", "selective_loss"}};
+    for (const auto& spec : entry.at("parameters")) {
+        EXPECT_TRUE(spec.value("optional", false)) << spec.dump();
+        EXPECT_FALSE(spec.contains("default")) << spec.dump();
+    }
+    EXPECT_NE(made(opened).find("give at least one of"), std::string::npos);
+
+    // Every field filled, and each choice of each selector
+    json filled = opened;
+    filled["delay"] = 5;
+    filled["duration"] = 60;
+    std::vector<json> selectors;
+    for (const auto& spec : entry.at("parameters")) {
+        const std::string name = spec.at("name"), type = spec.at("type");
+        if (type == "double") filled[name] = spec.contains("max") ? spec.at("max").get<double>() / 2 : 1.0;
+        else if (type == "list") filled[name] = spec.contains("choices") ? json::array({spec.at("choices").at(0)}) : json::array({"substation_*"});
+        else if (type == "choice") selectors.push_back(spec);
+        else ADD_FAILURE() << "a field of type " << type;
+    }
+    EXPECT_EQ(made(filled), "") << filled.dump();
+    size_t chosen = 0;
+    for (const auto& selector : selectors) {
+        for (const auto& choice : selector.at("choices")) {
+            json request = filled;
+            if (choice != "") request[selector.at("name").get<std::string>()] = choice;
+            EXPECT_EQ(made(request), "") << request.dump();
+            chosen++;
+        }
+    }
+    EXPECT_GE(chosen, 2u);
+    for (const auto& kind : {"analogue", "status", "control"}) EXPECT_EQ(made({{"type", "pattern"}, {"pattern", "selective_loss"}, {"kinds", {kind}}}), "");
 }

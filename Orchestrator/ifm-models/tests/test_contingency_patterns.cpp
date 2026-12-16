@@ -1110,3 +1110,149 @@ TEST(DegradedCapacity, TheRefusalWithoutAFactorNamesBothCapacities) {
     EXPECT_TRUE(contains(on_a_link, "the link rate")) << on_a_link;
     EXPECT_TRUE(contains(on_a_link, "'service_time'")) << on_a_link;
 }
+
+// --- Selective loss --------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** A message of 'topic' and 'id' at time t: a real value, so an analogue measurement, or a control with is_control. */
+struct Sourced : public InformationReceived {
+    Sourced(double t, const std::string& topic, const std::string& id = "U") : InformationReceived(id, Value(1.0), t, "SCADA", {}, topic, std::nullopt, t) {}
+    operator std::string() const override { return "Sourced"; }
+    int constexpr getType() const override { return -1; }
+    double getTime() const override { return time_received; }
+    void serialize(ClickHouseBinaryBuffer&) const override {}
+};
+
+bool losesMeasurement(DropFunction& f, double t, const std::string& topic = "substation_1") {
+    return f.drops(Sourced(t, topic), false);
+}
+
+bool losesControl(DropFunction& f, double t, const std::string& topic = "SCADA") {
+    return f.drops(Sourced(t, topic, "BREAKER"), true);
+}
+
+}  // namespace
+
+TEST(SelectiveLoss, ExpandsToTheSelectiveFunctionForItsWindow) {
+    const DropPattern p = expandDropPattern(pattern("selective_loss", {{"topics", {"substation_1"}}, {"kinds", {"control"}}, {"share", 0.5}, {"per", "signal"},
+                                                                       {"rate", 0.5}, {"selection_seed", 3}, {"delay", 10}, {"duration", 20}}), 100.0);
+    EXPECT_EQ(p.name, "selective_loss");
+    EXPECT_EQ(p.from, 110.0);
+    EXPECT_EQ(p.to, 130.0);
+    EXPECT_EQ(p.function, (json{{"type", "selective"}, {"topics", {"substation_1"}}, {"kinds", {"control"}}, {"share", 0.5}, {"per", "signal"},
+                                {"rate", 0.5}, {"selection_seed", 3}}));
+    EXPECT_TRUE(patterns::isDropPattern("selective_loss"));
+}
+
+TEST(SelectiveLoss, IsLaidOverTheFunctionOfTheElementForItsWindow) {
+    // The element loses 10 % of everything; for 20 s from t = 100 it also loses every control
+    const json random = {{"type", "random"}, {"value", 0.1}};
+    auto reference = makeDrop(random, 0.0, nullptr, 5);
+    auto base = makeDrop(random, 0.0, nullptr, 5);
+    auto laid = makeDrop(pattern("selective_loss", {{"kinds", {"control"}}, {"duration", 20}}), 100.0, base);
+    EXPECT_TRUE(laid->decidesFromMessage());
+    EXPECT_FALSE(laid->makesUnavailable());
+    int controls_lost_outside = 0;
+    for (int i = 0; i < 3000; i++) {
+        const double t = i * 0.1;
+        const bool control = i % 2 == 1;
+        const bool by_base = control ? losesControl(*reference, t) : losesMeasurement(*reference, t);
+        const bool lost = control ? losesControl(*laid, t) : losesMeasurement(*laid, t);
+        if (control && t >= 100 && t < 120) {
+            ASSERT_TRUE(lost) << t;
+        } else {
+            ASSERT_EQ(lost, by_base) << t;  // the base function keeps its own losses, draw for draw
+            if (control) controls_lost_outside += lost ? 1 : 0;
+        }
+    }
+    EXPECT_GT(controls_lost_outside, 0);
+    const json state = laid->state(110.0);
+    EXPECT_EQ(state.at("pattern"), "selective_loss");
+    EXPECT_EQ(state.at("from"), 100.0);
+    EXPECT_EQ(state.at("to"), 120.0);
+    EXPECT_EQ(state.at("overlay").at("selected"), 100);  // the controls of the window
+    EXPECT_EQ(state.at("overlay").at("lost"), 100);
+    EXPECT_EQ(state.at("overlay").at("kinds"), json({"control"}));
+}
+
+TEST(SelectiveLoss, TheStateOfOtherPatternsIsUnchanged) {
+    auto laid = makeDrop(pattern("packet_loss", {{"rate", 0.5}, {"duration", 20}}), 100.0, makeDrop({{"type", "random"}, {"value", 0.1}}));
+    EXPECT_EQ(laid->state(110.0), (json{{"pattern", "packet_loss"}, {"from", 100.0}, {"to", 120.0}, {"base", json::object()}}));
+}
+
+TEST(SelectiveLoss, OverACombinationAndInsideOne) {
+    // selective_loss over a combination of the WAN drops
+    const json wan = {{"type", "combined"}, {"functions", {{{"type", "gilbert_elliott"}, {"mean_good_duration", 50}, {"mean_bad_duration", 1}},
+                                                           {{"type", "random"}, {"value", 0.05}}}}};
+    auto reference = makeDrop(wan, 0.0, nullptr, 8);
+    auto laid = makeDrop(pattern("selective_loss", {{"topics", {"substation_2"}}}), 0.0, makeDrop(wan, 0.0, nullptr, 8));
+    for (int i = 0; i < 4000; i++) {
+        const double t = i * 0.05;
+        const std::string topic = i % 3 == 0 ? "substation_2" : "substation_1";
+        const bool by_base = losesMeasurement(*reference, t, topic);
+        const bool lost = losesMeasurement(*laid, t, topic);
+        if (topic == "substation_2") ASSERT_TRUE(lost) << t;
+        else ASSERT_EQ(lost, by_base) << t;
+    }
+
+    // A combination that holds a selective function, as an element configured with both
+    const json members = json::array({{{"type", "random"}, {"value", 0.0}}, {{"type", "selective"}, {"kinds", {"control"}}}});
+    auto combined = makeDrop({{"type", "combined"}, {"functions", members}});
+    EXPECT_TRUE(combined->decidesFromMessage());
+    EXPECT_TRUE(losesControl(*combined, 1.0));
+    EXPECT_FALSE(losesMeasurement(*combined, 1.0));
+    EXPECT_EQ(combined->state(1.0).at("functions").at(1).at("lost"), 1);
+}
+
+TEST(SelectiveLoss, TwoPatternsOneOverTheOther) {
+    // packet_loss over selective_loss: the controls of substation_1 are lost, and everything with packet_loss rate 1
+    auto selective_first = makeDrop(pattern("selective_loss", {{"topics", {"substation_1"}}, {"duration", 100}}), 0.0, nullptr);
+    auto both = makeDrop(pattern("packet_loss", {{"rate", 1.0}, {"delay", 10}, {"duration", 10}}), 0.0, selective_first);
+    EXPECT_TRUE(both->decidesFromMessage());
+    EXPECT_TRUE(losesMeasurement(*both, 5.0, "substation_1"));
+    EXPECT_FALSE(losesMeasurement(*both, 5.0, "substation_2"));
+    EXPECT_TRUE(losesMeasurement(*both, 15.0, "substation_2"));   // the packet loss in its window
+    EXPECT_FALSE(losesMeasurement(*both, 25.0, "substation_2"));
+    EXPECT_TRUE(losesMeasurement(*both, 25.0, "substation_1"));   // the selective loss carries on under it
+    EXPECT_FALSE(losesMeasurement(*both, 105.0, "substation_1")); // and ends
+
+    // selective_loss over selective_loss: each one keeps its selection
+    auto commands = makeDrop(pattern("selective_loss", {{"kinds", {"control"}}}), 0.0, nullptr);
+    auto and_source = makeDrop(pattern("selective_loss", {{"topics", {"substation_3"}}, {"duration", 10}}), 0.0, commands);
+    EXPECT_TRUE(losesControl(*and_source, 1.0));
+    EXPECT_TRUE(losesMeasurement(*and_source, 1.0, "substation_3"));
+    EXPECT_FALSE(losesMeasurement(*and_source, 1.0, "substation_4"));
+    EXPECT_FALSE(losesMeasurement(*and_source, 11.0, "substation_3"));
+    EXPECT_TRUE(losesControl(*and_source, 11.0));
+
+    // clear gives the element its function back
+    auto cleared = makeDrop(pattern("clear"), 12.0, and_source);
+    EXPECT_FALSE(cleared->decidesFromMessage());
+    EXPECT_FALSE(losesControl(*cleared, 13.0));
+}
+
+TEST(SelectiveLoss, DumpAndRestoreInTheMiddleOfTheWindowContinuesIdenticallyWithTheCounters) {
+    auto base = makeDrop({{"type", "random"}, {"value", 0.1}}, 0.0, nullptr, 21);
+    auto laid = makeDrop(pattern("selective_loss", {{"share", 0.5}, {"rate", 0.4}, {"duration", 100}}), 0.0, base, 22);
+    const auto send = [](DropFunction& f, int i) { return losesMeasurement(f, i * 0.05, "substation_" + std::to_string(i % 41)); };
+    for (int i = 0; i < 1000; i++) send(*laid, i);  // until t = 50
+    auto restored = loadFromString<std::shared_ptr<DropFunction>>(saveToString(laid));
+    EXPECT_TRUE(restored->decidesFromMessage());
+    EXPECT_EQ(restored->state(50.0), laid->state(50.0));
+    for (int i = 1000; i < 3000; i++) ASSERT_EQ(send(*restored, i), send(*laid, i)) << i;  // past the end of the window
+    EXPECT_EQ(restored->state(150.0), laid->state(150.0));
+    EXPECT_GT(laid->state(150.0).at("overlay").at("lost").get<uint64_t>(), 0u);
+}
+
+TEST(SelectiveLoss, InvalidParametersAreRefusedWithWhatToWrite) {
+    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"rate", 0.5}}), true), "Pattern 'selective_loss': give at least one of 'topics', 'signals', 'kinds', 'share'"));
+    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"kinds", {"control"}}, {"source", "x"}}), true),
+                         "Pattern 'selective_loss': unknown parameter 'source' (delay, duration, topics, signals, kinds, share, per, rate, selection_seed)"));
+    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"kinds", {"command"}}}), true), "Pattern 'selective_loss': unknown kind 'command'"));
+    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"share", 2}}), true), "Pattern 'selective_loss': 'share' must be in ]0, 1]"));
+    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"kinds", {"control"}}, {"rate", 0}}), true), "Pattern 'selective_loss': 'rate' must be in ]0, 1]"));
+    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"kinds", {"control"}}, {"duration", 0}}), true), "'duration' must be positive"));
+    EXPECT_TRUE(contains(refusal(pattern("selective_loss", {{"kinds", {"control"}}})), "send it as \"drop_function\""));
+    EXPECT_TRUE(contains(refusal(pattern("grey_hole"), true), "packet_loss, selective_loss, clear"));
+}
