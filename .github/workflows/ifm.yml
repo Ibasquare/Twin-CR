@@ -15,11 +15,12 @@ on:
       - '.github/workflows/ifm.yml'
       - 'Orchestrator/InformationFlowModel/**'
       - 'Orchestrator/ifm-models/**'
+      - 'Orchestrator/ScenarioHandler/**'
+      - 'Orchestrator/GameMasterInterface/**'
       - 'Orchestrator/CMakeLists.txt'
       - 'Orchestrator/deps/CMakeLists.txt'
       - 'Orchestrator/ifm-plugin-exports.list'
-      - 'docs/orchestrator/examples/**/cyber_config_generator.json'
-      - 'docs/orchestrator/examples/**/scenarios_integrity.json'
+      - 'docs/orchestrator/examples/**/*.json'
       - 'docs/orchestrator/ifm_*.md'
       - 'schemas/Orchestrator/Requests/corruption_function.json'
       - 'schemas/Orchestrator/Requests/delay_function.json'
@@ -72,7 +73,7 @@ jobs:
       - name: French-scale real-time smoke
         run: |
           cmake --build build-orchestrator --target ifm_bench_national --parallel 2
-          for scenario in tree-queue tree-queue-messages tree-queue-steady tree-queue-steady-flood star-queue-live-flood star-queue-scada-messages star-queue-corruption; do
+          for scenario in tree-queue tree-queue-messages tree-queue-steady tree-queue-steady-flood star-queue-live-flood star-queue-scada-messages star-queue-corruption star-queue-contingency; do
             result=$(./build-orchestrator/ifm-models/tests/ifm_bench_national "$scenario" 10)  # the live floods start at t = 5 s
             echo "$result"
             awk 'NR == 1 { ok = ($3 == "CPU" && $2 < 1.0) } END { exit !ok }' <<<"$result"
