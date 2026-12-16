@@ -57,4 +57,14 @@ if(ORCHESTRATOR_BUILD_TESTS)
         add_dependencies(ifm-tests ifm_test_scenario_handler)
     endif()
     set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} ifm_test_scenario_handler PARENT_SCOPE)
+
+    # Cost of the state commands on a network of the size of a national grid (not a test, not built by default):
+    # make ifm_bench_state_commands && ./ScenarioHandler/ifm_bench_state_commands
+    add_executable(ifm_bench_state_commands EXCLUDE_FROM_ALL
+        ${SCENARIO_HANDLER_TESTS_DIR}/bench_state_commands.cpp
+        ${SCENARIO_HANDLER_TESTS_DIR}/TestDoubles.cpp
+        ${IFM_MODELS_DIR}/Register.cpp
+    )
+    target_include_directories(ifm_bench_state_commands PRIVATE ${SCENARIO_HANDLER_TESTS_DIR} ${IFM_MODELS_DIR})
+    target_link_libraries(ifm_bench_state_commands PRIVATE scenariohandler)
 endif()
