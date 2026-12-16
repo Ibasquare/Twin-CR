@@ -1138,6 +1138,56 @@ TEST(Stagger, ALiveCommandGivesAtOnceWhatItsTimeHasComeFor) {
     EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), sent + 3);
 }
 
+TEST(Stagger, LiveCommandsActInTheOrderReceivedWhenTheSimulationThreadTakesThemTogether) {
+    // Both commands arrive from another thread before the simulation thread processes anything: the change starts
+    // (ARP_1 is due), then the clear ends it on ARP_1 and stops it, so ARP_2 and the link get nothing.
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.sendMeasurement("substation_3", "tick", 10);
+    session.run(10);
+    ASSERT_EQ(session.sendLive(staggeredFailure(5)).at("status"), "OK");
+    ASSERT_EQ(session.sendLive({{"command", "clear_network_contingencies"}}).at("status"), "OK");
+    session.sendMeasurement("substation_3", "tick", 30);
+    session.run(30);
+    EXPECT_EQ(failureStart(session, "ARP_1"), -1.0);
+    EXPECT_EQ(failureStart(session, "ARP_2"), -1.0);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), -1.0);
+
+    // The other way round: the clear finds nothing, the change goes its way
+    ASSERT_EQ(session.sendLive({{"command", "clear_network_contingencies"}}).at("status"), "OK");
+    ASSERT_EQ(session.sendLive(staggeredFailure(5)).at("status"), "OK");
+    session.sendMeasurement("substation_3", "tick", 50);
+    session.run(50);
+    EXPECT_EQ(failureStart(session, "ARP_1"), 30.0);
+    EXPECT_EQ(failureStart(session, "ARP_2"), 35.0);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), 40.0);
+}
+
+TEST(Stagger, ALiveCommandReceivedWhileTheSimulationIsPausedStartsAtOnce) {
+    // A paused simulation processes no event: the elements whose time has come are changed by the thread that
+    // received the command, the others when the simulation goes on
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.sendMeasurement("substation_3", "tick", 10);
+    session.run(10);
+    Orchestrator::get().pause();
+    json command = staggeredFailure(5);
+    command["t_start"] = 8;  // ARP_1 at 8 s, ARP_2 at 13 s, the link at 18 s
+    ASSERT_EQ(session.sendLive(command).at("status"), "OK");
+    EXPECT_EQ(failureStart(session, "ARP_1"), 10.0);
+    EXPECT_EQ(failureStart(session, "ARP_2"), -1.0);
+    session.sendMeasurement("substation_3", "tick", 14);
+    session.run(14);  // goes on
+    EXPECT_EQ(failureStart(session, "ARP_2"), 13.0);
+    // A clear received in a pause stops the change at once too
+    Orchestrator::get().pause();
+    ASSERT_EQ(session.sendLive({{"command", "clear_network_contingencies"}}).at("status"), "OK");
+    EXPECT_EQ(failureStart(session, "ARP_2"), -1.0);
+    session.sendMeasurement("substation_3", "tick", 30);
+    session.run(30);
+    EXPECT_EQ(linkFailureStart(session, "substation_1", "ARP_1"), -1.0);
+}
+
 namespace {
 
 const std::vector<std::string> kStaggeredNodes = {"substation_1", "substation_2", "substation_3", "substation_4"};

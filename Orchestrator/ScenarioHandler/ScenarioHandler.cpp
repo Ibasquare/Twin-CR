@@ -650,37 +650,66 @@ void ScenarioHandler::changeElement(const scenario_file::Element& element, const
     else information_flow_model_.addCharacteristicsToNode(element.name, functions, mode);
 }
 
+bool ScenarioHandler::handsOverToTheSimulationThread() {
+    return !Orchestrator::get().isMainThread() && !Orchestrator::get().isPaused();
+}
+
 void ScenarioHandler::startStaggeredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double t_start, double stagger, Origin origin) {
     StaggeredChange change;
     change.elements = elements;
     change.functions = std::make_shared<const nlohmann::json>(functions);
-    const auto timeOf = [t_start, stagger](size_t rank) { return t_start + static_cast<double>(rank) * stagger; };  // a product: no drift along the list
+    change.t_start = t_start;
+    change.stagger = stagger;
 
-    // The times grow with the rank: first the elements that a previous session changed, then those whose time has
-    // come, then those to schedule
-    const double now = Orchestrator::get().getCurrentTime();
+    // The times grow with the rank: first come the elements that a previous session changed
     const size_t count = change.elements.size();
-    size_t first_now = 0;
-    while (first_now < count && appliedBeforeTheSession(timeOf(first_now), origin)) first_now++;
-    size_t first_later = first_now;
-    while (first_later < count && timeOf(first_later) <= now) first_later++;
-    if (first_now > 0) {
+    while (change.applied < count && appliedBeforeTheSession(change.timeOf(change.applied), origin)) change.applied++;
+    if (change.applied > 0) {
         spdlog::info("Staggered change of {} elements started at {}, session started at {}: {} elements got it before, {} are left",
-                     count, t_start, start_time_, first_now, count - first_now);
+                     count, t_start, start_time_, change.applied, count - change.applied);
     }
+    if (change.applied == count) return;
 
-    // The change is registered before its first event can run
-    change.applied = first_later;
-    const std::vector<scenario_file::Element> due(change.elements.begin() + static_cast<long>(first_now), change.elements.begin() + static_cast<long>(first_later));
     uint64_t id = 0;
-    if (first_later < count) {
+    {
         std::lock_guard<std::mutex> lock(staggered_mutex_);
         id = next_staggered_id_++;
         staggered_.emplace(id, std::move(change));
     }
-    for (const auto& element : due) changeElement(element, functions, Mode::Execute);
-    for (size_t rank = first_later; rank < count; rank++) {
-        Orchestrator::get().scheduleEvent(timeOf(rank), makeCallback<&ScenarioHandler::applyStaggeredElement>(this, id, rank));
+    // The times of the elements are compared with the clock and scheduled by the thread that moves the clock: from
+    // another one, the clock could pass a time between its comparison and its scheduling, and the event would be
+    // inserted behind it
+    if (handsOverToTheSimulationThread()) {
+        Orchestrator::get().scheduleEvent(Orchestrator::get().getCurrentTime(), makeCallback<&ScenarioHandler::scheduleStaggeredChange>(this, id));
+    } else {
+        scheduleStaggeredChange(id);
+    }
+}
+
+void ScenarioHandler::scheduleStaggeredChange(uint64_t id) {
+    std::vector<scenario_file::Element> due;
+    std::vector<double> later;
+    std::shared_ptr<const nlohmann::json> functions;
+    size_t first_later = 0;
+    {
+        std::lock_guard<std::mutex> lock(staggered_mutex_);
+        auto it = staggered_.find(id);
+        if (it == staggered_.end()) return;
+        StaggeredChange& change = it->second;
+        const double now = Orchestrator::get().getCurrentTime();
+        const size_t count = change.elements.size();
+        first_later = change.applied;
+        while (first_later < count && change.timeOf(first_later) <= now) first_later++;
+        due.assign(change.elements.begin() + static_cast<long>(change.applied), change.elements.begin() + static_cast<long>(first_later));
+        for (size_t rank = first_later; rank < count; rank++) later.push_back(change.timeOf(rank));
+        functions = change.functions;
+        // The change is in progress before its first event can run
+        change.applied = first_later;
+        if (first_later == count) staggered_.erase(it);
+    }
+    for (const auto& element : due) changeElement(element, *functions, Mode::Execute);
+    for (size_t i = 0; i < later.size(); i++) {
+        Orchestrator::get().scheduleEvent(later[i], makeCallback<&ScenarioHandler::applyStaggeredElement>(this, id, first_later + i));
     }
 }
 
@@ -718,10 +747,14 @@ void ScenarioHandler::stopStaggeredChanges() {
 }
 
 void ScenarioHandler::stopStaggeredChangesAt(double time) {
-    if (time <= Orchestrator::get().getCurrentTime()) {
-        stopStaggeredChanges();
-    } else {
+    const double now = Orchestrator::get().getCurrentTime();
+    if (time > now) {
         Orchestrator::get().scheduleEvent(time, makeCallback<&ScenarioHandler::stopStaggeredChanges>(this));
+    } else if (handsOverToTheSimulationThread()) {
+        // In the order received: after the staggered changes that wait for the simulation thread to start
+        Orchestrator::get().scheduleEvent(now, makeCallback<&ScenarioHandler::stopStaggeredChanges>(this));
+    } else {
+        stopStaggeredChanges();
     }
 }
 

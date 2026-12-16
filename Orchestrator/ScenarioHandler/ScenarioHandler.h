@@ -109,18 +109,38 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         struct StaggeredChange {
             std::vector<scenario_file::Element> elements;
             std::shared_ptr<const nlohmann::json> functions;
+            double t_start = 0;
+            double stagger = 0;
             size_t applied = 0;  // elements that got the change, those of before the start of the session included
+
+            /** A product, not a sum: no drift along the list. */
+            double timeOf(size_t rank) const { return t_start + static_cast<double>(rank) * stagger; }
         };
 
         /** The functions of a command go to one element, or with Mode::Validate are checked for it. */
         void changeElement(const scenario_file::Element& element, const nlohmann::json& functions, Mode mode);
 
         /**
-         * Execution of a change with a stagger: the elements whose time has come get the functions now, the others
-         * at their times. Those of a command of the scenario file that a previous session changed
-         * (appliedBeforeTheSession) are left as the dump has them.
+         * True when the calling thread must leave a change to the simulation thread, as an event at the current time:
+         * the rule of the information flow model (InformationFlowModel::mustHandOverToMainThread). A paused
+         * simulation processes no event, so the caller acts then.
+         */
+        static bool handsOverToTheSimulationThread();
+
+        /**
+         * Execution of a change with a stagger. The elements of a command of the scenario file that a previous session
+         * changed (appliedBeforeTheSession) are left as the dump has them; the change is registered for the others
+         * and scheduleStaggeredChange gives them the functions or schedules them, on the simulation thread: at once
+         * when the caller is that thread or the simulation is paused, else by an event at the current time.
          */
         void startStaggeredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double t_start, double stagger, Origin origin);
+
+        /**
+         * The elements of a registered staggered change whose time has come get the functions now, each of the others
+         * gets an event at its time. Runs where the clock does not move meanwhile (see startStaggeredChange), so no
+         * event is scheduled before the clock.
+         */
+        void scheduleStaggeredChange(uint64_t id);
 
         /** The element of rank 'rank' of a staggered change gets its functions, unless the change was stopped. */
         void applyStaggeredElement(uint64_t id, size_t rank);
@@ -131,7 +151,10 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          */
         void stopStaggeredChanges();
 
-        /** stopStaggeredChanges at the time of a clear_network_contingencies: now, or scheduled. */
+        /**
+         * stopStaggeredChanges at the time of a clear_network_contingencies: scheduled, or now. "Now" from another
+         * thread than the simulation's is an event at the current time, so that the commands act in the order received.
+         */
         void stopStaggeredChangesAt(double time);
 
         /**
