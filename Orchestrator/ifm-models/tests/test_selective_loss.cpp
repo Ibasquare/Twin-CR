@@ -575,6 +575,21 @@ TEST(Selective, DumpAndRestoreContinueIdenticallyWithTheCounters) {
     EXPECT_GT(f->state(0.0).at("lost").get<uint64_t>(), 0u);
 }
 
+TEST(Selective, DumpAndRestoreKeepTheDestinationsAndWhatTheShareIsTakenOver) {
+    auto f = makeDrop(selective({{"kinds", {"control"}}, {"destinations", {"substation_1*"}}, {"share", 0.5}, {"per", "destination"}}));
+    auto restored = loadFromString<std::shared_ptr<DropFunction>>(saveToString(f));
+    int lost = 0;
+    for (int k = 0; k < 200; k++) {
+        const std::string substation = "substation_" + std::to_string(k);
+        const bool first = losesCommandTo(*f, substation);
+        ASSERT_EQ(losesCommandTo(*restored, substation), first) << substation;
+        if (substation.rfind("substation_1", 0) != 0) ASSERT_FALSE(first) << substation;
+        lost += first ? 1 : 0;
+    }
+    EXPECT_GT(lost, 20);   // of the 111 substations whose name starts so, about half
+    EXPECT_LT(lost, 90);
+}
+
 TEST(Selective, WrongDescriptionsAreRefusedWithWhatToWrite) {
     EXPECT_TRUE(contains(refusal(selective(json::object())), "give at least one of 'topics', 'destinations', 'signals', 'kinds', or a 'share' below 1"));
     EXPECT_TRUE(contains(refusal(selective({{"share", 1}})), "give at least one of"));  // a share of 1 selects everything
