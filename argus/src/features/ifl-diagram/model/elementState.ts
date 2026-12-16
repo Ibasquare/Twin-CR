@@ -89,14 +89,31 @@ function contingencyOf(entry: Json, time: number, detail: string | null): Contin
   };
 }
 
+/** What a selective loss did so far, from its state; null for the state of anything else. */
+function selectiveDetail(state: unknown): string | null {
+  if (!isObject(state)) return null;
+  const selected = numberOf(state.selected);
+  const lost = numberOf(state.lost);
+  if (selected === null || lost === null) return null;
+  return `${selected.toLocaleString("en-US")} messages selected, ${lost.toLocaleString("en-US")} lost`;
+}
+
 /** Drop patterns of a drop-function state: on the function itself, under a pattern, or in a combined function. */
 function dropPatterns(state: Json, time: number, into: Contingency[]): void {
   if (typeof state.pattern === "string") {
-    const found = contingencyOf(state, time, null);
+    const found = contingencyOf(state, time, selectiveDetail(state.overlay));
     if (found) into.push(found);
   }
   if (isObject(state.base)) dropPatterns(state.base, time, into);
   for (const member of objectsOf(state.functions)) dropPatterns(member, time, into);
+}
+
+/** The selective losses configured on the element, in the order of the function (that of a pattern is said by it). */
+function selectiveLosses(state: Json, into: string[]): void {
+  const detail = typeof state.pattern === "string" ? null : selectiveDetail(state);
+  if (detail) into.push(detail);
+  if (isObject(state.base)) selectiveLosses(state.base, into);
+  for (const member of objectsOf(state.functions)) selectiveLosses(member, into);
 }
 
 /** The loss processes of a drop-function state, in the order of the function. */
@@ -206,6 +223,9 @@ export function stateLines(reply: ElementStateReply): StateLine[] {
     const processes: Json[] = [];
     lossProcesses(state.drop_function, processes);
     for (const process of processes) lines.push(lossLine(process, time));
+    const selective: string[] = [];
+    selectiveLosses(state.drop_function, selective);
+    for (const value of selective) lines.push({ label: "Selective loss", value });
   }
   for (const entry of objectsOf(state.corruption_functions)) {
     if (typeof entry.effect === "string") lines.push(integrityFunctionLine(entry));

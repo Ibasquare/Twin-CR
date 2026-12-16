@@ -139,6 +139,19 @@ describe("contingencies of an element state", () => {
     expect(contingenciesOf(state, 20).map((c) => c.name)).toEqual(["flapping"]);
   });
 
+  it("says what a selective loss selected and lost", () => {
+    const state: ElementState = {
+      available: true,
+      drop_function: {
+        pattern: "selective_loss", from: 10, to: 70,
+        overlay: { kinds: ["control"], selected: 1200, lost: 1200 },
+      },
+    };
+    expect(contingenciesOf(state, 20)).toEqual([
+      { name: "selective_loss", detail: "1,200 messages selected, 1,200 lost", inForce: true, startsIn: null, endsIn: 50 },
+    ]);
+  });
+
   it("finds a drop pattern under another pattern", () => {
     const state: ElementState = {
       available: false,
@@ -242,6 +255,27 @@ describe("lines of the state section", () => {
   it("reads the loss processes under a pattern", () => {
     const lines = line(stateLines({ time: TIME, state: LOSSY_LINK }), "Loss process");
     expect(lines.map((l) => l.value.split(",")[0])).toEqual(["good", "up"]);
+  });
+
+  it("has a line for a selective loss configured on the element, under a pattern too", () => {
+    const state: ElementState = {
+      available: true,
+      drop_function: {
+        pattern: "packet_loss", from: 10, to: 40,
+        base: { topics: ["substation_1"], rate: 0.5, selected: 300, lost: 148 },
+      },
+    };
+    expect(line(stateLines({ time: 20, state }), "Selective loss")).toEqual([
+      { label: "Selective loss", value: "300 messages selected, 148 lost" },
+    ]);
+  });
+
+  it("has no line of its own for the selective loss of a pattern: the contingency says it", () => {
+    const state: ElementState = {
+      available: true,
+      drop_function: { pattern: "selective_loss", from: 10, to: 70, overlay: { kinds: ["control"], selected: 5, lost: 5 } },
+    };
+    expect(line(stateLines({ time: 20, state }), "Selective loss")).toEqual([]);
   });
 
   it("has only the status and the contingency line for an element without a function", () => {
