@@ -402,10 +402,7 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
             node.setDropFunction(characteristics["drop_function"], mode);
         }
         if (characteristics.contains("corruption_functions")) {
-            node.clearCorruptionFunctions(mode);
-            for (const auto& corruption : characteristics["corruption_functions"]) {
-                node.addCorruptionFunction(corruption, mode);
-            }
+            node.setCorruptionFunctions(characteristics["corruption_functions"], mode);
         }
     } catch (const nlohmann::detail::type_error& e) {
         throw std::invalid_argument("Invalid node characteristics: " + std::string(e.what()) + " in:\n" + characteristics.dump());
@@ -430,10 +427,7 @@ void NetworkGraph::addCharacteristicsToLink(std::string source, std::string dest
             link.setDropFunction(characteristics["drop_function"], mode);
         }
         if (characteristics.contains("corruption_functions")) {
-            link.clearCorruptionFunctions(mode);
-            for (const auto& corruption : characteristics["corruption_functions"]) {
-                link.addCorruptionFunction(corruption, mode);
-            }
+            link.setCorruptionFunctions(characteristics["corruption_functions"], mode);
         }
     } catch (const nlohmann::detail::type_error& e) {
         throw std::invalid_argument("Invalid link characteristics: " + std::string(e.what()) + " in:\n" + characteristics.dump());

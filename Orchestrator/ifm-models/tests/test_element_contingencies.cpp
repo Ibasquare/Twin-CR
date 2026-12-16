@@ -468,6 +468,31 @@ TEST_F(ElementContingencies, EachContingencyHasItsOwnRandomStream) {
     const double configured_second = noise_after({bias, {{"type", "noise"}, {"stddev", 1.0}, {"signals", {"A"}}}}) - 1.0;
     EXPECT_GT(std::abs(configured_second), 1e-6);
     EXPECT_GT(std::abs(configured_second - once), 1e-6);
+    // Two sent one after the other have the streams of two sent in one list
+    start(0.0);
+    graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+    contingency(noisy);
+    contingency(noisy);
+    EXPECT_EQ(through("A", 0.0) - 1.0, twice);
+
+    // A function of a list has the stream of its place in the list, as one written in the cyber configuration file:
+    // the noise the other link is configured with, sent again, starts the same draws again
+    const json configured_noise = {{"type", "noise"}, {"stddev", 1.0}};
+    const auto other_link_after = [this](const json& list, bool sent) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        if (sent) command({{"corruption_functions", list}}, "RTU_2", "ROUTER");
+        return through(link("RTU_2", "ROUTER"), "A", 0.0);
+    };
+    const double from_the_file = other_link_after(json::array(), false);
+    EXPECT_GT(std::abs(from_the_file), 1e-6);
+    EXPECT_EQ(other_link_after(json::array({configured_noise}), true), from_the_file);
+    // and the second function of a list does not draw what the first one draws
+    const double two_functions = other_link_after({configured_noise, configured_noise}, true);
+    EXPECT_GT(std::abs(two_functions - 2.0 * from_the_file), 1e-6);
+
+    // and a function written after a pattern keeps the stream of its place among the functions of the list
+    EXPECT_EQ(noise_after({bias, pattern("frozen_values", {{"signals", {"Z"}}}), {{"type", "noise"}, {"stddev", 1.0}, {"signals", {"A"}}}}) - 1.0, configured_second);
 
     // A function keeps the stream of its place in the list, wherever the patterns of the list are written
     const auto first_noise = [this](const json& list) {
@@ -491,23 +516,67 @@ TEST_F(ElementContingencies, EachContingencyHasItsOwnRandomStream) {
     EXPECT_EQ(through("B", 0.0), b);
 }
 
-TEST_F(ElementContingencies, AListIsOverOnceTheSimulationHasMovedOn) {
-    // An empty list removes the configured functions: a contingency given to the element later, outside any list,
-    // does not bring them back
+TEST_F(ElementContingencies, AContingencyWrittenBetweenTwoFunctionsComesAfterBoth) {
+    // [function, pattern, function]: the configured functions become the two functions, in their order
     at(10.0);
-    command({{"corruption_functions", json::array()}});
-    EXPECT_EQ(through("U", 400.0), 400.0);
+    const json add = {{"type", "bias"}, {"value", 5.0}}, times = {{"type", "gain"}, {"factor", 3.0}};
+    command({{"corruption_functions", {add, pattern("falsified_values", {{"gain", 2.0}}), times}}});
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), json::array({add, times}));
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 3u);
+    ASSERT_EQ(contingencies().size(), 1u);
+    EXPECT_EQ(through("U", 400.0), (400.0 + 5.0) * 3.0 * 2.0);
+    // The other order of the two functions is another result
+    command({{"corruption_functions", {times, pattern("falsified_values", {{"bias", 1.0}}), add}}});
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), json::array({times, add}));
+    EXPECT_EQ(through("U", 400.0), (400.0 * 3.0 + 5.0) * 2.0 + 1.0);
+
+    // [clear, pattern] on an element with contingencies in force: they end, the new one starts
     at(20.0);
-    link().addCorruptionFunction(pattern("falsified_values", {{"gain", 2.0}}), Mode::Execute);
-    EXPECT_EQ(link().getCorruptionFunctionConfigs().size(), 0u);
+    command({{"corruption_functions", {kClear, pattern("falsified_values", {{"bias", 10.0}, {"duration", 30}})}}});
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), json::array({times, add}));
+    ASSERT_EQ(contingencies().size(), 1u);
+    EXPECT_EQ(contingencies()[0].at("effect"), "bias");
+    EXPECT_EQ(contingencies()[0].at("from"), 20.0);
+    EXPECT_EQ(through("U", 400.0), 400.0 * 3.0 + 5.0 + 10.0);
+    // and it ends by itself, as one sent alone does
+    at(50.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 2u);
+    EXPECT_EQ(through("U", 400.0), 400.0 * 3.0 + 5.0);
+}
+
+TEST_F(ElementContingencies, TheElementTakesAListInOneCall) {
+    at(10.0);
+    const json add = {{"type", "bias"}, {"value", 5.0}}, doubled = pattern("falsified_values", {{"gain", 2.0}});
+    link().setCorruptionFunctions({add, doubled}, Mode::Execute);
+    EXPECT_EQ(through("U", 400.0), 810.0);
+
+    // Checked only: every entry is checked, and the element stays as it is
+    const json state = link().getElementState(), configured = link().getCorruptionFunctionConfigs();
+    for (const json& list : {json::array(), json::array({kClear}), json::array({pattern("frozen_values"), {{"type", "bias"}, {"value", 1.0}}}), json::array({json::object()})}) {
+        link().setCorruptionFunctions(list, Mode::Validate);
+        EXPECT_EQ(link().getElementState(), state) << list.dump();
+        EXPECT_EQ(link().getCorruptionFunctionConfigs(), configured) << list.dump();
+    }
+    EXPECT_THROW(link().setCorruptionFunctions({add, doubled, pattern("melted_values")}, Mode::Validate), std::invalid_argument);
+    EXPECT_THROW(link().setCorruptionFunctions({add, {{"type", "no_such_function"}}}, Mode::Validate), std::invalid_argument);
+
+    // A list refused at one of its entries leaves the element as it was, also when it is put in place
+    EXPECT_THROW(link().setCorruptionFunctions({{{"type", "bias"}, {"value", 100.0}}, kClear, pattern("melted_values")}, Mode::Execute), std::invalid_argument);
+    EXPECT_EQ(link().getElementState(), state);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), configured);
+    EXPECT_EQ(through("U", 400.0), 810.0);
+
+    // A contingency written before a clear ends with those in force
+    link().setCorruptionFunctions({pattern("falsified_values", {{"bias", 1000.0}}), kClear}, Mode::Execute);
     EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+    EXPECT_EQ(through("U", 400.0), 405.0);
+
+    // An empty entry is no entry: with a pattern the configured functions are kept, alone they are removed
+    link().setCorruptionFunctions({json::object(), doubled}, Mode::Execute);
+    EXPECT_EQ(through("U", 400.0), 810.0);
+    link().setCorruptionFunctions({json::object()}, Mode::Execute);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs().size(), 0u);
     EXPECT_EQ(through("U", 400.0), 800.0);
-    // Nor does a function given the same way replace those the element has by then
-    link().addCorruptionFunction({{"type", "bias"}, {"value", 1.0}}, Mode::Execute);
-    at(30.0);
-    link().addCorruptionFunction({{"type", "bias"}, {"value", 10.0}}, Mode::Execute);
-    EXPECT_EQ(link().getCorruptionFunctionConfigs().size(), 2u);
-    EXPECT_EQ(through("U", 400.0), 822.0);  // (400 + 1 + 10) x 2: the configured functions first
 }
 
 TEST_F(ElementContingencies, ThePatternsOfTheCyberConfigurationFileStartWithTheSimulation) {

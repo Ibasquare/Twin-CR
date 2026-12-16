@@ -174,27 +174,6 @@ nlohmann::json CommunicationElement::getElementState() const {
     return state;
 }
 
-bool CommunicationElement::corruptionListOpen(double now) {
-    // A list is given within one command, at one simulation time: what an earlier one set aside is no longer of use
-    if (corruption_list_open_ && now != corruption_list_time_) {
-        corruption_list_open_ = false;
-        set_aside_corruption_functions_.clear();
-        set_aside_corruption_function_configs_.clear();
-    }
-    return corruption_list_open_;
-}
-
-void CommunicationElement::keepConfiguredCorruptionFunctions(double now) {
-    if (!corruptionListOpen(now) || set_aside_corruption_functions_.empty()) return;
-    configured_corruption_functions_ += set_aside_corruption_functions_.size();
-    corruption_functions_.insert(corruption_functions_.begin(), std::make_move_iterator(set_aside_corruption_functions_.begin()),
-                                 std::make_move_iterator(set_aside_corruption_functions_.end()));
-    corruption_function_configs_.insert(corruption_function_configs_.begin(), std::make_move_iterator(set_aside_corruption_function_configs_.begin()),
-                                        std::make_move_iterator(set_aside_corruption_function_configs_.end()));
-    set_aside_corruption_functions_.clear();
-    set_aside_corruption_function_configs_.clear();
-}
-
 bool CommunicationElement::endCorruptionContingencies() {
     if (corruption_functions_.size() == configured_corruption_functions_) return false;
     corruption_functions_.resize(configured_corruption_functions_);
@@ -202,66 +181,62 @@ bool CommunicationElement::endCorruptionContingencies() {
     return true;
 }
 
-void CommunicationElement::addCorruptionFunction(const nlohmann::json::basic_json::value_type& config, Mode mode) {
-    if (config.empty())
-        return;
-    try {
-        const double now = Orchestrator::get().getCurrentTime();
-        const bool contingency = isPattern(config);
-        // The functions of a list replace the configured ones: the first one of the list takes the first place
-        const bool replaces = corruption_list_open_ && now == corruption_list_time_ && !corruption_list_replaces_;
-        // The registry (core legacy functions, bundled models or plugins) builds the function from its JSON "type".
-        // Each function of the list has its own random stream, by its place among the configured functions; each
-        // contingency has its own too, by its rank among those the element has been given.
-        ifm::FunctionContext context{contingency ? ifm::splitmix64(ifm::splitmix64(seed_ ^ ifm::fnv1a64("contingency")) + contingencies_applied_)
-                                                 : streamSeed(3 + (replaces ? 0 : configured_corruption_functions_)),
-                                     now};
-        context.validate_only = mode == Mode::Validate;
-        auto corruption_function = ifm::CorruptionFunctionRegistry::get().create(config, context);
-        if (mode != Mode::Execute) return;
-        if (!contingency) {
-            if (replaces) {
-                // Those of before the list: set aside, or kept so far because the list started with contingencies
-                corruption_functions_.erase(corruption_functions_.begin(), corruption_functions_.begin() + configured_corruption_functions_);
-                corruption_function_configs_.erase(corruption_function_configs_.begin(), corruption_function_configs_.begin() + configured_corruption_functions_);
-                configured_corruption_functions_ = 0;
-                set_aside_corruption_functions_.clear();
-                set_aside_corruption_function_configs_.clear();
-                corruption_list_replaces_ = true;
+void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mode mode) {
+    const double now = Orchestrator::get().getCurrentTime();
+    // What the list holds, built before anything changes: a list with a refused entry leaves the element as it is
+    std::vector<std::shared_ptr<CorruptionFunction>> functions, contingencies;
+    std::vector<nlohmann::json> function_configs, contingency_configs;
+    uint64_t contingencies_applied = contingencies_applied_;
+    bool has_pattern = false, clears = false;
+    for (const auto& config : list) {
+        if (config.empty()) continue;
+        try {
+            const bool contingency = isPattern(config);
+            // The registry (core legacy functions, bundled models or plugins) builds the function from its JSON "type".
+            // Each function of the list has its own random stream, by its place among the functions of the list; each
+            // contingency has its own too, by its rank among those the element has been given.
+            ifm::FunctionContext context{contingency ? ifm::splitmix64(ifm::splitmix64(seed_ ^ ifm::fnv1a64("contingency")) + contingencies_applied)
+                                                     : streamSeed(3 + functions.size()),
+                                         now};
+            context.validate_only = mode == Mode::Validate;
+            auto corruption_function = ifm::CorruptionFunctionRegistry::get().create(config, context);
+            if (!contingency) {
+                functions.push_back(std::move(corruption_function));
+                function_configs.emplace_back(config);
+                continue;
             }
-            corruption_functions_.insert(corruption_functions_.begin() + configured_corruption_functions_, std::move(corruption_function));
-            corruption_function_configs_.insert(corruption_function_configs_.begin() + configured_corruption_functions_, config);
-            configured_corruption_functions_++;
-            return;
+            has_pattern = true;
+            if (config.value("pattern", std::string()) == "clear") {
+                // The contingencies in force and those written before it in the list
+                clears = true;
+                contingencies.clear();
+                contingency_configs.clear();
+                continue;
+            }
+            contingencies.push_back(std::move(corruption_function));
+            contingency_configs.emplace_back(config);
+            contingencies_applied++;
+        } catch (const nlohmann::detail::exception& e) {
+            throw std::invalid_argument("Invalid config: " + std::string(e.what()) + " in:\n" + config.dump());
         }
-        keepConfiguredCorruptionFunctions(now);
-        if (config.value("pattern", std::string()) == "clear") {
-            endCorruptionContingencies();
-            return;
-        }
-        corruption_functions_.push_back(std::move(corruption_function));
-        corruption_function_configs_.emplace_back(config);
-        contingencies_applied_++;
-        armContingencyEnd();
-    } catch (const nlohmann::detail::exception& e) {
-        throw std::invalid_argument("Invalid config: " + std::string(e.what()) + " in:\n" + config.dump());
     }
-}
-
-void CommunicationElement::clearCorruptionFunctions(Mode mode) {
     if (mode != Mode::Execute) return;
-    // The configured functions are set aside until the entries of the list say what becomes of them; the
-    // contingencies stay where they are
-    const auto functions_end = corruption_functions_.begin() + configured_corruption_functions_;
-    const auto configs_end = corruption_function_configs_.begin() + configured_corruption_functions_;
-    set_aside_corruption_functions_.assign(std::make_move_iterator(corruption_functions_.begin()), std::make_move_iterator(functions_end));
-    set_aside_corruption_function_configs_.assign(std::make_move_iterator(corruption_function_configs_.begin()), std::make_move_iterator(configs_end));
-    corruption_functions_.erase(corruption_functions_.begin(), functions_end);
-    corruption_function_configs_.erase(corruption_function_configs_.begin(), configs_end);
-    configured_corruption_functions_ = 0;
-    corruption_list_open_ = true;
-    corruption_list_replaces_ = false;
-    corruption_list_time_ = Orchestrator::get().getCurrentTime();
+
+    if (clears) endCorruptionContingencies();
+    if (!has_pattern || !functions.empty()) {
+        // The functions of the list replace the configured ones, under the contingencies that stay
+        corruption_functions_.erase(corruption_functions_.begin(), corruption_functions_.begin() + configured_corruption_functions_);
+        corruption_function_configs_.erase(corruption_function_configs_.begin(), corruption_function_configs_.begin() + configured_corruption_functions_);
+        configured_corruption_functions_ = functions.size();
+        corruption_functions_.insert(corruption_functions_.begin(), std::make_move_iterator(functions.begin()), std::make_move_iterator(functions.end()));
+        corruption_function_configs_.insert(corruption_function_configs_.begin(), std::make_move_iterator(function_configs.begin()),
+                                            std::make_move_iterator(function_configs.end()));
+    }
+    corruption_functions_.insert(corruption_functions_.end(), std::make_move_iterator(contingencies.begin()), std::make_move_iterator(contingencies.end()));
+    corruption_function_configs_.insert(corruption_function_configs_.end(), std::make_move_iterator(contingency_configs.begin()),
+                                        std::make_move_iterator(contingency_configs.end()));
+    contingencies_applied_ = contingencies_applied;
+    if (has_pattern) armContingencyEnd();
 }
 
 void CommunicationElement::armContingencyEnd() {

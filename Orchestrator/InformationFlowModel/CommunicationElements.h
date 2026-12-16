@@ -69,24 +69,18 @@ class CommunicationElement {
         void setDropFunction(const nlohmann::json::basic_json::value_type& function_config, Mode mode=Mode::Execute);
 
         /**
-         * Give the element the next entry of a list of corruption functions, based on the function_config json: the
-         * registry of corruption functions (FunctionRegistry.h) builds it from its "type".
-         * A function is added to those the element is configured with. An entry of type "pattern" is a contingency: it
-         * is laid over the configured functions, after them and after the contingencies already in force, and the
-         * element removes it when it is over (CorruptionFunction::endsAt()); the pattern "clear" ends every contingency
-         * of the element instead.
-         * If mode is set to Validate, the function_config is parsed (checking for errors), but not actually implemented
-         * If mode is set to Execute, it is parsed and actually implemented
+         * Give the element a list of corruption functions, based on the json array of their descriptions: the registry
+         * of corruption functions (FunctionRegistry.h) builds each one from its "type".
+         * An entry of type "pattern" is a contingency: it is laid over the functions the element is configured with,
+         * after them and after the contingencies already in force, and the element removes it when it is over
+         * (CorruptionFunction::endsAt()); the pattern "clear" ends instead the contingencies in force before it.
+         * The other entries are the functions the element is configured with from now on, in their order: a list
+         * with at least one of them, or without any entry, replaces the configured functions, and a list of
+         * contingencies only leaves them as they are, with their state. No list but one with "clear" ends a contingency.
+         * If mode is set to Validate, every entry is parsed (checking for errors), but nothing is implemented
+         * If mode is set to Execute, the list is implemented, unless one of its entries is refused
          */
-        void addCorruptionFunction(const nlohmann::json::basic_json::value_type& function_config, Mode mode=Mode::Validate);
-
-        /**
-         * Start a new list of corruption functions: addCorruptionFunction() then gives its entries, one by one, at the
-         * same simulation time. The functions of the list replace those the element is configured with; its
-         * contingencies are added to those in force. A list of contingencies only therefore leaves the configured
-         * functions as they are, with their state, and an empty list removes them. No list ends a contingency.
-         */
-        void clearCorruptionFunctions(Mode mode=Mode::Validate);
+        void setCorruptionFunctions(const nlohmann::json& list, Mode mode=Mode::Validate);
 
         /**
          * End the contingency patterns that act on the element (the "clear" pattern, on its delay and drop functions,
@@ -211,12 +205,6 @@ class CommunicationElement {
         /** Orchestrator callback: remove the contingencies that are over and re-arm. */
         void onContingencyEnd(uint64_t generation);
 
-        /** Whether the list started by clearCorruptionFunctions() at this simulation time is still being given. */
-        bool corruptionListOpen(double now);
-
-        /** A list that holds a contingency before any function: the configured functions it set aside are kept. */
-        void keepConfiguredCorruptionFunctions(double now);
-
         /** Remove the contingencies laid over the corruption functions. Returns whether there was one. */
         bool endCorruptionContingencies();
 
@@ -229,12 +217,6 @@ class CommunicationElement {
         size_t configured_corruption_functions_ = 0;  // the first ones are configured, the following ones are contingencies
         uint64_t contingencies_applied_ = 0;          // contingencies laid over the element so far: each has its own random stream
         uint64_t contingency_generation_ = 0;         // Invalidates the callback armed for the end of a contingency
-        // The list in progress, from clearCorruptionFunctions() to its last entry (one command: never part of a dump)
-        std::vector<std::shared_ptr<CorruptionFunction>> set_aside_corruption_functions_;
-        std::vector<nlohmann::json> set_aside_corruption_function_configs_;
-        bool corruption_list_open_ = false;
-        bool corruption_list_replaces_ = false;  // a function of the list has replaced the configured ones
-        double corruption_list_time_ = 0.0;
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);
