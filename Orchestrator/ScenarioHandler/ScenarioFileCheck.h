@@ -67,15 +67,19 @@ class ElementRefusal : public std::invalid_argument {
  * of the command: the messages in a queue, and what a live command changes meanwhile.
  *
  * The check never refuses what the model would run: where it cannot follow a function (one that cannot be rebuilt
- * from its description), it checks nothing that depends on it.
+ * from its description), it checks nothing that depends on it and says so to its caller, which warns.
  */
 class NetworkChangeCheck {
     public:
         explicit NetworkChangeCheck(InformationFlowModel& model);
         ~NetworkChangeCheck();
 
-        /** One element gets the functions of the command at 'time'. Throws ElementRefusal, whatever the check of a function throws. */
-        void change(const Element& element, const nlohmann::json& command, double time);
+        /**
+         * One element gets the functions of the command at 'time'. Throws ElementRefusal, whatever the check of a
+         * function throws. Returns false when the delay function of the command could not be checked, because the
+         * one that the element has then cannot be followed and may take the new one or refuse it.
+         */
+        bool change(const Element& element, const nlohmann::json& command, double time);
 
         /**
          * A clear_network_contingencies at 'time': the delay function that each element will have gives up the
@@ -92,7 +96,7 @@ class NetworkChangeCheck {
         };
 
         Followed& follow(const Element& element);
-        void changeDelayFunction(Followed& followed, const nlohmann::json& description, double time);
+        bool changeDelayFunction(Followed& followed, const nlohmann::json& description, double time);
         static void clearDelayFunction(Followed& followed, double time);
 
         InformationFlowModel& model_;

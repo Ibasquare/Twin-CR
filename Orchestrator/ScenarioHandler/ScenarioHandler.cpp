@@ -306,7 +306,11 @@ void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const s
             change->second.applied++;
         }
         try {
-            check.change(step.element, *commands[step.command], step.time);
+            if (!check.change(step.element, *commands[step.command], step.time)) {
+                spdlog::warn("{} is not checked for {}: the delay function that the element has then cannot be followed before the session, "
+                             "and it decides whether it takes the new one. A wrong command fails at its time",
+                             places[step.command], step.element.describe());
+            }
         } catch (const scenario_file::ElementRefusal& e) {
             throw std::invalid_argument(places[step.command] + " is refused for " + e.element() + ": " + e.what());
         } catch (const std::exception& e) {

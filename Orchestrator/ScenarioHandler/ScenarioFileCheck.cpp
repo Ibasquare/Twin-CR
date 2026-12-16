@@ -116,11 +116,11 @@ void NetworkChangeCheck::clear(double time) {
     }
 }
 
-void NetworkChangeCheck::changeDelayFunction(Followed& followed, const nlohmann::json& description, double time) {
+bool NetworkChangeCheck::changeDelayFunction(Followed& followed, const nlohmann::json& description, double time) {
     // What CommunicationElement::setDelayFunction does, on the copy
     if (description.empty()) {
         followed = Followed{};
-        return;
+        return true;
     }
     if (!followed.known) {
         // The function in place is not known: a description that needs none is checked, the others cannot be
@@ -129,27 +129,30 @@ void NetworkChangeCheck::changeDelayFunction(Followed& followed, const nlohmann:
             followed.description = description;
             followed.known = true;
         } catch (const std::exception&) {
+            return false;  // the function in place may take it, or not
         }
-        return;
+        return true;
     }
     if (followed.function) {
         nlohmann::json effective = description;
         if (followed.function->reconfigure(effective, followed.description, time, true)) {
             followed.description = std::move(effective);
-            return;
+            return true;
         }
     }
     followed.function = ifm::DelayFunctionRegistry::get().create(description, ifm::FunctionContext{0, time});
     followed.description = description;
+    return true;
 }
 
-void NetworkChangeCheck::change(const Element& element, const nlohmann::json& command, double time) {
+bool NetworkChangeCheck::change(const Element& element, const nlohmann::json& command, double time) {
     Followed& followed = follow(element);
     const nlohmann::json* description = nullptr;
+    bool checked = true;
     try {
         if (command.contains("delay_function")) {
             description = &command["delay_function"];
-            changeDelayFunction(followed, *description, time);
+            checked = changeDelayFunction(followed, *description, time);
         }
         if (command.contains("drop_function") && !command["drop_function"].empty()) {
             description = &command["drop_function"];
@@ -169,6 +172,7 @@ void NetworkChangeCheck::change(const Element& element, const nlohmann::json& co
         // Whatever the factory of a function throws: the refusal keeps the element, and the caller adds the command
         throw ElementRefusal(element.describe(), e.what());
     }
+    return checked;
 }
 
 }  // namespace scenario_file

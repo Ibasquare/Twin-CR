@@ -18,12 +18,15 @@ co-simulation of power systems.
 #include "TestDoubles.h"
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -785,6 +788,18 @@ TEST(ScenarioFile, AChangeOfADelayFunctionThatCannotBeRebuiltIsLeftToItsTime) {
     EXPECT_EQ(built, 2);  // the element, then the copy that could not be made
     built = 0;
     EXPECT_EQ(refusalAtLoad(fileOf({pattern, wrong_queue}), network), "");  // cannot tell which of the two refuses it
+    // What the check could not tell is in the log of the start, with the place of the command and the element
+    {
+        std::ostringstream log;
+        auto previous = spdlog::default_logger();
+        spdlog::set_default_logger(std::make_shared<spdlog::logger>("test", std::make_shared<spdlog::sinks::ostream_sink_mt>(log)));
+        built = 0;
+        EXPECT_EQ(refusalAtLoad(fileOf({kValidCommand, pattern}), network), "");
+        spdlog::set_default_logger(previous);
+        EXPECT_TRUE(contains(log.str(), "command 2 of 2 (\"change_network_characteristics\", t_start 60) is not checked for node 'substation_1'")) << log.str();
+        EXPECT_TRUE(contains(log.str(), "[warning]")) << log.str();
+        EXPECT_FALSE(contains(log.str(), "command 1 of 2")) << log.str();
+    }
     // A description that needs no function in place is accepted, and the element is followed from there
     built = 0;
     const std::string refusal = refusalAtLoad(fileOf({pattern, queue, wrong_pattern}), network);
