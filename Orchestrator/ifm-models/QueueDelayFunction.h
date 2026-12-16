@@ -145,7 +145,7 @@ class QueueDelay: public DelayFunction {
             size_t best = 0;
             double departure = std::numeric_limits<double>::infinity();
             for (size_t k = 0; k < schedules_.size(); k++) {
-                double d = schedules_[k].plan(ready, service, candidate_, &candidate_position_);
+                double d = schedules_[k].plan(ready, service, candidate_, &candidate_position_, p_.coupling_step > 0);
                 if (d < departure) {
                     departure = d;
                     best = k;

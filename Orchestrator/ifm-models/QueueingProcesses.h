@@ -27,13 +27,11 @@ co-simulation of power systems.
 
 #include <nlohmann/json.hpp>
 #include <ser20/ser20.hpp>
-#include <ser20/types/deque.hpp>
 #include <ser20/types/vector.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <deque>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -124,8 +122,13 @@ class ServerSchedule {
         /**
          * Departure of a message ready at 'ready' needing 'service' seconds, served in the idle time after 'ready'.
          * 'fragments' receives the intervals it would occupy. Reserves nothing (see commit()).
+         *
+         * 'scattered' only chooses how the busy periods are searched, never what is found. The batches of one source
+         * after the other reach a shared element as increasing runs: the first steps of a binary search repeat from
+         * one message to the next, and a search with branches is the fastest. Instants in no order at all (arrivals
+         * spread over the step) are searched without a data-dependent branch, around their expected place.
          */
-        double plan(double ready, double service, Fragments& fragments, Position* where = nullptr) const {
+        double plan(double ready, double service, Fragments& fragments, Position* where = nullptr, bool scattered = false) const {
             fragments.clear();
             if (where) where->chunk = Position::kNone;
             if (!(service > 0)) return ready;
@@ -140,9 +143,18 @@ class ServerSchedule {
             }
 
             // First period ending after 'ready', then every idle fragment until the service is complete
-            size_t c = chunkEndingAfter(ready);
-            const Chunk* chunk = &chunks_[c];
-            size_t i = firstEndingAfterNear(chunk->data(), chunk->size(), ready, c > 0 ? ends_[c - 1] : chunk->front().end, ends_[c]);
+            size_t c, i;
+            const Chunk* chunk;
+            if (scattered) {
+                c = chunkEndingAfter(ready);
+                chunk = &chunks_[c];
+                i = firstEndingAfterNear(chunk->data(), chunk->size(), ready, c > 0 ? ends_[c - 1] : chunk->front().end, ends_[c]);
+            } else {
+                c = static_cast<size_t>(std::upper_bound(ends_.begin(), ends_.end(), ready) - ends_.begin());
+                chunk = &chunks_[c];
+                i = static_cast<size_t>(std::upper_bound(chunk->begin(), chunk->end(), ready, [](double value, const Period& p) { return value < p.end; }) -
+                                        chunk->begin());
+            }
             if (where) {
                 where->chunk = c;
                 where->index = i;

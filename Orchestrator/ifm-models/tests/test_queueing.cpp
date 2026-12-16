@@ -254,10 +254,17 @@ TEST_P(ChunkedSchedule, PositionalCommitMatchesTheReferenceExactly) {
         t += gap(rng);
         const double arrival = t + w.disorder * jitter(rng);
         const double s = i % 50 == 0 ? 40 * service(rng) : service(rng);   // a long service now and then fills many gaps
-        const double d1 = chunked.plan(arrival, s, f1, &where);
+        const double d1 = chunked.plan(arrival, s, f1, &where, true);   // searched as instants in no order
         const double d2 = reference.plan(arrival, s, f2);
         ASSERT_EQ(d1, d2) << w.name << " message " << i;
         ASSERT_EQ(f1, f2) << w.name << " message " << i;
+        ServerSchedule::Position other;
+        ASSERT_EQ(chunked.plan(arrival, s, f2, &other, false), d1) << w.name << " message " << i;  // and as batches in order
+        ASSERT_EQ(f1, f2) << w.name << " message " << i;
+        ASSERT_EQ(where.chunk, other.chunk) << w.name << " message " << i;
+        if (where.chunk != ServerSchedule::Position::kNone) {  // nothing was searched otherwise
+            ASSERT_EQ(where.index, other.index) << w.name << " message " << i;
+        }
         chunked.commit(f1, &where);
         reference.commit(f2);
         if (w.prune) chunked.forgetBefore(t);
@@ -291,7 +298,7 @@ void compareOnBatches(bool spread, bool positional, double load) {
                 arrival += gap(rng);
                 const double ready = spread ? step - uniform(rng) : arrival;
                 const double s = service(rng);
-                const double d1 = positional ? chunked.plan(ready, s, f1, &where) : chunked.plan(ready, s, f1);
+                const double d1 = positional ? chunked.plan(ready, s, f1, &where, spread) : chunked.plan(ready, s, f1, nullptr, spread);
                 const double d2 = reference.plan(ready, s, f2);
                 ASSERT_EQ(d1, d2) << "step " << step << " source " << source << " message " << i;
                 ASSERT_EQ(f1, f2) << "step " << step << " source " << source << " message " << i;
@@ -331,8 +338,10 @@ TEST(ServerSchedule, EveryChunkIsFoundOnceThereAreMany) {
     ReferenceSchedule reference;
     ServerSchedule::Fragments f1, f2;
     auto samePlan = [&](double ready, double service) {
-        ASSERT_EQ(chunked.plan(ready, service, f1), reference.plan(ready, service, f2)) << "ready " << ready;
-        ASSERT_EQ(f1, f2) << "ready " << ready;
+        for (bool scattered : {true, false}) {  // both ways of searching
+            ASSERT_EQ(chunked.plan(ready, service, f1, nullptr, scattered), reference.plan(ready, service, f2)) << "ready " << ready;
+            ASSERT_EQ(f1, f2) << "ready " << ready;
+        }
     };
     const int periods = 70 * static_cast<int>(ServerSchedule::kChunkMax);  // [k, k + 0.5) for every k
     for (int k = 0; k < periods; k++) {
@@ -392,7 +401,7 @@ TEST(ServerSchedule, ALargeScheduleSurvivesTheArchive) {
     ServerSchedule::Fragments f1, f2;
     EXPECT_EQ(restored.periods(), original.periods());
     for (int k = 0; k < 70 * static_cast<int>(ServerSchedule::kChunkMax); k += 5) {
-        ASSERT_EQ(restored.plan(k + 0.25, 1.2, f1), reference.plan(k + 0.25, 1.2, f2)) << k;
+        ASSERT_EQ(restored.plan(k + 0.25, 1.2, f1, nullptr, true), reference.plan(k + 0.25, 1.2, f2)) << k;
         ASSERT_EQ(f1, f2) << k;
     }
 }
