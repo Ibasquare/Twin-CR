@@ -190,6 +190,7 @@ until cleared) are in seconds from the moment the command takes effect.
 | `drop_function` | `flapping` | `mean_up` (default 20), `mean_down` (default 5) | alternating outages |
 | `drop_function` | `packet_loss` | `rate` (mandatory, in ]0, 1]), `mean_burst` | random or bursty loss |
 | `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5) | background load of the queue, as a multiple of its capacity; single server |
+| `delay_function` | `pulsed_flood` (alias `pulsed_ddos`) | `period` (mandatory), `duty` (default 0.5), `intensity` (default 3), `ramp` (default 0) | background load of the queue in bursts: `intensity` times its capacity for a share `duty` of every `period`; single server |
 | `delay_function` | `degraded_capacity` | `factor` (mandatory), `extra_delay` | link rate multiplied by `factor`, or service rate for a queue described by `service_time` |
 | `delay_function` | `latency` | `extra_delay` (mandatory) | added propagation delay |
 | either | `clear` | | removes the patterns of the element |
@@ -215,6 +216,16 @@ is left as it is.
 ```json
 {"command": "clear_network_contingencies"}
 ```
+
+`ddos` rises to its `intensity` over `ramp` seconds, at most half of its `duration`, stays there, and ends at once: a
+slow ramp with a plateau is a `ddos` with a long `ramp`.
+
+`pulsed_flood` starts a burst every `period` seconds. A burst lasts `duty` times the period, in ]0, 1[, and rises over
+`ramp` seconds, at most the length of a burst. The queue fills during a burst and drains during a gap, so messages are
+delayed or lost in waves. With a `duration` the last burst is cut at the end, and at most 1000 bursts fit. Without a
+`duration` the bursts repeat until `clear`, and a `delay` is refused. A burst and a gap last at least the `fluid_step`
+of the queue. `ddos` and `pulsed_flood` both set the background load of the queue: the one sent last replaces the
+other.
 
 Details: [ifm_network_generator.md](ifm_network_generator.md#game-master-contingency-patterns).
 

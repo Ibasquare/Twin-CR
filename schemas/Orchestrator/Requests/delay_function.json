@@ -701,6 +701,61 @@
         },
         {
           "type": "object",
+          "description": "Background load switched on and off periodically: on for \"duty\" of each \"period\"",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "enum": [
+                "pulsed_flood",
+                "pulsed_ddos"
+              ]
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if not given",
+              "exclusiveMinimum": 0
+            },
+            "period": {
+              "type": "number",
+              "description": "Period of the pulses (s)",
+              "exclusiveMinimum": 0
+            },
+            "duty": {
+              "type": "number",
+              "description": "Share of the period during which the load is on",
+              "exclusiveMinimum": 0,
+              "exclusiveMaximum": 1
+            },
+            "intensity": {
+              "type": "number",
+              "description": "Background load during a pulse, as a multiple of the capacity",
+              "exclusiveMinimum": 0
+            },
+            "ramp": {
+              "type": "number",
+              "description": "Rise time of the load at the start of a pulse (s)",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "pattern",
+            "period"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Link rate multiplied by \"factor\". Needs a queue with a constant \"link_rate_bps\"",
           "properties": {
             "type": {

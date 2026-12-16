@@ -56,6 +56,9 @@ co-simulation of power systems.
  *                  seconds (default 5), from the constant load of the queue itself if it has one, and back to it
  *                  after. The queue fills, delays grow and messages are lost when the buffer is full. Single server
  *                  only. Alias: flood.
+ *   pulsed_flood   flood in bursts: every 'period' seconds the background load is at 'intensity' times the capacity
+ *                  (default 3) for a share 'duty' of the period (default 0.5), each burst rising over 'ramp' seconds
+ *                  (default 0). The queue fills in a burst and drains in a gap. Alias: pulsed_ddos.
  *   degraded_capacity  the link rate, or the service rate of a queue described by its service time, is multiplied by
  *                  'factor' (a backup path, a failing modem), with an optional 'extra_delay' added to the
  *                  propagation delay.
@@ -101,7 +104,7 @@ inline bool isDropPattern(const std::string& name) {
 }
 
 inline bool isQueuePattern(const std::string& name) {
-    return name == "ddos" || name == "flood" || name == "degraded_capacity" || name == "latency";
+    return name == "ddos" || name == "flood" || name == "pulsed_flood" || name == "pulsed_ddos" || name == "degraded_capacity" || name == "latency";
 }
 
 }  // namespace patterns
@@ -304,6 +307,44 @@ inline nlohmann::json during(double from, double to, double nominal, double valu
     return {{"type", "step"}, {"time", from}, {"before", nominal}, {"after", value}};
 }
 
+/** Most bursts that a pulsed flood with an end may list in the description of the queue. */
+inline constexpr int kMaxBursts = 1000;
+
+/**
+ * Background load of a flood in bursts: 'intensity' for 'burst' seconds at the start of every 'period', from 'from' on.
+ * With a 'ramp' each burst rises linearly over that time. Until 'to' the bursts are listed one by one, the last one
+ * cut at 'to'; without an end the load is a periodic function.
+ */
+inline nlohmann::json pulses(double from, double to, double period, double burst, double ramp, double intensity) {
+    std::vector<double> times, values;
+    if (ramp <= 0) values.push_back(0.0);  // piecewise constant: one more value than instants
+    const auto add_burst = [&](double start, double end) {
+        if (ramp <= 0) {
+            times.insert(times.end(), {start, end});
+            values.insert(values.end(), {intensity, 0.0});
+            return;
+        }
+        const double last = std::nextafter(end, -std::numeric_limits<double>::infinity());  // the load falls at once at the end
+        if (start + ramp < last) {
+            times.insert(times.end(), {start, start + ramp, last, end});
+            values.insert(values.end(), {0.0, intensity, intensity, 0.0});
+        } else {
+            times.insert(times.end(), {start, last, end});
+            values.insert(values.end(), {0.0, intensity * (last - start) / ramp, 0.0});
+        }
+    };
+    if (!std::isfinite(to)) {
+        add_burst(0.0, burst);  // positions within the period, counted from 'from'
+        return {{"type", "periodic"}, {"period", period}, {"phase", from}, {"interpolation", ramp <= 0 ? "hold" : "linear"}, {"times", times}, {"values", values}};
+    }
+    for (int k = 0;; k++) {
+        const double start = from + k * period;
+        if (!(to - start > 1e-9 * period)) break;  // a duration of a whole number of periods starts no further burst
+        add_burst(start, std::min(start + burst, to));
+    }
+    return {{"type", ramp <= 0 ? "hold" : "linear"}, {"times", times}, {"values", values}};
+}
+
 }  // namespace patterns
 
 /**
@@ -346,6 +387,33 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
         } else {
             update["background_load"] = {{"type", "ramp"}, {"start", from}, {"end", from + ramp}, {"from", base}, {"to", intensity}};
         }
+    } else if (name == "pulsed_flood" || name == "pulsed_ddos") {
+        patterns::checkKeys(pattern, name, {"period", "duty", "intensity", "ramp"});
+        if (!pattern.contains("period")) throw std::invalid_argument("Pattern '" + name + "': give the 'period' between the starts of two bursts, in seconds");
+        const double period = pattern.at("period").get<double>();
+        const double duty = pattern.value("duty", 0.5);
+        const double intensity = pattern.value("intensity", 3.0);
+        const double ramp = pattern.value("ramp", 0.0);
+        if (!(period > 0)) throw std::invalid_argument("Pattern '" + name + "': 'period' must be positive");
+        if (!(duty > 0) || !(duty < 1))
+            throw std::invalid_argument("Pattern '" + name + "': 'duty' (share of the period with the flood on) must be in ]0, 1[; a flood without gaps is the pattern 'ddos'");
+        if (!(intensity > 0)) throw std::invalid_argument("Pattern '" + name + "': 'intensity' (load of a burst as a multiple of the capacity) must be positive");
+        const double burst = duty * period;
+        // The background load is integrated with the fluid step of the queue: a shorter burst or gap would be missed
+        const double fluid_step = description.value("fluid_step", 0.01);
+        if (burst < fluid_step || period - burst < fluid_step)
+            throw std::invalid_argument("Pattern '" + name + "': bursts of " + std::to_string(burst) + " s and gaps of " + std::to_string(period - burst) +
+                                        " s must last at least the 'fluid_step' of the queue (" + std::to_string(fluid_step) + " s)");
+        if (!(ramp >= 0) || ramp > burst)
+            throw std::invalid_argument("Pattern '" + name + "': 'ramp' must be between 0 and the length of a burst ('duty' x 'period' = " + std::to_string(burst) + " s)");
+        if (std::isfinite(to) && (to - from) / period > patterns::kMaxBursts)
+            throw std::invalid_argument("Pattern '" + name + "': at most " + std::to_string(patterns::kMaxBursts) + " bursts fit in a 'duration'; lengthen 'period', shorten " +
+                                        "'duration', or leave 'duration' out and send the pattern 'clear' at the end");
+        if (!std::isfinite(to) && from > now)
+            throw std::invalid_argument("Pattern '" + name + "': a flood in bursts that starts later ('delay') needs a 'duration'");
+        update["background_load"] = patterns::pulses(from, to, period, burst, ramp, intensity);
+        if (!nominal.contains("background_load")) nominal["background_load"] = nullptr;  // "clear" removes the bursts
+        update["_nominal"] = nominal;
     } else if (name == "degraded_capacity") {
         patterns::checkKeys(pattern, name, {"factor", "extra_delay"});
         if (!pattern.contains("factor")) throw std::invalid_argument("Pattern 'degraded_capacity': give the 'factor' applied to the link rate, e.g. 0.1");
@@ -381,7 +449,7 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     } else if (patterns::isDropPattern(name)) {
         throw std::invalid_argument("Pattern '" + name + "' makes an element lose messages: send it as \"drop_function\", not \"delay_function\"");
     } else {
-        throw std::invalid_argument("Unknown delay pattern '" + name + "' (ddos, degraded_capacity, latency, clear)");
+        throw std::invalid_argument("Unknown delay pattern '" + name + "' (ddos, pulsed_flood, degraded_capacity, latency, clear)");
     }
     return update;
 }

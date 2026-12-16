@@ -90,3 +90,12 @@ add_custom_target(ifm-tests
 )
 
 set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
+
+# 7. Contingency patterns in bursts, on a schedule, with a stall or with a recovery; registry and models linked in
+add_executable(ifm_test_contingency_patterns test_contingency_patterns.cpp ${IFM_DIR}/FunctionRegistry.cpp ${MODELS_DIR}/Register.cpp)
+target_include_directories(ifm_test_contingency_patterns PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_contingency_patterns PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
+target_compile_definitions(ifm_test_contingency_patterns PRIVATE IFM_INSTALL_LIBDIR="lib")
+gtest_discover_tests(ifm_test_contingency_patterns TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+add_dependencies(ifm-tests ifm_test_contingency_patterns)
+set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} ifm_test_contingency_patterns PARENT_SCOPE)
