@@ -141,3 +141,13 @@ gtest_discover_tests(ifm_test_selective_loss TEST_PREFIX "ifm." PROPERTIES LABEL
 add_dependencies(ifm-tests ifm_test_selective_loss)
 list(APPEND IFM_TEST_TARGETS ifm_test_selective_loss)
 set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
+
+# 11. The plausibility check of a receiver: on its own, after the integrity functions, and on the elements of the core
+add_executable(ifm_test_plausibility_check test_plausibility_check.cpp ${MODELS_DIR}/Register.cpp)
+target_include_directories(ifm_test_plausibility_check PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_plausibility_check PRIVATE informationflowmodel tomlplusplus::tomlplusplus fmt::fmt-header-only GTest::gtest_main)
+target_compile_definitions(ifm_test_plausibility_check PRIVATE IFM_EXAMPLES_DIR="${MODELS_DIR}/../../docs/orchestrator/examples/4Bus")
+gtest_discover_tests(ifm_test_plausibility_check TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+add_dependencies(ifm-tests ifm_test_plausibility_check)
+list(APPEND IFM_TEST_TARGETS ifm_test_plausibility_check)
+set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)

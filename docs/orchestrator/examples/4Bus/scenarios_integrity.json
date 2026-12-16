@@ -1,5 +1,20 @@
 [
     {
+        "t_start": 0,
+        "command": "change_network_characteristics",
+        "links": [],
+        "nodes": ["SCADA"],
+        "corruption_functions": [
+            {
+                "type": "plausibility_check",
+                "kinds": ["analogue"],
+                "signals": ["NETWORK_B*_U_value"],
+                "plausibility": {"min": 200, "max": 235},
+                "action": "count"
+            }
+        ]
+    },
+    {
         "t_start": 30,
         "command": "change_network_characteristics",
         "links": [{"from": "substation_1", "to": "ARP_1"}],

@@ -20,6 +20,7 @@ co-simulation of power systems.
 #include "FunctionRegistry.h"
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
+#include "PlausibilityCheck.h"
 #include "RelativeTimes.h"
 #include "SelectiveDrop.h"
 #include "Seeding.h"
@@ -190,6 +191,11 @@ IFM_REGISTER_CORRUPTION_FUNCTION("pattern", kProvider, [](const nlohmann::json& 
     const ifm::IntegrityPattern pattern = ifm::expandIntegrityPattern(config, context.now);
     if (pattern.clear) return std::make_shared<NoCorruption>(context.seed, 0.0);
     return ifm::IntegrityFunction::fromJson(pattern.function, context.seed, context.now, context.validate_only, "Pattern '" + pattern.name + "'");
+});
+
+// The plausibility check of a receiver (PlausibilityCheck.h): judges the values it selects, counts and acts on those it rejects
+IFM_REGISTER_CORRUPTION_FUNCTION("plausibility_check", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
+    return ifm::PlausibilityCheckFunction::fromJson(config, context.seed);
 });
 
 // --- Plugin identification -------------------------------------------------------------------------------------------

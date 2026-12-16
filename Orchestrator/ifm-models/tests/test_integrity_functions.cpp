@@ -1529,6 +1529,7 @@ TEST(IntegrityFunction, TheExampleScenarioActsOnTheSignalsOfTheExample) {
                 clears++;  // the end of the contingencies of the link: nothing to act on
                 continue;
             }
+            if (config.value("type", "") == "plausibility_check") continue;  // the check of the SCADA (test_plausibility_check.cpp)
             functions++;
             auto function = CorruptionFunctionRegistry::get().create(config, FunctionContext{42, now});
             ASSERT_NE(std::dynamic_pointer_cast<IntegrityFunction>(function), nullptr) << config.dump();
@@ -1557,9 +1558,10 @@ TEST(IntegrityFunction, TheExampleScenarioActsOnTheSignalsOfTheExample) {
     EXPECT_EQ(functions, 5u);  // four functions and an integrity contingency
     EXPECT_EQ(clears, 1u);
 
-    // First command: a credible drift of the voltage of bus 1, 0.2 % per second up to 5 %, held at 3 % by the check;
-    // the breaker of line PL1 stays as it was; the breaker of generator G1 shows the other position
-    const json& first = scenario[0]["corruption_functions"];
+    // Second command (the first one puts the check of the SCADA in place): a credible drift of the voltage of bus 1,
+    // 0.2 % per second up to 5 %, held at 3 % by the check; the breaker of line PL1 stays as it was; the breaker of
+    // generator G1 shows the other position
+    const json& first = scenario[1]["corruption_functions"];
     auto drift = CorruptionFunctionRegistry::get().create(first[0], FunctionContext{42, 30.0});
     EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B1_U_value", 400.0, 40.0), 408.0);
     EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B1_U_value", 400.0, 80.0), 412.0);
@@ -1573,12 +1575,12 @@ TEST(IntegrityFunction, TheExampleScenarioActsOnTheSignalsOfTheExample) {
     EXPECT_EQ(through(*wrong, "NETWORK_G1_breaker_state_value", 2.0, 31.0), 1.0);
     EXPECT_EQ(through(*wrong, "NETWORK_G1_breaker_state_value", 1.0, 50.0), 2.0);
     EXPECT_EQ(through(*wrong, "NETWORK_G1_breaker_state_value", 2.0, 90.0), 2.0);
-    // Second command: a gain of 1 % on the voltage of bus 2, made non-credible for a receiver that accepts 3 %
-    auto gain = CorruptionFunctionRegistry::get().create(scenario[1]["corruption_functions"][0], FunctionContext{42, 100.0});
+    // Third command: a gain of 1 % on the voltage of bus 2, made non-credible for a receiver that accepts 3 %
+    auto gain = CorruptionFunctionRegistry::get().create(scenario[2]["corruption_functions"][0], FunctionContext{42, 100.0});
     EXPECT_DOUBLE_EQ(through(*gain, "NETWORK_B2_U_value", 225.0, 110.0), 238.5);
     EXPECT_DOUBLE_EQ(through(*gain, "NETWORK_B1_U_value", 225.0, 110.0), 225.0);
-    // Fourth command: the voltage of bus 3 and the power of load L3 stay as they were, for 120 s unless cleared before
-    auto frozen = CorruptionFunctionRegistry::get().create(scenario[3]["corruption_functions"][0], FunctionContext{42, 160.0});
+    // Fifth command: the voltage of bus 3 and the power of load L3 stay as they were, for 120 s unless cleared before
+    auto frozen = CorruptionFunctionRegistry::get().create(scenario[4]["corruption_functions"][0], FunctionContext{42, 160.0});
     EXPECT_EQ(frozen->endsAt(), 280.0);
     EXPECT_EQ(through(*frozen, "NETWORK_B3_U_value", 225.0, 161.0), 225.0);
     EXPECT_EQ(through(*frozen, "NETWORK_B3_U_value", 226.5, 190.0), 225.0);
