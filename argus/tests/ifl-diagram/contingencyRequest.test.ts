@@ -283,6 +283,153 @@ describe("buildContingencyRequest", () => {
       body: { delay_function: { type: "pattern", pattern: "ddos", intensity: 2, ramp: 0 } },
     });
   });
+
+  it("builds a flood in bursts, with its defaults, and needs a period", () => {
+    expect(buildContingencyRequest({
+      patternId: "pulsed_flood", elementKind: "edge", hasQueue: true, values: { period: "10" }, duration: 60,
+    })).toEqual({
+      ok: true,
+      confirmation: "Applied: Pulsed flood, 60 s",
+      body: {
+        delay_function: { type: "pattern", pattern: "pulsed_flood", period: 10, duty: 0.5, intensity: 3, ramp: 0, duration: 60 },
+      },
+    });
+
+    expect(buildContingencyRequest({
+      patternId: "pulsed_flood", elementKind: "node", hasQueue: true,
+      values: { period: 4, duty: 0.25, intensity: 5, ramp: 0.5 },
+    })).toMatchObject({
+      ok: true,
+      body: { delay_function: { type: "pattern", pattern: "pulsed_flood", period: 4, duty: 0.25, intensity: 5, ramp: 0.5 } },
+    });
+
+    expect(buildContingencyRequest({
+      patternId: "pulsed_flood", elementKind: "node", hasQueue: true, values: { duty: 1, intensity: 0, ramp: -1 },
+    })).toEqual({
+      ok: false,
+      errors: {
+        period: "Must be a number",
+        duty: "Must be in (0, 1)",
+        intensity: "Must be greater than 0",
+        ramp: "Must be greater than or equal to 0",
+      },
+    });
+  });
+
+  it("builds a stall, whose duration is that of the contingency", () => {
+    expect(buildContingencyRequest({
+      patternId: "stall", elementKind: "edge", hasQueue: true, delay: 2, duration: "10",
+    })).toEqual({
+      ok: true,
+      confirmation: "Applied: Interruption with buffering (stall), 10 s",
+      body: { delay_function: { type: "pattern", pattern: "stall", delay: 2, duration: 10 } },
+    });
+  });
+
+  it("builds an outage on a schedule, with or without a number of cycles", () => {
+    expect(buildContingencyRequest({
+      patternId: "periodic_outage", elementKind: "node", hasQueue: false, values: { down: "2", period: "10", cycles: "" },
+    })).toEqual({
+      ok: true,
+      confirmation: "Applied: Outage on a schedule",
+      body: { drop_function: { type: "pattern", pattern: "periodic_outage", down: 2, period: 10 } },
+    });
+
+    expect(buildContingencyRequest({
+      patternId: "periodic_outage", elementKind: "edge", hasQueue: false, values: { down: 0.5, period: 30, cycles: 4 }, delay: 5,
+    })).toMatchObject({
+      ok: true,
+      body: { drop_function: { type: "pattern", pattern: "periodic_outage", down: 0.5, period: 30, cycles: 4, delay: 5 } },
+    });
+
+    expect(buildContingencyRequest({
+      patternId: "periodic_outage", elementKind: "edge", hasQueue: false, values: { down: 0, cycles: 0 },
+    })).toEqual({
+      ok: false,
+      errors: {
+        down: "Must be greater than 0",
+        period: "Must be a number",
+        cycles: "Must be greater than or equal to 1",
+      },
+    });
+  });
+
+  it("sends a recovery with the delay patterns that take one, and only when it is filled in", () => {
+    expect(buildContingencyRequest({
+      patternId: "degraded_capacity", elementKind: "edge", hasQueue: true,
+      values: { factor: 0.1, recovery: "20" }, duration: 30,
+    })).toMatchObject({
+      ok: true,
+      body: { delay_function: { type: "pattern", pattern: "degraded_capacity", factor: 0.1, recovery: 20, duration: 30 } },
+    });
+
+    expect(buildContingencyRequest({
+      patternId: "ddos", elementKind: "node", hasQueue: true, values: { recovery: 15 }, duration: 60,
+    })).toMatchObject({
+      ok: true,
+      body: { delay_function: { type: "pattern", pattern: "ddos", intensity: 1.5, ramp: 5, recovery: 15, duration: 60 } },
+    });
+
+    expect(buildContingencyRequest({
+      patternId: "latency", elementKind: "node", hasQueue: true, values: { extra_delay: 0.2, recovery: 5 }, duration: 10,
+    })).toMatchObject({
+      ok: true,
+      body: { delay_function: { type: "pattern", pattern: "latency", extra_delay: 0.2, recovery: 5, duration: 10 } },
+    });
+
+    // The rerouted outages pass it to their delay pattern, whichever it is
+    const rerouted = buildContingencyRequest({
+      patternId: "router_outage_rerouted", elementKind: "edge", hasQueue: true,
+      values: { factor: "0.5", recovery: "30" }, duration: "60",
+    });
+    expect(rerouted.ok && rerouted.body).toEqual({
+      drop_function: { type: "pattern", pattern: "router_failure", duration: 5 },
+      delay_function: { type: "pattern", pattern: "degraded_capacity", factor: 0.5, extra_delay: 0.05, recovery: 30, duration: 60 },
+    });
+    const backup = buildContingencyRequest({
+      patternId: "node_outage_backup", elementKind: "node", hasQueue: true, values: { recovery: 8 }, duration: 60,
+    });
+    expect(backup.ok && backup.body.delay_function).toEqual({
+      type: "pattern", pattern: "latency", extra_delay: 0.05, recovery: 8, duration: 60,
+    });
+
+    const empty = buildContingencyRequest({
+      patternId: "latency", elementKind: "node", hasQueue: true, values: { extra_delay: 0.2, recovery: "" },
+    });
+    expect(empty.ok && empty.body.delay_function).not.toHaveProperty("recovery");
+
+    expect(buildContingencyRequest({
+      patternId: "ddos", elementKind: "node", hasQueue: true, values: { recovery: -1 }, duration: 60,
+    })).toMatchObject({ ok: false, errors: { recovery: "Must be greater than or equal to 0" } });
+  });
+
+  it("refuses the new delay contingencies on an element without a queue", () => {
+    for (const patternId of ["pulsed_flood", "stall"]) {
+      const result = buildContingencyRequest({
+        patternId, elementKind: "edge", hasQueue: false, values: { period: 10 }, duration: 10,
+      });
+      expect(result).toMatchObject({ ok: false, errors: { pattern: catalog.queueHint } });
+    }
+  });
+});
+
+describe("catalog of contingencies", () => {
+  it("gives every entry a distinct id, a help line and the kinds of element it applies to", () => {
+    const ids = catalog.patterns.map((pattern) => pattern.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const pattern of catalog.patterns) {
+      expect(pattern.help.length).toBeGreaterThan(0);
+      expect(pattern.elementKinds.length).toBeGreaterThan(0);
+      // a delay pattern acts on a queue
+      const keys = pattern.functions?.map((fn) => fn.functionKey) ?? [pattern.functionKey];
+      if (pattern.id !== "clear" && keys.includes("delay_function")) expect(pattern.requiresQueue).toBe(true);
+      // every parameter a function names exists
+      for (const fn of pattern.functions ?? []) {
+        for (const name of fn.parameters ?? []) expect(pattern.parameters.map((spec) => spec.name)).toContain(name);
+      }
+    }
+    expect(ids).toEqual(expect.arrayContaining(["pulsed_flood", "stall", "periodic_outage"]));
+  });
 });
 
 describe("reply carried by a refused characteristics command", () => {

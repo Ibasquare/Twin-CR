@@ -28,20 +28,21 @@
             "parameters": [
                 { "name": "switchover", "label": "Switchover (s)", "type": "double", "default": 5, "exclusiveMin": 0 },
                 { "name": "extra_delay", "label": "Added delay (s)", "type": "double", "default": 0.05, "min": 0 },
-                { "name": "factor", "label": "Capacity factor", "type": "double", "default": 1, "exclusiveMin": 0, "max": 1 }
+                { "name": "factor", "label": "Capacity factor", "type": "double", "default": 1, "exclusiveMin": 0, "max": 1 },
+                { "name": "recovery", "label": "Recovery (s)", "type": "double", "optional": true, "min": 0 }
             ],
             "functions": [
                 { "functionKey": "drop_function", "pattern": "router_failure", "durationFrom": "switchover" },
                 {
                     "functionKey": "delay_function",
                     "pattern": "latency",
-                    "parameters": ["extra_delay"],
+                    "parameters": ["extra_delay", "recovery"],
                     "onlyWhen": { "parameter": "factor", "equals": 1 }
                 },
                 {
                     "functionKey": "delay_function",
                     "pattern": "degraded_capacity",
-                    "parameters": ["factor", "extra_delay"],
+                    "parameters": ["factor", "extra_delay", "recovery"],
                     "onlyWhen": { "parameter": "factor", "differsFrom": 1 }
                 }
             ]
@@ -73,11 +74,12 @@
             "requiresQueue": true,
             "parameters": [
                 { "name": "switchover", "label": "Switchover (s)", "type": "double", "default": 5, "exclusiveMin": 0 },
-                { "name": "extra_delay", "label": "Added delay (s)", "type": "double", "default": 0.05, "min": 0 }
+                { "name": "extra_delay", "label": "Added delay (s)", "type": "double", "default": 0.05, "min": 0 },
+                { "name": "recovery", "label": "Recovery (s)", "type": "double", "optional": true, "min": 0 }
             ],
             "functions": [
                 { "functionKey": "drop_function", "pattern": "node_failure", "durationFrom": "switchover" },
-                { "functionKey": "delay_function", "pattern": "latency", "parameters": ["extra_delay"] }
+                { "functionKey": "delay_function", "pattern": "latency", "parameters": ["extra_delay", "recovery"] }
             ]
         },
         {
@@ -90,6 +92,19 @@
             "parameters": [
                 { "name": "mean_up", "type": "double", "default": 20, "exclusiveMin": 0 },
                 { "name": "mean_down", "type": "double", "default": 5, "exclusiveMin": 0 }
+            ]
+        },
+        {
+            "id": "periodic_outage",
+            "label": "Outage on a schedule",
+            "help": "The element loses every message for a fixed time at the start of every period, for a number of cycles, for the duration, or until cleared.",
+            "pattern": "periodic_outage",
+            "functionKey": "drop_function",
+            "elementKinds": ["node", "edge"],
+            "parameters": [
+                { "name": "down", "label": "Down time (s)", "type": "double", "exclusiveMin": 0 },
+                { "name": "period", "label": "Period (s)", "type": "double", "exclusiveMin": 0 },
+                { "name": "cycles", "label": "Cycles", "type": "double", "optional": true, "min": 1 }
             ]
         },
         {
@@ -114,8 +129,34 @@
             "requiresQueue": true,
             "parameters": [
                 { "name": "intensity", "type": "double", "default": 1.5, "exclusiveMin": 0 },
-                { "name": "ramp", "type": "double", "default": 5, "min": 0 }
+                { "name": "ramp", "type": "double", "default": 5, "min": 0 },
+                { "name": "recovery", "label": "Recovery (s)", "type": "double", "optional": true, "min": 0 }
             ]
+        },
+        {
+            "id": "pulsed_flood",
+            "label": "Pulsed flood",
+            "help": "Extra traffic comes in bursts: the queue fills during a burst and drains before the next one.",
+            "pattern": "pulsed_flood",
+            "functionKey": "delay_function",
+            "elementKinds": ["node", "edge"],
+            "requiresQueue": true,
+            "parameters": [
+                { "name": "period", "label": "Period (s)", "type": "double", "exclusiveMin": 0 },
+                { "name": "duty", "label": "Share of the period on", "type": "double", "default": 0.5, "exclusiveMin": 0, "exclusiveMax": 1 },
+                { "name": "intensity", "type": "double", "default": 3, "exclusiveMin": 0 },
+                { "name": "ramp", "type": "double", "default": 0, "min": 0 }
+            ]
+        },
+        {
+            "id": "stall",
+            "label": "Interruption with buffering (stall)",
+            "help": "Nothing leaves the element for the duration, which must be given: the messages wait in its queue and come out at the end, and those its buffer cannot keep are lost.",
+            "pattern": "stall",
+            "functionKey": "delay_function",
+            "elementKinds": ["node", "edge"],
+            "requiresQueue": true,
+            "parameters": []
         },
         {
             "id": "degraded_capacity",
@@ -127,7 +168,8 @@
             "requiresQueue": true,
             "parameters": [
                 { "name": "factor", "type": "double", "exclusiveMin": 0 },
-                { "name": "extra_delay", "type": "double", "optional": true, "min": 0 }
+                { "name": "extra_delay", "type": "double", "optional": true, "min": 0 },
+                { "name": "recovery", "label": "Recovery (s)", "type": "double", "optional": true, "min": 0 }
             ]
         },
         {
@@ -139,7 +181,8 @@
             "elementKinds": ["node", "edge"],
             "requiresQueue": true,
             "parameters": [
-                { "name": "extra_delay", "type": "double", "min": 0 }
+                { "name": "extra_delay", "type": "double", "min": 0 },
+                { "name": "recovery", "label": "Recovery (s)", "type": "double", "optional": true, "min": 0 }
             ]
         },
         {
