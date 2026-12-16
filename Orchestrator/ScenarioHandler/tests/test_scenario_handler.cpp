@@ -1265,6 +1265,52 @@ TEST(Stagger, WhatWasSentLiveIsNotKnownToASessionRestartedFromADump) {
     forgetDumps();
 }
 
+TEST(Stagger, ALiveCommandWhoseTimeIsBeforeTheStartOfTheSessionActsAsOneWhoseTimeIsPast) {
+    // "It got it before the dump" holds for the commands of the scenario file. A live command is new to the session:
+    // the elements whose time has come get the functions at once, the others at their times.
+    forgetDumps();
+    SessionDirectory directory;
+    SessionOptions options;
+    options.dump_period = 30;
+    {
+        Session first(directory, options);
+        first.run(35);
+    }
+    Session restarted(directory, options, 30.0);
+    restarted.sendMeasurement("substation_1", "tick", 50);
+    restarted.run(50);
+    ASSERT_EQ(restarted.now(), 50.0);
+
+    json staggered = staggeredOverARestart();  // a failure of 40 s on the four substations
+    staggered["t_start"] = 20;                 // at 20, 35, 50 and 65 s
+    EXPECT_EQ(restarted.sendLive(staggered).at("status"), "OK");
+    restarted.sendMeasurement("substation_1", "tick", 70);
+    restarted.run(70);
+    EXPECT_EQ(failureStarts(statesOfTheStaggeredNodes(restarted)), (std::vector<double>{50.0, 50.0, 50.0, 65.0}));
+
+    // The same without a stagger: every element at once
+    json plain = {{"t_start", 20}, {"command", "change_network_characteristics"}, {"nodes", json::array({"ARP_1", "ARP_2"})},
+                  {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 40}}}};
+    EXPECT_EQ(restarted.sendLive(plain).at("status"), "OK");
+    restarted.sendMeasurement("substation_1", "tick", 71);
+    restarted.run(71);
+    EXPECT_EQ(failureStart(restarted, "ARP_1"), 70.0);
+    EXPECT_EQ(failureStart(restarted, "ARP_2"), 70.0);
+
+    // And a clear
+    EXPECT_EQ(restarted.sendLive({{"t_start", 20}, {"command", "clear_network_contingencies"}}).at("status"), "OK");
+    restarted.sendMeasurement("substation_1", "tick", 72);
+    restarted.run(72);
+    EXPECT_EQ(failureStart(restarted, "ARP_1"), -1.0);
+    EXPECT_EQ(failureStarts(statesOfTheStaggeredNodes(restarted)), (std::vector<double>{-1.0, -1.0, -1.0, -1.0}));
+
+    // A command that does not change the network keeps its rule: before the start time, it is not applied
+    const json reply = restarted.sendLive({{"t_start", 20}, {"command", "pause"}});
+    EXPECT_EQ(reply.at("status"), "Skipping scenario command scheduled for time 20, which is before start time 30");
+    EXPECT_FALSE(Orchestrator::get().isPaused());
+    forgetDumps();
+}
+
 // --- A session restarted at the instant of a command ----------------------------------------------------------------------
 
 namespace {

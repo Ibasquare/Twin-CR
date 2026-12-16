@@ -342,6 +342,12 @@ element or of a path; `get_node_state`, `get_link_state` and `get_network_state`
 (section 7.4).
 See [README.md, sections 4.3.5 and 4.3.6](README.md#435-communication-network-property-change).
 
+The command acts at its `t_start`. Sent live with a `t_start` that is past, or with none, it acts when it is received;
+so does `clear_network_contingencies`. This holds in a session restarted from a dump as well, whatever the time of
+the dump: what a dump holds is what the scenario file did before it, and a live command is new to the session. (The
+commands that do not change the network keep another rule there: sent live with a `t_start` before the start time of
+the session, they are not applied, and their reply says so.)
+
 The DSL sets the constant `fixed` and `gauss` delays and the `fixed` and `random` drops; the other functions are set
 with this command.
 
@@ -477,7 +483,7 @@ function with `"relative_times": true` count from the instant at which its eleme
 
 Here `ARP_1` is out of service from 30 s to 90 s, `ARP_2` from 50 s to 110 s and the link from 70 s to 130 s. The element
 of rank k gets the functions at `t_start` + k × `stagger`. A `stagger` of 0 is the command without it; a negative one
-is refused. A command that arrives after its `t_start` gives the functions at once to the elements whose time has
+is refused. A command sent live after its `t_start` gives the functions at once to the elements whose time has
 come, and to the others at their times.
 
 `clear_network_contingencies` stops a staggered change in progress: the elements it has not reached will not get the

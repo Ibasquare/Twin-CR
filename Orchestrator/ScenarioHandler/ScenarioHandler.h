@@ -74,12 +74,13 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         nlohmann::json applyCommand(const nlohmann::json& scenario, Mode mode, Origin origin);
 
         /**
-         * True for a time at which a previous session already applied the commands: a time before the start of the
-         * session, and for a command of the scenario file in a session that starts from a dump, the start time itself
-         * (the dump of an instant is taken after the commands of that instant).
+         * True for a time at which a previous session already applied the commands of the scenario file: a time before
+         * the start of the session, and in a session that starts from a dump the start time itself (the dump of an
+         * instant is taken after the commands of that instant). It is never true of a live command, which is new to
+         * the session whatever its time.
          */
         bool appliedBeforeTheSession(double time, Origin origin) const {
-            return time < start_time_ || (origin == Origin::File && from_dump_ && time == start_time_);
+            return origin == Origin::File && (time < start_time_ || (from_dump_ && time == start_time_));
         }
 
         /**
@@ -116,8 +117,8 @@ class ScenarioHandler : public ScenarioHandlerInterface {
 
         /**
          * Execution of a change with a stagger: the elements whose time has come get the functions now, the others
-         * at their times. Those that a previous session changed (appliedBeforeTheSession) are left as the dump has
-         * them.
+         * at their times. Those of a command of the scenario file that a previous session changed
+         * (appliedBeforeTheSession) are left as the dump has them.
          */
         void startStaggeredChange(const nlohmann::json& scenario, const nlohmann::json& functions, double t_start, double stagger, Origin origin);
 
@@ -134,10 +135,10 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         void stopStaggeredChangesAt(double time);
 
         /**
-         * True for a staggered change that started before the session and still has elements to change in it: a
-         * session restarted from a dump reads the scenario file again, and the command must not be skipped.
+         * True for a staggered change of the scenario file that started before the session and still has elements to
+         * change in it: a session restarted from a dump reads the file again, and the command must not be skipped.
          */
-        bool staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start, Origin origin) const;
+        bool staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start) const;
 
         /**
          * True for a staggered change of the scenario file that started before the session and that a

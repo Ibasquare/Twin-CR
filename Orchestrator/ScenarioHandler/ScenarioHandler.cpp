@@ -186,17 +186,17 @@ from_dump_(from_dump) {
     }
 }
 
-bool ScenarioHandler::staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start, Origin origin) const {
+bool ScenarioHandler::staggersIntoTheSession(const std::string& command, const nlohmann::json& scenario, double t_start) const {
     if (command != "change_network_characteristics") return false;
     const double stagger = staggerOf(scenario);
     if (!(stagger > 0)) return false;
     const size_t elements = scenario_file::elementsOf(scenario).size();
-    return elements > 0 && !appliedBeforeTheSession(t_start + static_cast<double>(elements - 1) * stagger, origin);
+    return elements > 0 && !appliedBeforeTheSession(t_start + static_cast<double>(elements - 1) * stagger, Origin::File);
 }
 
 bool ScenarioHandler::stoppedBeforeTheSession(const nlohmann::json& scenarios, size_t index, const nlohmann::json& scenario) const {
     const double t_start = startTimeOf(scenario);
-    if (!appliedBeforeTheSession(t_start, Origin::File) || !staggersIntoTheSession(scenario["command"], scenario, t_start, Origin::File)) return false;
+    if (!appliedBeforeTheSession(t_start, Origin::File) || !staggersIntoTheSession(scenario["command"], scenario, t_start)) return false;
     // A clear stops a change in progress: one that started before it, or at the same time and written before it. A
     // clear at the start time acts before the elements that the session has to change, whether a previous session
     // applied it or this one does.
@@ -257,7 +257,7 @@ void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const s
         try {
             const std::string name = scenario["command"];
             const double t_start = times[index];
-            if (appliedBeforeTheSession(t_start, Origin::File) && !staggersIntoTheSession(name, scenario, t_start, Origin::File)) continue;  // not applied: applyCommand says so
+            if (appliedBeforeTheSession(t_start, Origin::File) && !staggersIntoTheSession(name, scenario, t_start)) continue;  // not applied: applyCommand says so
 
             if (name == "change_network_characteristics") {
                 // Each element at the time it gets the change; a previous session changed those of before this one
@@ -343,7 +343,13 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
 
         const double t_start = startTimeOf(scenario);
 
-        if (appliedBeforeTheSession(t_start, origin) && !staggersIntoTheSession(scenario_type, scenario, t_start, origin)) {
+        // What the session does not apply. A command of the scenario file that a previous session applied, unless it
+        // is a staggered change with elements left. A live command whose time is before the start time, unless it
+        // changes the network: that one acts at once, as any whose time is past.
+        const bool changes_the_network = scenario_type == "change_network_characteristics" || scenario_type == "clear_network_contingencies";
+        const bool skipped = origin == Origin::File ? appliedBeforeTheSession(t_start, origin) && !staggersIntoTheSession(scenario_type, scenario, t_start)
+                                                    : t_start < start_time_ && !changes_the_network;
+        if (skipped) {
             std::string err = t_start < start_time_
                 ? fmt::format("Skipping scenario command scheduled for time {}, which is before start time {}", t_start, start_time_)
                 : fmt::format("Skipping scenario command scheduled for time {}: the dump that the session starts from, taken at that time, holds what it did", t_start);
