@@ -266,7 +266,7 @@ The scenario file is a json file containing the scenarios to be simulated. Note 
 - t_start
   - The time (in seconds) at which the event starts.
 - t_start_from_now
-  - Alternative to "t_start". This gives the time of the event relative to the current time (it must thus be positive or 0). This is particularly useful for events that are scheduled mid-simulation by the game master.
+  - Alternative to "t_start". This gives the time of the event relative to the current time (it must thus be positive or 0). This is particularly useful for events that are scheduled mid-simulation by the game master. When both are given, "t_start" is used and "t_start_from_now" is ignored.
 - type
   - The type of scenario
 

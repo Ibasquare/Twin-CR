@@ -874,6 +874,27 @@ TEST(LiveCommands, ARemovalSentForLaterWaitsForItsTime) {
     EXPECT_TRUE(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").empty());
 }
 
+TEST(LiveCommands, WithBothStartTimesTheAbsoluteOneIsUsed) {
+    // What the schema of the start time (start_time.json) says: t_start_from_now is ignored next to t_start
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = R"([{"t_start": 40, "t_start_from_now": 5, "command": "change_network_characteristics", "nodes": ["ARP_2"],
+                                 "drop_function": {"type": "pattern", "pattern": "failure", "duration": 5}}])";
+    Session session(directory, options);
+    session.sendMeasurement("substation_3", "tick", 10);
+    session.run(10);
+    const json reply = session.sendLive({{"t_start", 30}, {"t_start_from_now", 5}, {"command", "change_network_characteristics"}, {"nodes", json::array({"ARP_1"})},
+                                         {"drop_function", {{"type", "pattern"}, {"pattern", "failure"}, {"duration", 5}}}});
+    ASSERT_EQ(reply.at("status"), "OK");
+    session.sendMeasurement("substation_3", "tick", 20);
+    session.run(20);
+    EXPECT_FALSE(session.model().getNodeState("ARP_1").contains("drop_function"));  // not at 15 s
+    session.sendMeasurement("substation_3", "tick", 41);
+    session.run(41);
+    EXPECT_EQ(session.model().getNodeState("ARP_1").at("drop_function").at("from"), 30.0);
+    EXPECT_EQ(session.model().getNodeState("ARP_2").at("drop_function").at("from"), 40.0);
+}
+
 TEST(LiveCommands, AMalformedElementIsRefusedTheSameWayWithAndWithoutAStagger) {
     SessionDirectory directory;
     Session session(directory, SessionOptions{});

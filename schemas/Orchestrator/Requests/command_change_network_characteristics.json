@@ -27,8 +27,20 @@
           "default": 0,
           "description": "Time between two elements of the command (in seconds): the first element (the nodes in the order written, then the links) gets the functions at the time of the command, each following one this much later. 0 or absent: all at the time of the command. clear_network_contingencies stops a staggered change in progress"
         },
-        "delay_function": {"$ref": "delay_function.json"},
-        "drop_function": {"$ref": "drop_function.json"},
+        "delay_function": {
+          "description": "Delay function given to the elements; {} removes the one they have",
+          "oneOf": [
+            {"$ref": "delay_function.json"},
+            {"title": "NoDelayFunction", "type": "object", "maxProperties": 0}
+          ]
+        },
+        "drop_function": {
+          "description": "Drop function given to the elements; {} removes the one they have",
+          "oneOf": [
+            {"$ref": "drop_function.json"},
+            {"title": "NoDropFunction", "type": "object", "maxProperties": 0}
+          ]
+        },
         "corruption_functions": {
           "type": "array",
           "description": "List of corruption functions",

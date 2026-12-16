@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "StartTime",
-  "description": "Optional scheduling of command execution",
+  "description": "Optional scheduling of command execution: immediately, at an absolute simulation time (t_start) or after a delay (t_start_from_now). When both times are given, t_start is used and t_start_from_now is ignored",
   "oneOf": [
     {
       "title": "Immediate",
@@ -16,7 +16,7 @@
     },
     {
       "title": "AbsoluteTime",
-      "description": "Execute the command at an absolute simulation time",
+      "description": "Execute the command at an absolute simulation time. A t_start_from_now given with it is ignored",
       "type": "object",
       "properties": {
         "t_start": {
@@ -37,7 +37,8 @@
           "default": 0
         }
       },
-      "required": ["t_start_from_now"]
+      "required": ["t_start_from_now"],
+      "not": { "required": ["t_start"] }
     }
   ]
 }

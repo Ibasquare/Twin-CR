@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "GetNetworkStateCommandRequest",
-  "description": "States of several communication nodes and links in one reply. At least one element and at most 500 elements, nodes and links together; a longer list is sent as several commands. The command takes no start time: the states are read when the command arrives",
+  "description": "States of several communication nodes and links in one reply. At least one element and at most 500 elements, nodes and links together; a longer list is sent as several commands. This schema bounds each list at 500 and cannot bound their sum: a command with more than 500 elements in all is valid here and refused by the orchestrator in its reply. The command takes no start time: the states are read when the command arrives",
   "type": "object",
   "properties": {
     "command": {
@@ -10,7 +10,7 @@
     },
     "nodes": {
       "type": "array",
-      "description": "List of communication nodes",
+      "description": "List of communication nodes (at most 500 nodes and links together)",
       "items": {
         "$ref": "node.json"
       },
@@ -18,7 +18,7 @@
     },
     "links": {
       "type": "array",
-      "description": "List of communication links",
+      "description": "List of communication links (at most 500 nodes and links together)",
       "items": {
         "$ref": "link.json"
       },
