@@ -83,7 +83,8 @@ co-simulation of power systems.
  * effect cannot act on (a boolean for an arithmetic effect, a real set-point or a real number that is not a whole
  * number for a state effect, a message without quality information for "quality") is left as it is and counted. So
  * is a message of the window that passes "signals" and "topics" but is of another kind. An integer value stays an
- * integer: the result is rounded.
+ * integer: the result is rounded. An integer control is an order, a state, for the state effects; for every other
+ * effect it is a set-point, a number to which the effect and the credibility rules apply as to a real one.
  *
  * Credibility. "plausibility" declares the check of Plausibility.h, and "credibility" says how the function stands to it:
  *   "credible"      every value the function delivers passes the check: the value of the effect is brought back to the
@@ -690,8 +691,10 @@ class IntegrityFunction: public CorruptionFunction {
             const bool is_bool = std::holds_alternative<bool>(info.value.value);
             const bool is_int = std::holds_alternative<int>(info.value.value);
             const double x = info.value.to_double();
-            // A state effect told to act on analogue signals takes their real numbers as positions
-            const bool is_state = kind == kStatus || is_bool || (kind == kControl && is_int) || (kind == kAnalogue && isStateEffect());
+            // A status signal and a boolean are states for every effect. A state effect also takes as a position an
+            // integer control (an order; for the other effects it is a set-point, a number like a real one) and the
+            // real number of an analogue signal it was told to act on.
+            const bool is_state = kind == kStatus || is_bool || (isStateEffect() && (kind == kControl ? is_int : kind == kAnalogue));
             const bool is_position = is_int || x == std::round(x);  // a real number that is not a whole number is not a position
             const double scale = relative_ ? std::fabs(x) : 1.0;
             double candidate = x;

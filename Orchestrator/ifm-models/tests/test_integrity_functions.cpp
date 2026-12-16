@@ -1341,10 +1341,12 @@ TEST(Credibility, EveryCredibleValuePassesTheCheckAndEveryNonCredibleValueFailsI
             json config = effect;
             config["credibility"] = credibility;
             config["plausibility"] = check;
+            config["kinds"] = {"analogue", "control"};
             if (coin(0.3)) config["share"] = 0.7;
             auto function = make(config, 1000 + static_cast<uint64_t>(trial));
 
-            // Twelve signals: random walks with a jump now and then; every third one is sent as an integer
+            // Twelve signals: random walks with a jump now and then; every third one is sent as an integer, every fourth
+            // one is a control (a set-point): one of them, the last, is an integer control
             const int signals = 12;
             std::vector<double> walk(signals);
             for (auto& w : walk) w = uniform(-300.0, 300.0);
@@ -1360,10 +1362,18 @@ TEST(Credibility, EveryCredibleValuePassesTheCheckAndEveryNonCredibleValueFailsI
                 const bool integer = k % 3 == 2;
                 const double x = integer ? std::round(walk[k]) : walk[k];
                 const bool flagged_invalid = coin(0.01);
-                auto m = measurement("SIGNAL_" + std::to_string(k), integer ? Value(static_cast<int>(x)) : Value(x), t,
-                                     tagged(TM, flagged_invalid ? tase2::QUALITY_VALIDITY_INVALID : tase2::QUALITY_VALIDITY_GOOD));
-                function->apply(m);
-                const double delivered = m.value.to_double();
+                const int validity = flagged_invalid ? tase2::QUALITY_VALIDITY_INVALID : tase2::QUALITY_VALIDITY_GOOD;
+                const Value sent = integer ? Value(static_cast<int>(x)) : Value(x);
+                double delivered;
+                if (k % 4 == 3) {
+                    auto c = control("SIGNAL_" + std::to_string(k), sent, t, tagged(tase2::SignalisationType::TVC, validity));
+                    function->apply(c);
+                    delivered = c.value.to_double();
+                } else {
+                    auto m = measurement("SIGNAL_" + std::to_string(k), sent, t, tagged(TM, validity));
+                    function->apply(m);
+                    delivered = m.value.to_double();
+                }
 
                 Observation o;
                 o.value = delivered;
@@ -1463,4 +1473,42 @@ TEST(IntegrityFunction, TheExampleScenarioIsAccepted) {
         }
     }
     EXPECT_NEAR(pushed, 100, 4 * std::sqrt(200 * 0.25));
+}
+
+// A set-point written as an integer is a number like any other: the effect applies to it, rounded, and so do the
+// credibility rules. Only wrong_state and invalid_state take an integer control as a state.
+TEST(Credibility, AnIntegerControlIsANumberNotAState) {
+    const json controls = {"control"};
+    auto credible = make({{"type", "bias"}, {"value", 50.0}, {"kinds", controls}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}});
+    EXPECT_EQ(throughControl(*credible, "SETPOINT", Value(100), 0.0), 101.0);
+    EXPECT_EQ(throughControl(*credible, "SETPOINT", 100.0, 0.0), 101.0);
+    auto c = control("SETPOINT", Value(100), 0.0);
+    credible->apply(c);
+    EXPECT_TRUE(std::holds_alternative<int>(c.value.value));
+
+    // The rate applies to it
+    auto slow = make({{"type", "bias"}, {"value", 50.0}, {"kinds", controls}, {"credibility", "credible"}, {"plausibility", {{"max_rate", 2.0}}}});
+    EXPECT_EQ(throughControl(*slow, "SETPOINT", Value(100), 0.0), 100.0);
+    EXPECT_EQ(throughControl(*slow, "SETPOINT", Value(100), 1.0), 102.0);
+    EXPECT_EQ(throughControl(*slow, "SETPOINT", Value(100), 3.0), 106.0);
+
+    // Non-credible with a tolerance only: pushed to twice the tolerance
+    auto non_credible = make({{"type", "bias"}, {"value", 0.6}, {"kinds", controls}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}});
+    EXPECT_EQ(throughControl(*non_credible, "SETPOINT", Value(100), 0.0), 102.0);
+    EXPECT_FALSE(non_credible->state(0.0).contains("left_unchanged"));
+
+    // A constant and a frozen value too
+    auto constant = make({{"type", "constant"}, {"value", 0.0}, {"kinds", controls}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 3.0}}}});
+    EXPECT_EQ(throughControl(*constant, "SETPOINT", Value(100), 0.0), 97.0);
+
+    // The state effects still take an integer control as an order, and leave a real set-point alone
+    auto order = make({{"type", "wrong_state"}, {"kinds", controls}, {"credibility", "credible"}, {"plausibility", {{"min", 0}, {"max", 1}, {"abs_tolerance", 0.1}}}});
+    EXPECT_EQ(throughControl(*order, "ORDER", Value(1), 0.0), 0.0);
+    EXPECT_EQ(throughControl(*order, "SETPOINT", 0.75, 0.0), 0.75);
+    auto invalid = make({{"type", "invalid_state"}, {"kinds", controls}, {"plausibility", {{"min", 0}, {"max", 1}}}});
+    EXPECT_EQ(throughControl(*invalid, "ORDER", Value(1), 0.0), 2.0);
+    // A boolean control stays a state for every effect
+    auto on_bool = make({{"type", "constant"}, {"value", 0.0}, {"kinds", controls}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 0.1}}}});
+    EXPECT_EQ(throughControl(*on_bool, "ORDER", Value(true), 0.0), 1.0);
+    EXPECT_EQ(on_bool->state(0.0)["left_unchanged"]["no_non_credible_value"], 1);
 }
