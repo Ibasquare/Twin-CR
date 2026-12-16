@@ -350,12 +350,18 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
                 auto nodes = scenario.value("nodes", nlohmann::json::array());  // Defaults to empty list if not specified
                 auto links = scenario.value("links", nlohmann::json::array());
 
-                // What the model checks when the command is received: the command without the functions that it removes
-                // ({}). There is nothing to check in a removal, and the model removes a function it is handed empty
-                // whatever the mode, which would take the function away before the time of the command.
+                // What the model reads of the command: its functions. Each element whose change is scheduled holds a
+                // copy until its time, so the copy must not hold the lists of the command.
+                nlohmann::json functions = nlohmann::json::object();
+                for (const char* function : {"delay_function", "drop_function", "corruption_functions"}) {
+                    if (scenario.contains(function)) functions[function] = scenario[function];
+                }
+                // What the model checks when the command is received: the same without the functions that the command
+                // removes ({}). There is nothing to check in a removal, and the model removes a function it is handed
+                // empty whatever the mode, which would take the function away before the time of the command.
                 nlohmann::json checked;
                 if (mode == Mode::Validate) {
-                    checked = scenario;
+                    checked = functions;
                     for (const char* function : {"delay_function", "drop_function"}) {
                         if (checked.contains(function) && checked[function].empty()) checked.erase(function);
                     }
@@ -366,11 +372,11 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
 
                     if (mode == Mode::Execute) {  // Schedule execution for t_start
                         if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
-                            information_flow_model_.addCharacteristicsToNode(node_name, scenario, mode);
+                            information_flow_model_.addCharacteristicsToNode(node_name, functions, mode);
                         } else {
                             Orchestrator::get().scheduleEvent(
                                 t_start,
-                                makeCallback<&InformationFlowModel::addCharacteristicsToNode>(&information_flow_model_, node_name, scenario, mode)
+                                makeCallback<&InformationFlowModel::addCharacteristicsToNode>(&information_flow_model_, node_name, functions, mode)
                             );
                         }
                     } else {  // Mode::Validate -> Validate now
@@ -383,11 +389,11 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
 
                     if (mode == Mode::Execute) {  // Schedule execution for t_start
                         if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
-                            information_flow_model_.addCharacteristicsToLink(source, destination, scenario, mode);
+                            information_flow_model_.addCharacteristicsToLink(source, destination, functions, mode);
                         } else {
                             Orchestrator::get().scheduleEvent(
                                 t_start,
-                                makeCallback<&InformationFlowModel::addCharacteristicsToLink>(&information_flow_model_, source, destination, scenario, mode)
+                                makeCallback<&InformationFlowModel::addCharacteristicsToLink>(&information_flow_model_, source, destination, functions, mode)
                             );
                         }
                     } else {  // Mode::Validate -> Validate now

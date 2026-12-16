@@ -7,24 +7,33 @@ co-simulation of power systems.
 */
 
 /*
- * Cost of the state commands on a network of the size of a national grid (not a test, not built by default):
+ * Cost of the commands of the scenario handler on a network of the size of a national grid (not a test, not built by
+ * default):
  *
- *   make ifm_bench_state_commands && ./ScenarioHandler/ifm_bench_state_commands [substations] [concentrators]
+ *   make ifm_bench_scenario_handler && ./ScenarioHandler/ifm_bench_scenario_handler [substations] [concentrators] [file]
  *
- * For each network (queues only, then every link with a loss process and two integrity functions) and each number of
- * elements in one get_network_state command, it prints the time the handler takes to check the command and build
- * the reply, the time to write the reply as text, and the size of that text, compact and indented as the Game Master
- * interface sends it. The last line of each network is the whole network read in commands of the largest size.
+ * State commands. For each network (queues only, then every link with a loss process and two integrity functions) and
+ * each number of elements in one get_network_state command, it prints the time the handler takes to check the command
+ * and build the reply, the time to write the reply as text, and the size of that text, compact and indented as the
+ * Game Master interface sends it. The last line of each network is the whole network read in commands of the largest
+ * size.
+ *
+ * Scenario file. For files whose commands change every link of the network, it prints the time the handler takes to
+ * load the file, the time to apply or schedule the same commands handed to it one by one, and the memory that the
+ * scheduled commands hold. With "file" as third argument, this part alone.
  */
 
 #include "ScenarioHandlerHarness.h"
 
 #include <spdlog/spdlog.h>
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -34,6 +43,14 @@ namespace {
 
 double secondsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+/** Resident memory of the process (MB). */
+double residentMegabytes() {
+    std::ifstream statm("/proc/self/statm");
+    long total = 0, resident = 0;
+    statm >> total >> resident;
+    return static_cast<double>(resident) * static_cast<double>(sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
 }
 
 struct Cost {
@@ -127,13 +144,58 @@ void measure(const char* label, int substations, int concentrators, bool loaded)
                 commands, total_build * 1e3, worst_build * 1e3, total_write * 1e3, total_bytes, worst_bytes);
 }
 
+/** A scenario file of 'commands' commands that together give every link towards the SCADA a pattern on each function. */
+void measureFile(int substations, int concentrators, int commands) {
+    std::vector<json> links;
+    for (int c = 0; c < concentrators; c++) links.push_back({{"from", "ARP_" + std::to_string(c)}, {"to", "SCADA"}});
+    for (int s = 0; s < substations; s++) {
+        links.push_back({{"from", "substation_" + std::to_string(s)}, {"to", "ARP_" + std::to_string(s % concentrators)}});
+    }
+    json file = json::array();
+    const size_t per_command = (links.size() + static_cast<size_t>(commands) - 1) / static_cast<size_t>(commands);
+    for (size_t first = 0; first < links.size(); first += per_command) {
+        const size_t last = std::min(links.size(), first + per_command);
+        file.push_back({{"t_start", 10.0 + static_cast<double>(file.size())},
+                        {"command", "change_network_characteristics"},
+                        {"nodes", json::array()},
+                        {"links", json(std::vector<json>(links.begin() + static_cast<long>(first), links.begin() + static_cast<long>(last)))},
+                        {"delay_function", {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 2}, {"duration", 30}}},
+                        {"drop_function", {{"type", "pattern"}, {"pattern", "packet_loss"}, {"rate", 0.1}, {"duration", 30}}},
+                        {"corruption_functions", json::array({{{"type", "drift"}, {"rate", 0.002}, {"signals", json::array({"*_U_value"})}, {"duration", 30}}})}});
+    }
+    SessionDirectory directory;
+    SessionOptions options;
+    options.cyber_config = nationalNetwork(substations, concentrators, false);
+    options.scenario_text = file.dump();
+    Session session(directory, options);
+
+    // A handler reads the scenario file of the session when it is built. The commands stay scheduled: one run each.
+    const double before = residentMegabytes();
+    auto start = std::chrono::steady_clock::now();
+    ScenarioHandler loaded(session.model(), 0.0);
+    const double load = secondsSince(start);
+    const double held = residentMegabytes() - before;
+    start = std::chrono::steady_clock::now();
+    for (const auto& command : file) session.handler().applyScenario(command, Mode::Execute);
+    const double apply = secondsSince(start);
+    std::printf("  %4zu commands, %zu links in all, %zu bytes: loaded in %.1f ms, of which %.1f ms to schedule the commands; "
+                "the scheduled commands hold %.1f MB\n",
+                file.size(), links.size(), options.scenario_text->size(), load * 1e3, apply * 1e3, held);
+    std::fflush(stdout);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     spdlog::set_level(spdlog::level::warn);
     const int substations = argc > 1 ? std::atoi(argv[1]) : 6000;
     const int concentrators = argc > 2 ? std::atoi(argv[2]) : 60;
-    measure("queues", substations, concentrators, false);
-    measure("queues, loss processes and integrity functions", substations, concentrators, true);
+    const bool file_only = argc > 3 && std::string(argv[3]) == "file";  // the scenario file part alone
+    if (!file_only) {
+        measure("queues", substations, concentrators, false);
+        measure("queues, loss processes and integrity functions", substations, concentrators, true);
+    }
+    std::printf("scenario file on %d substations and %d concentrators (queues)\n", substations, concentrators);
+    for (int commands : {1, 13, 100, 1000}) measureFile(substations, concentrators, commands);
     return 0;
 }
