@@ -51,5 +51,26 @@
         "links": [{"from": "substation_1", "to": "ARP_1"}, {"from": "substation_2", "to": "ARP_1"}],
         "nodes": [],
         "corruption_functions": []
+    },
+    {
+        "t_start": 160,
+        "command": "change_network_characteristics",
+        "links": [{"from": "substation_3", "to": "ARP_2"}],
+        "nodes": [],
+        "corruption_functions": [
+            {
+                "type": "pattern",
+                "pattern": "frozen_values",
+                "signals": ["NETWORK_B3_U_value", "NETWORK_L3_P_value"],
+                "duration": 120
+            }
+        ]
+    },
+    {
+        "t_start": 200,
+        "command": "change_network_characteristics",
+        "links": [{"from": "substation_3", "to": "ARP_2"}],
+        "nodes": [],
+        "corruption_functions": [{"type": "pattern", "pattern": "clear"}]
     }
 ]

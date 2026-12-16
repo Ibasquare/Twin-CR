@@ -1518,14 +1518,18 @@ TEST(IntegrityFunction, TheExampleScenarioActsOnTheSignalsOfTheExample) {
     std::ifstream file(std::string(IFM_EXAMPLES_DIR) + "/scenarios_integrity.json");
     ASSERT_TRUE(file.good());
     const json scenario = json::parse(file);
-    size_t functions = 0;
+    size_t functions = 0, clears = 0;
     for (const auto& command : scenario) {
         ASSERT_EQ(command.at("command"), "change_network_characteristics");
         const double now = command.at("t_start").get<double>();
         for (const auto& config : command.at("corruption_functions")) {
-            functions++;
             // Refused neither when the command is received nor when it is put in place
             EXPECT_EQ(refusalWhenChecked(config, now), "") << config.dump();
+            if (config.value("pattern", "") == "clear") {
+                clears++;  // the end of the contingencies of the link: nothing to act on
+                continue;
+            }
+            functions++;
             auto function = CorruptionFunctionRegistry::get().create(config, FunctionContext{42, now});
             ASSERT_NE(std::dynamic_pointer_cast<IntegrityFunction>(function), nullptr) << config.dump();
             ASSERT_TRUE(config.contains("signals")) << config.dump();
@@ -1550,7 +1554,8 @@ TEST(IntegrityFunction, TheExampleScenarioActsOnTheSignalsOfTheExample) {
             EXPECT_FALSE(state.contains("left_unchanged")) << config.dump() << " " << state.dump();
         }
     }
-    EXPECT_EQ(functions, 4u);
+    EXPECT_EQ(functions, 5u);  // four functions and an integrity contingency
+    EXPECT_EQ(clears, 1u);
 
     // First command: a credible drift of the voltage of bus 1, 0.2 % per second up to 5 %, held at 3 % by the check;
     // the breaker of line PL1 stays as it was; the breaker of generator G1 shows the other position
@@ -1572,6 +1577,15 @@ TEST(IntegrityFunction, TheExampleScenarioActsOnTheSignalsOfTheExample) {
     auto gain = CorruptionFunctionRegistry::get().create(scenario[1]["corruption_functions"][0], FunctionContext{42, 100.0});
     EXPECT_DOUBLE_EQ(through(*gain, "NETWORK_B2_U_value", 225.0, 110.0), 238.5);
     EXPECT_DOUBLE_EQ(through(*gain, "NETWORK_B1_U_value", 225.0, 110.0), 225.0);
+    // Fourth command: the voltage of bus 3 and the power of load L3 stay as they were, for 120 s unless cleared before
+    auto frozen = CorruptionFunctionRegistry::get().create(scenario[3]["corruption_functions"][0], FunctionContext{42, 160.0});
+    EXPECT_EQ(frozen->endsAt(), 280.0);
+    EXPECT_EQ(through(*frozen, "NETWORK_B3_U_value", 225.0, 161.0), 225.0);
+    EXPECT_EQ(through(*frozen, "NETWORK_B3_U_value", 226.5, 190.0), 225.0);
+    EXPECT_EQ(through(*frozen, "NETWORK_L3_P_value", 100.0, 161.0), 100.0);
+    EXPECT_EQ(through(*frozen, "NETWORK_L3_P_value", 101.0, 279.0), 100.0);
+    EXPECT_EQ(through(*frozen, "NETWORK_G3_breaker_state_value", 1.0, 190.0), 1.0);
+    EXPECT_EQ(through(*frozen, "NETWORK_B3_U_value", 226.5, 280.0), 226.5);
 }
 
 // A set-point written as an integer is a number like any other: the effect applies to it, rounded, and so do the

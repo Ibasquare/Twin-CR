@@ -23,6 +23,7 @@ co-simulation of power systems.
 #include <toml++/toml.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -246,6 +247,10 @@ TEST_F(ElementContingencies, ACommandForAnotherFunctionLeavesThemAlone) {
     command({{"drop_function", {{"type", "fixed"}, {"value", false}}}});
     command({{"delay_function", {{"type", "fixed"}, {"delay", 0.0}}}});
     EXPECT_EQ(through("U", 400.0), 802.0);
+    // The clear of the drop patterns ends the drop patterns only
+    command({{"drop_function", kClear}});
+    EXPECT_EQ(through("U", 400.0), 802.0);
+    EXPECT_EQ(contingencies().size(), 1u);
 }
 
 // --- Clear ------------------------------------------------------------------------------------------------------------
@@ -278,6 +283,12 @@ TEST_F(ElementContingencies, AClearEndsEveryContingencyOfTheElementAndLeavesItsF
     contingency(pattern("falsified_values", {{"gain", 2.0}}));
     command({{"corruption_functions", {kClear, pattern("falsified_values", {{"bias", 10.0}})}}});
     EXPECT_EQ(through("U", 400.0), 411.0);
+
+    // A function and a clear in one list: the function replaces the configured ones, the contingencies are ended
+    command({{"corruption_functions", {{{"type", "bias"}, {"value", 5.0}}, kClear}}});
+    EXPECT_EQ(through("U", 400.0), 405.0);
+    EXPECT_EQ(link().corruptionFunctionsApplied(), 1u);
+    EXPECT_EQ(link().getCorruptionFunctionConfigs(), json::array({{{"type", "bias"}, {"value", 5.0}}}));
 }
 
 TEST_F(ElementContingencies, ClearingTheNetworkEndsThemOnEveryElement) {
@@ -515,6 +526,53 @@ TEST_F(ElementContingencies, ThePatternsOfTheCyberConfigurationFileStartWithTheS
 }
 
 // --- Dump and restore -------------------------------------------------------------------------------------------------
+
+// The example scenario of the documentation, on the network of the 4-bus example: its integrity contingency is laid
+// over the noise the link is configured with, and its clear gives the link back as it was
+TEST_F(ElementContingencies, TheContingencyOfTheExampleScenarioIsLaidOverTheNoiseOfItsLink) {
+    std::ifstream file(std::string(IFM_EXAMPLES_DIR) + "/scenarios_integrity.json");
+    ASSERT_TRUE(file.good());
+    const json scenario = json::parse(file);
+    start(0.0);
+    graph_ = std::make_unique<NetworkGraph>(std::filesystem::path(IFM_EXAMPLES_DIR) / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+    CommunicationLink& rtu_link = link("substation_3", "ARP_2");
+    const json configured = rtu_link.getCorruptionFunctionConfigs();
+    ASSERT_EQ(configured.size(), 1u);
+    ASSERT_EQ(configured[0].at("type"), "RandomNoiseMeasurementCorruption");
+
+    size_t contingencies_sent = 0, clears = 0;
+    double frozen_voltage = 0.0;
+    for (const auto& command : scenario) {
+        const json& list = command.at("corruption_functions");
+        const bool has_pattern = std::any_of(list.begin(), list.end(), [](const json& entry) { return entry.value("type", "") == "pattern"; });
+        if (!has_pattern) continue;
+        at(command.at("t_start").get<double>());
+        ASSERT_EQ(command.at("links").size(), 1u);
+        ASSERT_EQ(command.at("links")[0], json({{"from", "substation_3"}, {"to", "ARP_2"}}));
+        this->command({{"corruption_functions", list}}, "substation_3", "ARP_2");
+        EXPECT_EQ(rtu_link.getCorruptionFunctionConfigs(), configured);
+        if (list[0].at("pattern") == "clear") {
+            clears++;
+            EXPECT_EQ(rtu_link.corruptionFunctionsApplied(), 1u);
+            EXPECT_TRUE(contingencies(rtu_link).empty());
+            // The link as it was: the true value, to the noise of the link
+            EXPECT_NEAR(through(rtu_link, "NETWORK_B3_U_value", 230.0), 230.0, 0.01);
+        } else {
+            contingencies_sent++;
+            EXPECT_EQ(rtu_link.corruptionFunctionsApplied(), 2u);
+            ASSERT_EQ(contingencies(rtu_link).size(), 1u);
+            EXPECT_EQ(contingencies(rtu_link)[0].at("pattern"), "frozen_values");
+            // What the link delivers first, noise included, is what it keeps delivering
+            frozen_voltage = through(rtu_link, "NETWORK_B3_U_value", 225.0);
+            EXPECT_NEAR(frozen_voltage, 225.0, 0.01);
+            at(now() + 20.0);
+            EXPECT_EQ(through(rtu_link, "NETWORK_B3_U_value", 230.0), frozen_voltage);
+            EXPECT_EQ(contingencies(rtu_link)[0].at("corrupted"), 1);
+        }
+    }
+    EXPECT_EQ(contingencies_sent, 1u);
+    EXPECT_EQ(clears, 1u);
+}
 
 TEST_F(ElementContingencies, ADumpInTheMiddleOfAContingencyContinuesIdentically) {
     // What the link from RTU_2 (configured noise) delivers from t = 1 to t = 80, with a noisy contingency, a frozen

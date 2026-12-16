@@ -130,8 +130,9 @@ Details: [ifm_stochastic_processes.md, section 2.4](ifm_stochastic_processes.md#
 ### 5.2. Corruption functions
 
 `corruption_functions` is a list. A message goes through the functions of the list in order; a corruption function
-never changes the time of a message. In a command, the list replaces the one of the element; an empty list removes
-every corruption function. There are two families.
+never changes the time of a message. In a command, the functions of the list replace those of the element, and an
+empty list removes them. An entry of type `pattern` is an integrity contingency: it is laid over the functions of the
+element and replaces none of them (section 7.3). There are two families of functions.
 
 **Functions of the core.** Each one draws for every message, with probability `likelihood` (default 1), whether it
 acts on it: with a likelihood below 1 a signal alternates between true and falsified values.
@@ -298,7 +299,8 @@ a state per signal, or for a list of more than eight identifiers without `*`.
 
 Corruption functions are looked up by their `type` in the same registry as delay and drop functions
 (`IFM_REGISTER_CORRUPTION_FUNCTION` in `Orchestrator/InformationFlowModel/FunctionRegistry.h`); the integrity
-functions are in `Orchestrator/ifm-models/IntegrityFunctions.h`.
+functions are in `Orchestrator/ifm-models/IntegrityFunctions.h` and the integrity contingencies in
+`Orchestrator/ifm-models/IntegrityPatterns.h`.
 
 ## 6. Time functions and relative times
 
@@ -455,6 +457,90 @@ backup. The other entries are the patterns of the table above, one by one; those
 of that list (label, patterns, parameters and their bounds) are described in
 `argus/src/features/ifl-diagram/types/contingencyPatterns.json`.
 
+### 7.3. Integrity contingencies
+
+An integrity contingency is a pattern sent in the `corruption_functions` list of a command. It falsifies what the
+element delivers for a time, over the corruption functions the element is configured with, which it leaves in place.
+`delay` (default 0) and `duration` (default: until cleared) are in seconds from the moment the command takes effect.
+
+```json
+{"command": "change_network_characteristics", "nodes": [], "links": [{"from": "substation_1", "to": "ARP_1"}],
+ "corruption_functions": [{"type": "pattern", "pattern": "frozen_values", "signals": ["NETWORK_B1_U_value"],
+                           "delay": 10, "duration": 120}]}
+```
+
+| `pattern` | Parameters | Effect | Integrity function it applies |
+|---|---|---|---|
+| `falsified_values` | one of `bias` (with `relative`), `gain`, `value` | a value added, a factor, or one value for every signal | `bias`, `gain`, `constant` |
+| `frozen_values` | | each signal keeps the first value it shows in the window | `frozen` |
+| `replayed_values` | `record` (mandatory, seconds), `max_samples` | the values of the first `record` seconds, played again in a loop | `replay` |
+| `sensor_drift` | `rate` (mandatory, per second), `cap`, `relative` | a bias that grows from the start of the window | `drift` |
+| `noisy_values` | `stddev` (mandatory), `relative` | Gaussian noise | `noise` |
+| `wrong_states` | with `"credibility": "non_credible"`: `value` | another valid state; non-credible, a position that does not exist | `wrong_state`, `invalid_state` |
+| `bad_quality` (alias `invalid_quality`) | `validity`: `"invalid"` (default) or `"questionable"` | the validity carried with the message; the value is not changed | `quality` |
+| `clear` | | ends every integrity contingency of the element | |
+
+Every pattern takes the keys that select the signals (`signals`, `topics`, `kinds`, `share`, `selection_seed`,
+`max_signals`) and, except `bad_quality`, `credibility` and `plausibility`. They have the meaning, the defaults and
+the limits of the integrity function the pattern applies (section 5.2): `frozen_values` and `replayed_values` accept
+`"credible"` only, and the non-credible `wrong_states` needs both bounds of the valid positions in `plausibility`. A
+key that the pattern does not take is refused with the list of those it takes. A delay or drop pattern sent in this
+list is refused with the key to send it under.
+
+**Over the functions of the element.** A message goes through the functions the element is configured with, in their
+order, then through its contingencies, in the order they were sent. The configured functions run as they would
+without a contingency: they keep their state and their random streams, and deliver the same values again once the
+contingency has ended. Several contingencies can be in force on an element, and the same one sent twice is there
+twice: two biases add up.
+
+| `corruption_functions` of a command | Functions of the element | Contingencies of the element |
+|---|---|---|
+| patterns only | kept, with their state | those of the list are added |
+| functions, with or without patterns | replaced by those of the list | those of the list are added |
+| empty list | removed | kept |
+| a list with `clear` | as the rest of the list says | all ended; a pattern written after `clear` in the list is then added |
+
+**End.** The element removes a contingency at the end of its window. `clear`, in the list, ends those of the elements
+of the command; `clear` sent as a delay or drop function ends the patterns of that function only.
+`clear_network_contingencies` ends them on every element, with the delay and drop patterns. In all cases the
+functions of the element are left as they are.
+
+**State and configuration.** The state of an element lists its contingencies under `integrity_contingencies`, oldest
+first: the `pattern`, then what the state shows for an integrity function (effect, `kinds`, `from`, `to`, `active`,
+`corrupted`, `signals`, `left_unchanged`). A contingency that has ended or was cleared is no longer listed. The
+getters `get_link_characteristics`, `get_node_characteristics` and `get_path_characteristics` return the functions
+the element is configured with, not its contingencies: their reply can be sent back as it is without applying a
+contingency a second time.
+
+**Randomness and dumps.** Each contingency has its own random stream, derived from the seed of the element (section 2)
+and from its rank among the contingencies the element was given since the start: the same commands at the same times
+draw the same noise, whatever functions the element is configured with. Contingencies, their states and their
+streams are part of a dump; a run resumed from a dump taken during a contingency delivers the same values and ends
+the contingency at the same time.
+
+**Cost.** An element without a contingency does nothing more per message. An element with one pays the cost of its
+function for every message, which `ifm_bench_functions` measures per pattern, and nothing once it has ended.
+
+**Cyber configuration file.** A pattern is also accepted in the `corruption_functions` of the cyber configuration
+file: its `delay` and `duration` are then counted from the start of the simulation.
+
+**States that travel as real numbers.** Where a network sends its states as real numbers without TASE.2 data, as the
+4-bus example does (2.0 for a closed breaker), `wrong_states` acts on them only with `"kinds": ["analogue"]`, the
+`signals` concerned and both bounds of the valid positions:
+
+```json
+{"type": "pattern", "pattern": "wrong_states", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"],
+ "plausibility": {"min": 1, "max": 2}, "duration": 60}
+```
+
+In Argus, the **Contingency** list of a node or a link offers these contingencies after the delay and drop patterns:
+falsified values (bias, gain or fixed value), frozen values, replayed values, sensor drift, noisy values, wrong
+states, invalid states and bad quality, each with its parameters, the signals, kinds and share it acts on, the
+credibility and the plausibility check. **Apply** adds the contingency to the element: pressed twice, it adds two.
+**Clear contingencies** ends them with the delay and drop patterns of the element, and **Clear all** on every element.
+The card shows the functions the element is configured with; a contingency in force is shown by the state of the
+element.
+
 ## 8. Generated networks
 
 `ifm_generate_network <input.json> -o cyber_config.json [--report report.json] [--seed N]` writes an ordinary cyber
@@ -498,4 +584,4 @@ Examples, in `docs/orchestrator/examples/4Bus/`:
 | `cyber_config_stochastic.json`, `scenarios_stochastic.json` | random delays with FIFO, bursty loss, outages and ramps as scenario commands |
 | `cyber_config_queueing.json`, `scenarios_queueing.json` | link queues and a flood |
 | `cyber_config_generator.json`, `scenarios_patterns.json` | a generated network and patterns |
-| `cyber_config.json`, `scenarios_integrity.json` | integrity functions on named signals: a credible drift of a voltage, a stuck breaker state, a wrong breaker state, a non-credible gain, then their removal |
+| `cyber_config.json`, `scenarios_integrity.json` | integrity functions on named signals: a credible drift of a voltage, a stuck breaker state, a wrong breaker state, a non-credible gain, then their removal; an integrity contingency laid over the noise of a link, then its `clear` |

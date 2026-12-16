@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CorruptionFunction",
   "type": "object",
-  "description": "Corruption function applied to links or nodes: a function of the core (acts on each message with its likelihood) or an integrity function (acts on every message of the selected signals during a time window). The orchestrator checks more than this schema and answers a refused description with a message",
+  "description": "Corruption function applied to links or nodes: a function of the core (acts on each message with its likelihood), an integrity function (acts on every message of the selected signals during a time window) or, with the type pattern, an integrity contingency (laid over the functions of the element for a time, counted from the command). The orchestrator checks more than this schema and answers a refused description with a message",
   "definitions": {
     "integrityPlausibility": {
       "type": "object",
@@ -48,6 +48,8 @@
         }
       }
     },
+    "integrityPatternDelay": {"type": "number", "description": "Seconds from the moment the command takes effect to the start of the contingency", "minimum": 0, "default": 0},
+    "integrityPatternDuration": {"type": "number", "description": "Length of the contingency in seconds (default: until cleared)", "exclusiveMinimum": 0},
     "integrityNeedsACheck": {
       "description": "credibility needs a plausibility check; non_credible needs a tolerance or a range in it",
       "allOf": [
@@ -652,6 +654,237 @@
           }
         }
       ],
+      "additionalProperties": false
+    },
+    {
+      "title": "FalsifiedValuesIntegrityContingency",
+      "type": "object",
+      "description": "Integrity contingency, laid over the corruption functions of the element: a value added to the selected signals, a factor, or one value delivered for all of them",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "falsified_values"},
+        "bias": {"type": "number", "description": "Value added"},
+        "relative": {"type": "boolean", "default": false, "description": "true: the bias is bias times the magnitude of the value"},
+        "gain": {"type": "number", "description": "Factor"},
+        "value": {"type": "number", "description": "Value delivered"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "pattern"],
+      "oneOf": [{"required": ["bias"]}, {"required": ["gain"]}, {"required": ["value"]}],
+      "dependencies": {"relative": ["bias"]},
+      "allOf": [
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "FrozenValuesIntegrityContingency",
+      "type": "object",
+      "description": "Integrity contingency: each selected signal keeps the first value it shows in the window",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "frozen_values"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "pattern"],
+      "allOf": [
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "ReplayedValuesIntegrityContingency",
+      "type": "object",
+      "description": "Integrity contingency: the values of the first seconds of the window are recorded, then played again in a loop",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "replayed_values"},
+        "record": {"type": "number", "description": "Seconds recorded at the start of the window; shorter than duration", "exclusiveMinimum": 0},
+        "max_samples": {"type": "integer", "description": "Values kept per signal", "minimum": 1, "maximum": 4096, "default": 32},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "pattern", "record"],
+      "allOf": [
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "SensorDriftIntegrityContingency",
+      "type": "object",
+      "description": "Integrity contingency: a bias that grows from the start of the window",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "sensor_drift"},
+        "rate": {"type": "number", "description": "Growth of the bias per second"},
+        "cap": {"type": "number", "description": "Largest magnitude of the bias (default: none)", "exclusiveMinimum": 0},
+        "relative": {"type": "boolean", "default": false, "description": "true: rate and cap are fractions of the magnitude of the value"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "pattern", "rate"],
+      "allOf": [
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "NoisyValuesIntegrityContingency",
+      "type": "object",
+      "description": "Integrity contingency: Gaussian noise added to the selected signals",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "noisy_values"},
+        "stddev": {"type": "number", "description": "Standard deviation", "minimum": 0},
+        "relative": {"type": "boolean", "default": false, "description": "true: the deviation is stddev times the magnitude of the value"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "pattern", "stddev"],
+      "allOf": [
+        {"$ref": "#/definitions/integrityNeedsACheck"}
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "WrongStatesIntegrityContingency",
+      "type": "object",
+      "description": "Integrity contingency: each selected state shows another valid state; with credibility non_credible, a position that does not exist",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "wrong_states"},
+        "value": {"type": "integer", "description": "With credibility non_credible: position delivered, out of the valid ones (default: the first one after max)"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "pattern"],
+      "allOf": [
+        {"$ref": "#/definitions/integrityNeedsACheck"},
+        {"$ref": "#/definitions/integrityRealStates"},
+        {
+          "description": "The non-credible form needs both bounds of the valid positions; value belongs to it",
+          "if": {"properties": {"credibility": {"const": "non_credible"}}, "required": ["credibility"]},
+          "then": {"required": ["plausibility"], "properties": {"plausibility": {"required": ["min", "max"]}}},
+          "else": {"not": {"required": ["value"]}}
+        }
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "BadQualityIntegrityContingency",
+      "type": "object",
+      "description": "Integrity contingency: the validity carried with the messages of the selected signals; their values are not changed",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"enum": ["bad_quality", "invalid_quality"]},
+        "validity": {"description": "Validity delivered", "enum": ["invalid", "questionable"], "default": "invalid"},
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal acted on",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"},
+        "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
+      },
+      "required": ["type", "pattern"],
+      "additionalProperties": false
+    },
+    {
+      "title": "ClearIntegrityContingencies",
+      "type": "object",
+      "description": "Ends every integrity contingency of the element; its corruption functions are left as they are",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "clear"}
+      },
+      "required": ["type", "pattern"],
       "additionalProperties": false
     }
   ]
