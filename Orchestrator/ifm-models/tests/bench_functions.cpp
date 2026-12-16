@@ -14,6 +14,7 @@ co-simulation of power systems.
 #include "ContingencyPatterns.h"
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
+#include "PlausibilityCheck.h"
 #include "QueueDelayFunction.h"
 #include "SelectiveDrop.h"
 #include "StochasticDelayFunctions.h"
@@ -37,6 +38,12 @@ struct BenchInfo : public InformationReceived {
 /** A link of the core given a drop function directly (no registry, no orchestrator). */
 struct BenchLink : public CommunicationLink {
     explicit BenchLink(std::shared_ptr<DropFunction> function) : CommunicationLink("SUBSTATION_12", "SCADA", "bench") { drop_function_ = std::move(function); }
+};
+
+/** A link of the core given corruption functions directly. */
+struct BenchCheckLink : public CommunicationLink {
+    BenchCheckLink() : CommunicationLink("SUBSTATION_12", "SCADA", "bench") {}
+    void add(std::shared_ptr<CorruptionFunction> function) { corruption_functions_.push_back(std::move(function)); }
 };
 
 template <class F>
@@ -302,6 +309,65 @@ int main() {
     element("Element: bias configured + two contingencies", {configured_bias(), contingency({{"pattern", "noisy_values"}, {"stddev", 0.5}}, 40),
                                                              contingency({{"pattern", "frozen_values"}, {"kinds", {"status"}}}, 41)});
     element("Element: bias configured + one that is over", {configured_bias(), contingency({{"pattern", "noisy_values"}, {"stddev", 0.5}, {"duration", 5.0}}, 42, -10.0)});
+
+    // Plausibility checks applied by a link of the core (CommunicationElement::apply, no delay or drop function): the
+    // 64 measurements in turn, all accepted (a value moves by 1e-3 per second). The first row is the link without a
+    // function, to subtract from the others.
+    {
+        const nlohmann::json range = {{"min", 0.0}, {"max", 420.0}};
+        const nlohmann::json range_and_rate = {{"min", 0.0}, {"max", 420.0}, {"max_rate", 2.0}};
+        auto checked = [&](const char* name, std::vector<nlohmann::json> configs) {
+            BenchCheckLink link;
+            uint64_t seed = 50;
+            for (const auto& config : configs) link.add(ifm::PlausibilityCheckFunction::fromJson(config, seed++));
+            next = 0;
+            bench(name, [&](double t) {
+                MeasurementReceived& m = pool[static_cast<size_t>(next++ & 63)];
+                const bool status = std::holds_alternative<bool>(m.value.value);
+                m.value = status ? Value(true) : Value(100.0 + 1e-3 * t);
+                m.tase2_data->validity = tase2::QUALITY_VALIDITY_GOOD;
+                m.time_received = t;
+                return link.apply(m) ? -1.0 : m.value.to_double() + m.tase2_data->validity;
+            });
+        };
+        const auto check = [](const nlohmann::json& plausibility, nlohmann::json more = nlohmann::json::object()) {
+            nlohmann::json c = {{"type", "plausibility_check"}, {"plausibility", plausibility}};
+            c.update(more);
+            return c;
+        };
+        checked("Element: no corruption function", {});
+        checked("Check, not selected by its kind", {check(range, {{"kinds", {"control"}}})});
+        checked("Check, not selected by its topic", {check(range, {{"topics", {"substation_13"}}})});
+        checked("Check, not selected by its signals", {check(range, {{"signals", {"*_Q_value"}}})});
+        checked("Check, range only", {check(range)});
+        checked("Check, range and rate", {check(range_and_rate)});
+        checked("Check, range, hold_last", {check(range, {{"action", "hold_last"}})});
+        checked("Check, range and rate, hold_last", {check(range_and_rate, {{"action", "hold_last"}})});
+
+        // The same with 131072 signals in turn, whose states do not stay in the caches (the first row: no function)
+        std::vector<MeasurementReceived> many;
+        many.reserve(131072);
+        const auto tm = tase2::Tase2Extension("id", tase2::SignalisationType::TM, tase2::CAUSE_SPONTANEOUS, tase2::QUALITY_VALIDITY_GOOD, false);
+        for (int k = 0; k < 131072; k++)
+            many.emplace_back(MeasurementSent("SUBSTATION_" + std::to_string(k / 16) + "_BAY_" + std::to_string(k % 16) + "_P_value", Value(100.0), 0.0, "SCADA", {},
+                                              "substation_" + std::to_string(k / 16), tm), 0.0);
+        auto checked_many = [&](const char* name, std::vector<nlohmann::json> configs) {
+            BenchCheckLink link;
+            uint64_t seed = 60;
+            for (const auto& config : configs) link.add(ifm::PlausibilityCheckFunction::fromJson(config, seed++));
+            size_t turn = 0;
+            bench(name, [&](double t) {
+                MeasurementReceived& m = many[turn++ & 131071];
+                m.value = Value(100.0 + 1e-3 * t);
+                m.time_received = t;
+                return link.apply(m) ? -1.0 : m.value.to_double() + m.tase2_data->validity;
+            });
+        };
+        checked_many("131072 signals: no corruption function", {});
+        checked_many("131072 signals: check, range only", {check(range)});
+        checked_many("131072 signals: check, range and rate", {check(range_and_rate, {{"max_signals", 131072}})});
+        checked_many("131072 signals: check, rate, hold_last", {check(range_and_rate, {{"max_signals", 131072}, {"action", "hold_last"}})});
+    }
 
     return 0;
 }
