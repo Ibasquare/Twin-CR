@@ -12,6 +12,7 @@ co-simulation of power systems.
 
 #include "ContingencyPatterns.h"
 #include "IntegrityFunctions.h"
+#include "IntegrityPatterns.h"
 #include "QueueDelayFunction.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
@@ -208,6 +209,42 @@ int main() {
     integrity("bias, credible (tolerance and rate)", {{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}, {"plausibility", tolerance_and_rate}});
     integrity("noise, credible (tolerance and rate)", {{"type", "noise"}, {"stddev", 0.5}, {"credibility", "credible"}, {"plausibility", tolerance_and_rate}});
     integrity("bias, non-credible (tolerance)", {{"type", "bias"}, {"value", 0.1}, {"credibility", "non_credible"}, {"plausibility", tolerance}});
+
+    // Integrity contingencies, as an element applies them: each message crosses its list of corruption functions, the
+    // configured ones then the contingencies laid over them. The first row is an element that has neither; the last
+    // one is the cost of a contingency that is over, which an element pays until it removes it at the end of its window.
+    auto element = [&](const char* name, std::vector<std::shared_ptr<CorruptionFunction>> functions) {
+        next = 0;
+        bench(name, [&](double t) {
+            MeasurementReceived& m = pool[static_cast<size_t>(next++ & 63)];
+            const bool status = std::holds_alternative<bool>(m.value.value);
+            m.value = status ? Value(true) : Value(100.0 + 1e-3 * t);
+            m.tase2_data->validity = tase2::QUALITY_VALIDITY_GOOD;
+            m.time_received = t;
+            for (auto& function : functions) function->apply(m);
+            return m.value.to_double();
+        });
+    };
+    auto contingency = [](nlohmann::json command, uint64_t seed, double now = 0.0) -> std::shared_ptr<CorruptionFunction> {
+        command["type"] = "pattern";
+        const ifm::IntegrityPattern pattern = ifm::expandIntegrityPattern(command, now);
+        return ifm::IntegrityFunction::fromJson(pattern.function, seed, now);
+    };
+    auto configured_bias = [] { return ifm::IntegrityFunction::fromJson({{"type", "bias"}, {"value", 1.0}}, 30, 0.0); };
+    element("Element: no function, no contingency", {});
+    element("Element: contingency falsified_values", {contingency({{"pattern", "falsified_values"}, {"bias", 1.0}}, 31)});
+    element("Element: contingency noisy_values", {contingency({{"pattern", "noisy_values"}, {"stddev", 0.5}}, 32)});
+    element("Element: contingency frozen_values", {contingency({{"pattern", "frozen_values"}}, 33)});
+    element("Element: contingency replayed_values", {contingency({{"pattern", "replayed_values"}, {"record", 10.0}}, 34)});
+    element("Element: contingency sensor_drift", {contingency({{"pattern", "sensor_drift"}, {"rate", 0.01}, {"cap", 5.0}}, 35)});
+    element("Element: contingency wrong_states", {contingency({{"pattern", "wrong_states"}}, 36)});
+    element("Element: contingency bad_quality", {contingency({{"pattern", "bad_quality"}}, 37)});
+    element("Element: contingency noisy_values, credible", {contingency({{"pattern", "noisy_values"}, {"stddev", 0.5}, {"credibility", "credible"}, {"plausibility", tolerance_and_rate}}, 38)});
+    element("Element: bias configured, no contingency", {configured_bias()});
+    element("Element: bias configured + noisy_values", {configured_bias(), contingency({{"pattern", "noisy_values"}, {"stddev", 0.5}}, 39)});
+    element("Element: bias configured + two contingencies", {configured_bias(), contingency({{"pattern", "noisy_values"}, {"stddev", 0.5}}, 40),
+                                                             contingency({{"pattern", "frozen_values"}, {"kinds", {"status"}}}, 41)});
+    element("Element: bias configured + one that is over", {configured_bias(), contingency({{"pattern", "noisy_values"}, {"stddev", 0.5}, {"duration", 5.0}}, 42, -10.0)});
 
     return 0;
 }

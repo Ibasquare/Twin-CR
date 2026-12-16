@@ -26,9 +26,11 @@ co-simulation of power systems.
 // Each line ends with a checksum of every delivery time of the run, bit for bit: a change of the functions that is
 // meant to keep the results must keep it, for the same scenario and duration. A scenario with corruption functions
 // has the delivery times of the same scenario without them (a corruption function never changes a time), and prints a
-// checksum of the values delivered through the falsified links.
+// checksum of the values delivered through the falsified links. A scenario that gives the same functions as integrity
+// contingencies, by a live command, has both checksums of the scenario that configures them.
 
 #include "IntegrityFunctions.h"
+#include "IntegrityPatterns.h"
 #include "QueueDelayFunction.h"
 #include "StochasticDelayFunctions.h"
 
@@ -85,6 +87,7 @@ struct Scenario {
     bool steady = false; // every link is told its load and the coupling step: steady state, simulated only while flooded
     bool spread = false; // every link is told the coupling step only: simulated with arrivals spread over the step
     int corrupted_links = 0; // number of RTU links whose signals are falsified from t = 5 s (0: none)
+    bool contingency = false; // they are falsified by integrity contingencies, sent at t = 5 s as a live command and removed at their end
 };
 
 Function make(const json& config, uint64_t seed) {
@@ -176,6 +179,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
                                  extension(status ? tase2::SignalisationType::TS : tase2::SignalisationType::TM));
             own_messages[static_cast<size_t>(r)].emplace_back(sent, 0.0);
         }
+        if (s.contingency) continue;  // nothing on the link until the command
         const uint64_t seed = 9000 + static_cast<uint64_t>(r);
         corruption[static_cast<size_t>(r)] = {
             ifm::IntegrityFunction::fromJson({{"type", "noise"}, {"stddev", 0.02}, {"credibility", "credible"},
@@ -242,6 +246,28 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
                 if (!rtu_links[r]->reconfigure(command, live_configs[r], t, true)) std::abort();
             }
             live_us_per_command = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() * 1e6 / static_cast<double>(live_configs.size());
+        }
+        if (s.contingency && k == 5) {
+            // The trainer lays two integrity contingencies over each link for 10 s: the functions of the configured
+            // scenario, with the same streams. As an element does, the link keeps them in its list of functions.
+            auto begin = std::chrono::steady_clock::now();
+            const json noisy = {{"type", "pattern"}, {"pattern", "noisy_values"}, {"stddev", 0.02}, {"credibility", "credible"},
+                                {"plausibility", {{"abs_tolerance", 0.05}, {"max_rate", 0.01}}}, {"duration", 10.0}};
+            const json frozen = {{"type", "pattern"}, {"pattern", "frozen_values"}, {"kinds", {"status"}}, {"share", 0.5}, {"duration", 10.0}};
+            for (int r = 0; r < s.corrupted_links; r++) {
+                const uint64_t seed = 9000 + static_cast<uint64_t>(r);
+                uint64_t stream = 3;
+                for (const json* command : {&noisy, &frozen}) {
+                    const ifm::IntegrityPattern pattern = ifm::expandIntegrityPattern(*command, t);
+                    corruption[static_cast<size_t>(r)].push_back(ifm::IntegrityFunction::fromJson(pattern.function, ifm::splitmix64(seed + stream++), t));
+                }
+            }
+            live_us_per_command = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() * 1e6 / static_cast<double>(s.corrupted_links);
+        }
+        if (s.contingency && k == 15) {
+            // The end of the contingencies: the element removes them, and the link is as it was before the command
+            for (auto& functions : corruption)
+                functions.erase(std::remove_if(functions.begin(), functions.end(), [t](const auto& function) { return function->endsAt() <= t; }), functions.end());
         }
         if (s.interleaved) {
             for (int i = 0; i < largest; i++)
@@ -314,6 +340,7 @@ std::vector<Scenario> scenarios() {
         {"tree-queue-spread", "tree, every RTU and ARP link simulated with arrivals spread over the step", true, false, rtu_queue, arp_queue, nullptr, 0, false, false, true},
         {"tree-queue-steady", "tree, every RTU and ARP link a queue in steady state", true, false, rtu_queue, arp_queue, nullptr, 0, false, true},
         {"tree-queue-steady-flood", "same, 600 RTU links flooded by a live command at t = 5 s and simulated meanwhile", true, false, rtu_queue_backlog, arp_queue, nullptr, 600, true, true},
+        {"star-queue-contingency", "star, queue on every RTU link, the signals of 600 of them falsified by integrity contingencies sent at t = 5 s", false, false, rtu_queue, nullptr, nullptr, 0, false, false, false, 600, true},
     };
 }
 
@@ -335,6 +362,7 @@ int main(int argc, char** argv) {
                         s.name, r.cpu_per_sim_s, r.ns_per_message, r.rss_mb, r.mean_delay, r.max_delay, 100.0 * r.lost_share,
                         static_cast<unsigned long long>(r.checksum));
             if (s.live) std::printf("%-30s live command: %.1f us per link\n", "", r.live_us_per_command);
+            if (s.contingency) std::printf("%-30s contingencies: %.1f us per link for the two of the command\n", "", r.live_us_per_command);
             if (s.corrupted_links)
                 std::printf("%-30s corruption: %llu values changed of %llu through the falsified links, value checksum %016llx\n", "",
                             static_cast<unsigned long long>(r.corrupted), static_cast<unsigned long long>(r.crossed_corrupted_links),
