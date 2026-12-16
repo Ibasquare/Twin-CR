@@ -1227,9 +1227,9 @@ TEST(SteadyStateQueue, StackedPatternsEndOnce) {
 }
 
 TEST(SteadyStateQueue, OutOfOrderAroundTheEndOfAPattern) {
-    // A message behind an upstream delay carries an arrival later than the clock: the batch of t = 31 may be
-    // processed before the batch of t = 29. A message that arrives before the end of the pattern is simulated
-    // whatever the order of processing.
+    // A message behind an upstream delay carries an arrival later than the clock: messages sent at t = 28 that
+    // arrive at t = 31 are processed before the batch of t = 29. A message that arrives before the end of the pattern
+    // is simulated whatever the order of processing.
     json description = steadyLinkWithBuffer(), same = description;
     auto q = makeQueue(description, 3), in_order = makeQueue(same, 3);
     for (auto* x : {q.get(), in_order.get()}) feedBatches(*x, 70, 0, 10);
@@ -1242,11 +1242,87 @@ TEST(SteadyStateQueue, OutOfOrderAroundTheEndOfAPattern) {
     feedBatches(*in_order, 70, 30, 31);
     auto reference_31 = feedBatches(*in_order, 70, 31, 32);
 
-    auto first_31 = feedBatches(*q, 70, 31, 32);
+    BatchStats first_31;
+    for (int i = 0; i < 70; i++) {
+        TestInfo info(31.0, 28.0);
+        first_31.sent++;
+        if (q->applyWithLoss(info)) first_31.lost++;
+        else first_31.delays.push_back(info.time_received - 31.0);
+    }
     auto then_29 = feedBatches(*q, 70, 29, 30);
     EXPECT_EQ(then_29.lost, 70u);
     EXPECT_EQ(first_31.lost, reference_31.lost);
     for (double delay : first_31.delays) EXPECT_GE(delay, 0.01 - 1e-12);
+}
+
+TEST(SteadyStateQueue, OverloadDuringAReducedCapacityDrainsFirst) {
+    // Half the capacity for 20 s: a utilisation of 1.4, so 8 s of work wait when the pattern ends by itself. The element
+    // serves them before it goes back to its steady state.
+    json description = kSteadyLink;
+    description["coupling_step"] = 1.0;
+    auto q = makeQueue(description);
+    feedBatches(*q, 70, 0, 10);
+    sendCommand(*q, description, json{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}, {"duration", 20}}, 10.0);
+    feedBatches(*q, 70, 10, 30);
+    auto just_after = feedBatches(*q, 70, 30, 32);
+    EXPECT_GT(just_after.mean(), 5.0);
+    EXPECT_EQ(q->state(32.0).at("mode"), "simulated");
+    auto draining = feedBatches(*q, 70, 32, 50);
+    EXPECT_GT(draining.delays.back(), 1.0);
+    feedBatches(*q, 70, 50, 62);                  // 8 s of work drain at 0.3 s per second
+    auto after = feedBatches(*q, 70, 62, 162);
+    EXPECT_EQ(q->state(161.0).at("mode"), "steady_state");
+    EXPECT_NEAR(after.mean(), kLinkSojourn, 0.05 * kLinkSojourn);
+}
+
+TEST(SteadyStateQueue, FloodOfTheInitialDescriptionDrainsFirst) {
+    json description = steadyLinkWithBuffer();
+    description["background_load"] = {{"type", "hold"}, {"times", {5.0, 25.0}}, {"values", {0.0, 1.5, 0.0}}};
+    auto q = makeQueue(description);
+    feedBatches(*q, 70, 0, 25);
+    EXPECT_GT(feedBatches(*q, 70, 25, 26).lost, 0u);   // the flood has just ended and the buffer is still full
+    feedBatches(*q, 70, 26, 30);
+    auto after = feedBatches(*q, 70, 30, 130);
+    EXPECT_EQ(after.lost, 0u);
+    EXPECT_EQ(q->state(129.0).at("mode"), "steady_state");
+    EXPECT_NEAR(after.mean(), kLinkSojourn, 0.05 * kLinkSojourn);
+}
+
+TEST(SteadyStateQueue, ALateMessageDoesNotEndTheDrain) {
+    // A message sent at t = 29 behind 3 s of upstream delay arrives after the drain. It is processed before the batch
+    // of t = 30, which still finds the buffer full.
+    json description = steadyLinkWithBuffer(), same = description;
+    auto q = makeQueue(description, 3), in_order = makeQueue(same, 3);
+    for (auto* x : {q.get(), in_order.get()}) feedBatches(*x, 70, 0, 10);
+    sendCommand(*q, description, kFlood20, 10.0);
+    sendCommand(*in_order, same, kFlood20, 10.0);
+    for (auto* x : {q.get(), in_order.get()}) feedBatches(*x, 70, 10, 30);
+    TestInfo late(32.0, 29.0);
+    EXPECT_FALSE(q->applyWithLoss(late));
+    EXPECT_NEAR(late.time_received - 32.0, kLinkSojourn, 0.2);   // drained at its arrival: steady state
+    auto reference = feedBatches(*in_order, 70, 30, 31), batch = feedBatches(*q, 70, 30, 31);
+    EXPECT_GT(reference.lost, 0u);
+    EXPECT_EQ(batch.lost, reference.lost);
+}
+
+TEST(SteadyStateQueue, ReleasesWhatAFloodLeftOnceDrained) {
+    json description = steadyLinkWithBuffer();
+    auto q = makeQueue(description);
+    feedBatches(*q, 70, 0, 10);
+    sendCommand(*q, description, kFlood20, 10.0);
+    feedBatches(*q, 70, 10, 30);
+    EXPECT_TRUE(q->state(29.5).contains("background_backlog_seconds"));
+    feedBatches(*q, 70, 30, 40);
+    EXPECT_EQ(q->state(39.5).at("mode"), "steady_state");
+    EXPECT_EQ(q->historySize(), 0u);                                   // nothing kept in steady state
+    EXPECT_FALSE(q->state(39.5).contains("background_backlog_seconds"));  // no backlog to integrate at a later command
+    sendCommand(*q, description, kFlood20, 4000.0);                    // the same flood again, an hour later
+    feedBatches(*q, 70, 4000, 4002);
+    EXPECT_GT(feedBatches(*q, 70, 4002, 4020).lost, 0u);
+    feedBatches(*q, 70, 4020, 4030);
+    auto after = feedBatches(*q, 70, 4030, 4130);
+    EXPECT_EQ(after.lost, 0u);
+    EXPECT_NEAR(after.mean(), kLinkSojourn, 0.05 * kLinkSojourn);
 }
 
 TEST(SteadyStateQueue, DumpAcrossAChangeOfMode) {

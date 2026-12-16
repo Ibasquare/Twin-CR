@@ -108,11 +108,16 @@ class QueueDelay: public DelayFunction {
             if (q->p_.background) q->background_ = FluidBacklog(*q->p_.background, now, q->p_.fluid_step, q->p_.max_backlog_seconds);
             q->rng_ = Rng(seed);
             q->activation_time_ = now;
+            q->draining_ = now < q->p_.simulate_until;  // a flood or a change of capacity written in the description
             return q;
         }
 
         bool applyWithLoss(InformationReceived& info) override {
-            if (p_.steady && steadyAt(info.time_received)) return applySteadyState(info);
+            if (p_.steady) {
+                const double sent = std::min(info.time_sent, info.time_received);
+                if (sent > now_) now_ = sent;
+                if (steadyAt(info.time_received)) return applySteadyState(info);
+            }
             const double arrival = info.time_received;
             first_arrival_ = std::min(first_arrival_, arrival);
             if (arrival > latest_arrival_) latest_arrival_ = arrival;
@@ -239,11 +244,10 @@ class QueueDelay: public DelayFunction {
             }
             activation_time_ = now;
             reconfigurations_++;
-            // What the previous description left in the queue (a flood backlog, scheduled messages) has to drain
-            // before the element can go back to its steady state
-            draining_ = background_.has_value() || std::any_of(schedules_.begin(), schedules_.end(), [now](const ServerSchedule& schedule) {
-                return schedule.busyUntil() > now;
-            });
+            // What the previous description left in the queue (a flood backlog, scheduled messages) and what a pattern
+            // still acting will leave have to drain before the element can go back to its steady state
+            draining_ = now < p_.simulate_until || background_.has_value() ||
+                        std::any_of(schedules_.begin(), schedules_.end(), [now](const ServerSchedule& schedule) { return schedule.busyUntil() > now; });
             config = std::move(effective);
             return true;
         }
@@ -484,11 +488,27 @@ class QueueDelay: public DelayFunction {
         bool steadyAt(double arrival) {
             if (arrival < p_.simulate_until) return false;
             if (!draining_) return true;
-            for (const auto& schedule : schedules_)
-                if (schedule.busyUntil() > arrival) return false;
-            if (background_ && background_->at(arrival) > 0.0) return false;
-            draining_ = false;
+            if (!drainedAt(arrival)) return false;
+            // A later message may still arrive earlier than this one, but never before the simulation time: the drain
+            // is over for good once the element is empty at the latest send time seen ('history_window' behind the
+            // latest arrival for callers whose send times carry no information). What the pattern left is then
+            // released, so that an element in steady state keeps nothing and a later command has nothing to integrate.
+            const double clock = std::max(now_, latest_arrival_ - p_.history_window);
+            if (clock >= p_.simulate_until && drainedAt(clock)) {
+                draining_ = false;
+                background_.reset();
+                for (auto& schedule : schedules_) schedule = ServerSchedule();
+                arrivals_.clear();
+                departures_.clear();
+            }
             return true;
+        }
+
+        /** No server is busy and no flood backlog is left at t. */
+        bool drainedAt(double t) {
+            for (const auto& schedule : schedules_)
+                if (schedule.busyUntil() > t) return false;
+            return !background_ || background_->at(t) <= 0.0;
         }
 
         /**
