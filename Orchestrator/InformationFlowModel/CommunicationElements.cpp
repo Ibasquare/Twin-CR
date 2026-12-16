@@ -209,7 +209,7 @@ void CommunicationElement::addCorruptionFunction(const nlohmann::json::basic_jso
         const double now = Orchestrator::get().getCurrentTime();
         const bool contingency = isPattern(config);
         // The functions of a list replace the configured ones: the first one of the list takes the first place
-        const bool replaces = corruptionListOpen(now) && !corruption_list_replaces_;
+        const bool replaces = corruption_list_open_ && now == corruption_list_time_ && !corruption_list_replaces_;
         // The registry (core legacy functions, bundled models or plugins) builds the function from its JSON "type".
         // Each function of the list has its own random stream, by its place among the configured functions; each
         // contingency has its own too, by its rank among those the element has been given.
