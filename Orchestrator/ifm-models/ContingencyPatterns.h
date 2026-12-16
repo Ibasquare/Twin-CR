@@ -208,12 +208,20 @@ class WindowedDrop: public DropFunction {
         WindowedDrop(std::shared_ptr<DropFunction> base, std::shared_ptr<DropFunction> overlay, double from, double to, std::string name, double now):
             base_(std::move(base)), overlay_(std::move(overlay)), from_(from), to_(to), name_(std::move(name)) {
             available_ = !(base_ && base_->makesUnavailable()) && !(inWindow(now) && overlay_->makesUnavailable());
+            decides_from_message_ = wrapsAFunctionThatDecidesFromTheMessage();
         }
         WindowedDrop() = default;  // Default constructor needed for deserialization
 
         bool apply(double time_received) override {
             bool drop = base_ ? base_->apply(time_received) : false;
             if (inWindow(time_received)) drop = overlay_->apply(time_received) || drop;
+            return drop;
+        }
+
+        /** Called instead of apply() when the base or the overlay decides from the message: each gets the call it takes. */
+        bool applyTo(const InformationReceived& info, bool is_control) override {
+            bool drop = base_ ? base_->drops(info, is_control) : false;
+            if (inWindow(info.time_received)) drop = overlay_->drops(info, is_control) || drop;
             return drop;
         }
 
@@ -252,10 +260,15 @@ class WindowedDrop: public DropFunction {
         template<class Archive>
         void serialize(Archive& ar) {
             ar(ser20::base_class<DropFunction>(this), base_, overlay_, from_, to_, name_, available_);
+            if constexpr (Archive::is_loading::value) decides_from_message_ = wrapsAFunctionThatDecidesFromTheMessage();
         }
 
     private:
         bool inWindow(double t) const { return t >= from_ && t < to_; }
+
+        bool wrapsAFunctionThatDecidesFromTheMessage() const {
+            return (base_ && base_->decidesFromMessage()) || (overlay_ && overlay_->decidesFromMessage());
+        }
 
         std::shared_ptr<DropFunction> base_;     // may be null: the element had no drop function
         std::shared_ptr<DropFunction> overlay_;
@@ -275,12 +288,20 @@ class CombinedDrop: public DropFunction {
     public:
         explicit CombinedDrop(std::vector<std::shared_ptr<DropFunction>> functions): functions_(std::move(functions)) {
             if (functions_.empty()) throw std::invalid_argument("Drop function 'combined': 'functions' must not be empty");
+            decides_from_message_ = wrapsAFunctionThatDecidesFromTheMessage();
         }
         CombinedDrop() = default;  // Default constructor needed for deserialization
 
         bool apply(double time_received) override {
             bool drop = false;
             for (auto& f : functions_) drop = f->apply(time_received) || drop;
+            return drop;
+        }
+
+        /** Called instead of apply() when one of the functions decides from the message: each gets the call it takes. */
+        bool applyTo(const InformationReceived& info, bool is_control) override {
+            bool drop = false;
+            for (auto& f : functions_) drop = f->drops(info, is_control) || drop;
             return drop;
         }
 
@@ -311,9 +332,16 @@ class CombinedDrop: public DropFunction {
         template<class Archive>
         void serialize(Archive& ar) {
             ar(ser20::base_class<DropFunction>(this), functions_);
+            if constexpr (Archive::is_loading::value) decides_from_message_ = wrapsAFunctionThatDecidesFromTheMessage();
         }
 
     private:
+        bool wrapsAFunctionThatDecidesFromTheMessage() const {
+            for (const auto& f : functions_)
+                if (f->decidesFromMessage()) return true;
+            return false;
+        }
+
         std::vector<std::shared_ptr<DropFunction>> functions_;
 };
 

@@ -9,6 +9,7 @@ co-simulation of power systems.
 #ifndef DROP_FUNCTIONS_H
 #define DROP_FUNCTIONS_H
 
+#include "Information.h"
 #include "SerialisationHelper.h"
 
 #include <nlohmann/json.hpp>
@@ -18,6 +19,9 @@ co-simulation of power systems.
 /**
  * Abstract class for drop functions (part of the frozen model interface, see FunctionRegistry.h).
  * Any drop function is expected to have an apply(time_received) which returns 1 if the information is dropped, else 0.
+ * A function that decides from the message itself (its source, its identifier, its kind) overrides applyTo() as well
+ * and sets decides_from_message_ in its constructors, the default one included: an element then calls applyTo() for
+ * each message instead of apply() (drops()). An element with any other function makes the one call it always made.
  *
  * Composition rule: a message crossing a path survives if it survives every element, so the survival probability
  * of the path is the product of the survival probabilities of its elements (for independent elements).
@@ -27,6 +31,23 @@ class DropFunction {
         virtual ~DropFunction() = default;
 
         virtual bool apply(double time_received) = 0;
+
+        /**
+         * Returns 1 if the message is dropped, else 0, for a function that decides from the message (is_control: it is
+         * a control, else a measurement). By default the decision of apply(info.time_received).
+         */
+        virtual bool applyTo(const InformationReceived& info, bool is_control) {
+            (void) is_control;
+            return apply(info.time_received);
+        }
+
+        /** What an element calls for each message: applyTo() for a function that decides from the message, else apply(). */
+        bool drops(const InformationReceived& info, bool is_control) {
+            return decides_from_message_ ? applyTo(info, is_control) : apply(info.time_received);
+        }
+
+        /** True if the function decides from the message, not from its time alone (it is then called by applyTo()). */
+        bool decidesFromMessage() const { return decides_from_message_; }
 
         /**
          * Returns true if the drop function makes the node/link that it is applied to unavailable
@@ -51,6 +72,11 @@ class DropFunction {
         void serialize(Archive& ar) {
             ar();
         }
+
+    protected:
+        // Set by the constructors of a function that overrides applyTo(); not part of the dump, so the default
+        // constructor (used to load a dump) sets it too, or the function sets it when it is loaded.
+        bool decides_from_message_ = false;
 };
 SER20_REGISTER_TYPE(DropFunction);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(DropFunction);

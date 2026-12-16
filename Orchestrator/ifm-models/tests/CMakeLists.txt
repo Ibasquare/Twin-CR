@@ -131,3 +131,12 @@ gtest_discover_tests(ifm_test_element_contingencies TEST_PREFIX "ifm." PROPERTIE
 add_dependencies(ifm-tests ifm_test_element_contingencies)
 list(APPEND IFM_TEST_TARGETS ifm_test_element_contingencies)
 set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
+
+# 10. Drop functions that decide from the message, and the selective loss: on their own and on the elements of the core
+add_executable(ifm_test_selective_loss test_selective_loss.cpp ${MODELS_DIR}/Register.cpp)
+target_include_directories(ifm_test_selective_loss PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_selective_loss PRIVATE informationflowmodel tomlplusplus::tomlplusplus fmt::fmt-header-only GTest::gtest_main)
+gtest_discover_tests(ifm_test_selective_loss TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+add_dependencies(ifm-tests ifm_test_selective_loss)
+list(APPEND IFM_TEST_TARGETS ifm_test_selective_loss)
+set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)

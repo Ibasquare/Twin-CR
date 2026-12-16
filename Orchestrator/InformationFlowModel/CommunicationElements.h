@@ -25,6 +25,7 @@ co-simulation of power systems.
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <type_traits>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -170,7 +171,7 @@ class CommunicationElement {
         template <typename T>
         bool genericApply(T& info) {
             if (drop_function_) {
-                bool dropped = (*drop_function_)->apply(info.time_received);
+                bool dropped = (*drop_function_)->drops(info, std::is_base_of_v<ControlReceived, T>);
                 if (dropped) {
                     return 1;
                 }
