@@ -204,6 +204,78 @@ struct Pattern {
     }
 };
 
+/** Kinds of signal, as bits: a function selects a set of them. */
+inline constexpr uint32_t kAnalogue = 1, kStatus = 2, kControl = 4;
+
+/** Up to that many listed identifiers are compared as text; a longer list is looked up by hash. */
+inline constexpr size_t kComparedIdentifiers = 8;
+
+/** The kind of a message: analogue, status or control; 0 for the general interrogation, which is not a signal. */
+inline uint32_t kindOf(const InformationReceived& info, bool is_control) {
+    if (info.tase2_data) {
+        const auto type = info.tase2_data->signalisation_type;
+        if (type == tase2::SignalisationType::CG) return 0;  // the general interrogation is not a signal
+        if (!is_control && type == tase2::SignalisationType::TM) return kAnalogue;
+        if (!is_control && type == tase2::SignalisationType::TS) return kStatus;
+    }
+    if (is_control) return kControl;
+    return std::holds_alternative<double>(info.value.value) ? kAnalogue : kStatus;
+}
+
+/** The list 'key' of a description ("signals", "topics"): absent gives an empty list; 'owner' names the description in a refusal. */
+inline std::vector<Pattern> patternsOf(const nlohmann::json& config, const char* key, const char* what, const std::string& owner) {
+    const auto fail = [&owner](const std::string& text) { throw std::invalid_argument(owner + ": " + text); };
+    std::vector<Pattern> patterns;
+    if (!config.contains(key)) return patterns;
+    const nlohmann::json& list = config.at(key);
+    if (!list.is_array()) fail(std::string("'") + key + "' must be a list of " + what + " ('*' stands for any text)");
+    if (list.empty()) fail(std::string("'") + key + "' must not be empty: leave it out to select every signal");
+    for (const auto& entry : list) {
+        if (!entry.is_string()) fail(std::string("'") + key + "' must be a list of " + what + " ('*' stands for any text)");
+        const std::string text = entry.get<std::string>();
+        if (text.empty()) fail(std::string("an entry of '") + key + "' is empty");
+        patterns.push_back(Pattern::parse(text));
+    }
+    return patterns;
+}
+
+/**
+ * A long list of plain identifiers (more than kComparedIdentifiers) is looked up by hash instead of being compared one
+ * by one: its identifiers leave 'patterns' for the sorted 'hashes', and 'lengths' gets bit n for an identifier of n
+ * characters (63: or more).
+ */
+inline void hashLongList(std::vector<Pattern>& patterns, std::vector<uint64_t>& hashes, uint64_t& lengths) {
+    const size_t listed = static_cast<size_t>(std::count_if(patterns.begin(), patterns.end(), [](const Pattern& p) { return p.exact; }));
+    if (listed <= kComparedIdentifiers) return;
+    for (const auto& p : patterns) {
+        if (!p.exact) continue;
+        hashes.push_back(hashIdentifier(p.prefix));
+        lengths |= uint64_t{1} << std::min<size_t>(p.prefix.size(), 63);
+    }
+    std::sort(hashes.begin(), hashes.end());
+    patterns.erase(std::remove_if(patterns.begin(), patterns.end(), [](const Pattern& p) { return p.exact; }), patterns.end());
+}
+
+/**
+ * Whether a message passes "topics" and "signals" (each one when given). The topics are compared first; 'hash' is set
+ * (and 'hashed') when the identifier had to be hashed for the long list.
+ */
+inline bool selectedByText(const InformationReceived& info, const std::vector<Pattern>& topic_patterns, const std::vector<Pattern>& signal_patterns,
+                           const std::vector<uint64_t>& listed_hashes, uint64_t listed_lengths, uint64_t& hash, bool& hashed) {
+    if (!topic_patterns.empty()) {
+        bool topic = false;
+        for (const auto& p : topic_patterns) topic = topic || p.matches(info.topic);
+        if (!topic) return false;
+    }
+    if (signal_patterns.empty() && listed_hashes.empty()) return true;
+    for (const auto& p : signal_patterns)
+        if (p.matches(info.id)) return true;
+    if (listed_hashes.empty() || !((listed_lengths >> std::min<size_t>(info.id.size(), 63)) & 1)) return false;
+    hash = hashIdentifier(info.id);
+    hashed = true;
+    return std::binary_search(listed_hashes.begin(), listed_hashes.end(), hash);
+}
+
 /** What a function keeps for one selected signal. */
 struct SignalState {
     uint64_t key = 0;          // hash of the identifier
@@ -240,9 +312,9 @@ class IntegrityFunction: public CorruptionFunction {
         };
         enum class Credibility : int32_t { AsConfigured = 0, Credible = 1, NonCredible = 2 };
 
-        static constexpr uint32_t kAnalogue = 1, kStatus = 2, kControl = 4;
+        static constexpr uint32_t kAnalogue = integrity::kAnalogue, kStatus = integrity::kStatus, kControl = integrity::kControl;
         static constexpr double kForever = std::numeric_limits<double>::infinity();
-        static constexpr size_t kComparedIdentifiers = 8;  // up to that many listed identifiers are compared as text
+        static constexpr size_t kComparedIdentifiers = integrity::kComparedIdentifiers;
         static constexpr double kNonCredibleFactor = 2.0;  // a non-credible value is pushed to that many tolerances
 
         IntegrityFunction() = default;  // Default constructor needed for deserialization
@@ -355,21 +427,6 @@ class IntegrityFunction: public CorruptionFunction {
                 list.resize(list.size() - 2);
                 fail(owner, "unknown parameter '" + key + "' (" + list + ")");
             }
-        }
-
-        static std::vector<integrity::Pattern> patternsOf(const json& config, const char* key, const char* what, const std::string& owner) {
-            std::vector<integrity::Pattern> patterns;
-            if (!config.contains(key)) return patterns;
-            const json& list = config.at(key);
-            if (!list.is_array()) fail(owner, std::string("'") + key + "' must be a list of " + what + " ('*' stands for any text)");
-            if (list.empty()) fail(owner, std::string("'") + key + "' must not be empty: leave it out to select every signal");
-            for (const auto& entry : list) {
-                if (!entry.is_string()) fail(owner, std::string("'") + key + "' must be a list of " + what + " ('*' stands for any text)");
-                const std::string text = entry.get<std::string>();
-                if (text.empty()) fail(owner, std::string("an entry of '") + key + "' is empty");
-                patterns.push_back(integrity::Pattern::parse(text));
-            }
-            return patterns;
         }
 
         static const char* kindName(uint32_t kind) {
@@ -501,25 +558,15 @@ class IntegrityFunction: public CorruptionFunction {
                     kinds_ |= kind;
                 }
             }
-            signal_patterns_ = patternsOf(config, "signals", "identifiers", owner);
-            topic_patterns_ = patternsOf(config, "topics", "topics", owner);
+            signal_patterns_ = integrity::patternsOf(config, "signals", "identifiers", owner);
+            topic_patterns_ = integrity::patternsOf(config, "topics", "topics", owner);
             if (isStateEffect() && (kinds_ & kAnalogue)) {
                 // A state that travels as a real number is told from a measurement by its identifier only, and its valid
                 // positions by the declared range
                 if (signal_patterns_.empty()) fail(owner, "with kind 'analogue' give 'signals': the identifiers of the states that travel as real numbers");
                 needs_range = needs_both_bounds = true;
             }
-            // A long list of plain identifiers is looked up by hash instead of being compared one by one
-            const size_t listed = static_cast<size_t>(std::count_if(signal_patterns_.begin(), signal_patterns_.end(), [](const integrity::Pattern& p) { return p.exact; }));
-            if (listed > kComparedIdentifiers) {
-                for (const auto& p : signal_patterns_) {
-                    if (!p.exact) continue;
-                    listed_hashes_.push_back(integrity::hashIdentifier(p.prefix));
-                    listed_lengths_ |= uint64_t{1} << std::min<size_t>(p.prefix.size(), 63);
-                }
-                std::sort(listed_hashes_.begin(), listed_hashes_.end());
-                signal_patterns_.erase(std::remove_if(signal_patterns_.begin(), signal_patterns_.end(), [](const integrity::Pattern& p) { return p.exact; }), signal_patterns_.end());
-            }
+            integrity::hashLongList(signal_patterns_, listed_hashes_, listed_lengths_);
             selects_by_text_ = !signal_patterns_.empty() || !listed_hashes_.empty() || !topic_patterns_.empty();
             double share = 1.0;
             if (config.contains("share")) {
@@ -614,36 +661,14 @@ class IntegrityFunction: public CorruptionFunction {
 
         // --- Message path ------------------------------------------------------------------------------------------------
 
-        static uint32_t kindOf(const InformationReceived& info, bool is_control) {
-            if (info.tase2_data) {
-                const auto type = info.tase2_data->signalisation_type;
-                if (type == tase2::SignalisationType::CG) return 0;  // the general interrogation is not a signal
-                if (!is_control && type == tase2::SignalisationType::TM) return kAnalogue;
-                if (!is_control && type == tase2::SignalisationType::TS) return kStatus;
-            }
-            if (is_control) return kControl;
-            return std::holds_alternative<double>(info.value.value) ? kAnalogue : kStatus;
-        }
-
         bool selectedByText(const InformationReceived& info, uint64_t& hash, bool& hashed) const {
-            if (!topic_patterns_.empty()) {
-                bool topic = false;
-                for (const auto& p : topic_patterns_) topic = topic || p.matches(info.topic);
-                if (!topic) return false;
-            }
-            if (signal_patterns_.empty() && listed_hashes_.empty()) return true;
-            for (const auto& p : signal_patterns_)
-                if (p.matches(info.id)) return true;
-            if (listed_hashes_.empty() || !((listed_lengths_ >> std::min<size_t>(info.id.size(), 63)) & 1)) return false;
-            hash = integrity::hashIdentifier(info.id);
-            hashed = true;
-            return std::binary_search(listed_hashes_.begin(), listed_hashes_.end(), hash);
+            return integrity::selectedByText(info, topic_patterns_, signal_patterns_, listed_hashes_, listed_lengths_, hash, hashed);
         }
 
         void applyTo(InformationReceived& info, bool is_control) {
             const double t = info.time_received;
             if (!(t >= from_ && t < to_)) return;
-            const uint32_t kind = kindOf(info, is_control);
+            const uint32_t kind = integrity::kindOf(info, is_control);
             uint64_t hash = 0;
             bool hashed = false;
             if (!(kind & kinds_)) {
