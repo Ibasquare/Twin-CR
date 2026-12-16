@@ -78,8 +78,9 @@ trainer can send a short named pattern instead of restating a full model:
 ```
 
 Drop patterns are `failure` (including `major_router_failure`, `router_failure`, `node_failure`, `link_failure` and
-`outage` aliases), `flapping`, `packet_loss`, and `clear`. Queue patterns are `ddos`/`flood`,
-`degraded_capacity`, `latency`, and `clear`. `delay` and `duration` are relative to command activation.
+`outage` aliases), `flapping`, `periodic_outage`, `packet_loss`, and `clear`. Queue patterns are `ddos`/`flood`,
+`pulsed_flood`, `stall`, `degraded_capacity`, `latency`, and `clear`. `delay` and `duration` are relative to command
+activation. Section 7.2 of [the configuration reference](ifm_configuration.md) gives their parameters.
 
 Drop patterns layer over the existing loss/outage process and restore it when they end. Queue patterns preserve queue
 contents and restore nominal capacity or latency. Applying two queue patterns that change the same parameter uses the
