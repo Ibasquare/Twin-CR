@@ -37,6 +37,7 @@ travels for the propagation delay:
  "max_backlog_seconds": 2.0,
  "max_queue_bytes": 16000,
  "background_load": {"type": "ramp", "start": 40, "end": 50, "from": 0.0, "to": 1.5},
+ "pause": {"start": 70, "end": 80},
  "fluid_step": 0.01,
  "history_window": 60}
 ```
@@ -45,7 +46,7 @@ Give either `link_rate_bps` (with `message_size_bytes`, default 64) or `service_
 [ifm_stochastic_processes.md](ifm_stochastic_processes.md#23-delay-functions), e.g. `{"type": "exponential", "mean": 0.002}`).
 All other fields are optional. `background_load` is the offered work per second as a fraction of the capacity (1.5 =
 a flood at 150 %) and needs a single server; `relative_times` works as for the other functions, so a trainer can start
-a flood "now, ramping up over 10 s".
+a flood "now, ramping up over 10 s". `pause` stops the servers between two instants (section 1.8).
 
 ### 1.1. Order of arrivals
 
@@ -119,10 +120,22 @@ A flood that is stopped (`"background_load": null`) leaves its backlog in place,
 server rate. `get_link_characteristics` returns the description in effect after an in-place change, with absolute
 times. An update on an element without a queue is refused with an explicit message.
 
-While a contingency pattern acts on a queue, its description holds the values to come back to under `_nominal`, and
+While a contingency pattern acts on a queue, its description holds the values to come back to under `_nominal`,
 under `_added` the parameters the pattern had to add in order to change them (a `propagation_delay`, a
-`service_rate_factor`). The pattern `clear` removes both and leaves the description as it was before the first
-pattern.
+`service_rate_factor`), and under `_patterns` the patterns in force, each with its window and the parameters it sets.
+The pattern `clear` removes the three and leaves the description as it was before the first pattern.
+
+The state of the queue names the patterns in force, in the order in which they were sent, with the name that was
+sent:
+
+```json
+"patterns": [{"pattern": "ddos", "from": 100, "to": 160, "recovery": 5}, {"pattern": "stall", "from": 120, "to": 130}]
+```
+
+`from` and `to` are simulation times; a pattern without a `duration` has no `to`, and `recovery` is given when the
+pattern has one. A pattern is named from the command that sends it, also when it starts later (`delay`), until its
+end, or the end of its recovery. It leaves the list earlier when another pattern, or an `update` written by hand,
+sets every parameter it had set, and on `clear`. During a pause the state also gives its end as `paused_until`.
 
 ### 1.5. History kept in memory
 
@@ -169,7 +182,8 @@ No message is lost by the buffer in this mode; the drop function of the element 
 load far from the real one is visible.
 
 An element in steady state is simulated message by message from the command that sends it a flood (`background_load`,
-pattern `ddos`) or a reduced capacity (pattern `degraded_capacity`), also when the pattern starts later (`delay`). It
+pattern `ddos`), a reduced capacity (pattern `degraded_capacity`) or a pause (`pause`, pattern `stall`), also when the
+pattern starts later (`delay`). It
 goes back to the steady state when the pattern has ended, by a `clear` or by its own `duration`, and what it left in
 the queue has drained; the flood backlog and the history of the element are then released. A `latency` pattern only
 changes the propagation delay and keeps the element in steady state. A link rate or a `service_rate_factor` that
@@ -227,6 +241,58 @@ buffer: every message lost while the buffer is full in both; 105 %: mean delay 0
 The network generator writes both parameters on a whole network with `"steady_state": true`
 ([ifm_network_generator.md](ifm_network_generator.md)).
 
+### 1.8. Pause of the servers
+
+`"pause": {"start": t0, "end": t1}` stops every server of the queue from `t0` to `t1`, two simulation times
+(`relative_times` counts them from the command, section 1.4). The contingency pattern `stall` sets it
+([ifm_configuration.md, section 7.2](ifm_configuration.md#72-patterns)).
+
+- **Nothing is served during the pause.** A message that arrives waits in the buffer. A message in service when the
+  pause starts stops there and takes up after the end what was left of its service. No message leaves the servers in
+  between.
+- **From the end the queue is served at its capacity**, in the order of the arrivals: what was waiting when the pause
+  started, what arrived during it, then what arrives afterwards.
+- **The buffer holds what is in the element, not the wait for the end of the pause.** `max_backlog_seconds` and
+  `max_queue_bytes` count the work left to do ahead of a message plus its own service, `max_queue_messages` the
+  messages present. A message alone in the element is kept whenever it arrives, and a buffer of 0.71 s of work holds
+  0.71 s of work whatever the length of the pause.
+- **A background load keeps arriving.** During the pause its backlog follows *dB/dt = rho(t)* instead of
+  *rho(t) - 1* (section 1.2): a flood fills the buffer faster, and a load below the capacity, which makes no backlog
+  while the servers work, makes one. That backlog is served before the messages that arrived behind it.
+
+Example: a link of 570 kbit/s that carries 54 messages of 300 bytes per second (4.21 ms each) with a buffer of
+0.71 s, paused for 10 s. The buffer holds 168 messages, 0.707 s of work: it is full 3.1 s into the pause, the 372
+messages that arrive during the rest of it are lost, and the 168 leave in the 0.71 s that follow the end. The same
+with the buffer given as 50 587 bytes or as 168 messages.
+
+The queue follows the clock of its servers, which stops during a pause. The busy periods of the servers are kept in
+that clock: the work ahead of a message is read as without a pause, and the pauses that the message meets before its
+departure are added to its delay. A pause that no message can meet any more is taken out and the queue is then the
+same as one that never had a pause. A queue without a pause does none of this: the benchmark of section 3 gives it the
+same cost per message and the same delivery times to the last bit.
+
+With `coupling_step` a message meets the pause at the instant at which it meets a contingency (section 1.7): the
+messages sent at the end of a step that lies in the pause are held. Every message that meets the pause is counted in
+the buffer from the same instant of the schedule, whatever its place in the stream of the element, so the buffer holds
+the same number of messages as without `coupling_step`, to one or two messages.
+
+An element in steady state (section 1.7) is simulated from the command that brings the pause until what was held has
+left, then goes back to its steady state and keeps nothing of the pause.
+
+**A delivery time that the queue has given does not move.** Two cases follow from it:
+
+- A message that the element processed before it received the pause keeps its delivery time, also when that time
+  falls in the pause. Its work stays ahead of what arrives during the pause.
+- A pause can be ended early, by `"pause": null` in an `update` or by the pattern `clear`. The servers work again
+  from that instant, first on what the element holds, then on what arrives. The messages that were held when the pause
+  was ended keep the delivery time they were given for its first end: they reach the next element then, after
+  messages that arrived behind them. The queue counts their work from the instant the pause is ended, so the delays of
+  the messages that follow are those of a queue that started again at that instant.
+
+A description has one pause. A new one sent while a pause is in progress ends it at the command and starts at its own
+`start`, or at the command when `start` is earlier. `state()` gives `paused_until` during a pause, and `busy_until` is
+then the instant at which the servers will have done the work they hold.
+
 ## 2. Validation
 
 `Orchestrator/ifm-models/tests/test_queueing.cpp` (fixed seeds):
@@ -274,6 +340,17 @@ The network generator writes both parameters on a whole network with `"steady_st
 | Reduced capacity on a service time | fixed service, factor 0.5 and 0.25, `clear`; exponential service at half capacity | computed delays; M/M/1 sojourn | 1e-12; 12 % |
 | Description after a `clear` | six queues, one to three patterns each, then `clear` | the description before the first pattern | exact |
 | Dump/restore | in steady state, across a change of mode, with spread arrivals in the middle of a step during a flood | identical trajectory | exact |
+| Clock of the servers | two pauses; time lost, instant at which work is done, place of a message, with and without spread arrivals; 70 chunks of busy periods and of ranked instants set forward | computed values; the same answers later | exact; 1e-9 |
+| Pause, buffer | 54 messages per second of 300 bytes on 570 kbit/s, pause of 10 s, buffer of 0.71 s given in seconds, in bytes and in messages | plain event-driven server: 168 messages held, the rest lost, delivered from the end on | 1e-9; exact loss decisions |
+| Pause, service | message in service at the start; pause shorter than a service; three servers; message processed before the pause was known | plain event-driven server; computed delivery times | 1e-9 |
+| Pause, out-of-order arrivals | 2000 messages, every other one 0.4 s late, around a pause of 3 s | plain schedule with the pause reserved as a busy period | 1e-9 |
+| Pause under a flood | 80 % of the capacity, pause of 5 s that ends while the flood is still in force, 3 s buffer; start between two steps of the integration | backlog 0.8 s per second of pause, full buffer, drained at 0.2 s per second | 1e-9; one step of the integration |
+| Pause ended early | `"pause": null` in the middle; a pause replaced; a pause not started given up | servers busy from that instant with what was held; computed delays | 1e-9 |
+| After a pause | 7000 Poisson arrivals, exponential service, pause of 3 s | the same queue without a pause, once what was held has left; nothing kept | 1e-9 |
+| Pause, history | 60 s of pause at 1000 messages/s with a 500-message buffer; out-of-order arrivals around two pauses with and without forgetting | at most 2500 entries kept; same delivery times | exact; 1e-9 |
+| Pause, spread arrivals | the link above with `coupling_step`, 20 seeds | no loss before, 168 messages held to within 2, every message lost while the buffer is full; each held message leaves after the end, behind the work ahead of it | 3 services |
+| Pause, steady state | declared load on the link above, in batches and with spread arrivals | simulated from the command, back to the steady state after the drain, nothing kept | closed-form mean within 5 % afterwards |
+| Pause, dump/restore | in the middle of a pause under a flood with a message buffer; in the middle of a step and of a pause with spread arrivals | identical trajectory and state | exact |
 
 Cost per message on one element, one core (`bench_functions`, AMD Ryzen 9 9900X VM): 37 ns with a link rate, 65 ns
 with an exponential service and a message buffer, 42 ns with a fluid flood, 61 ns with out-of-order arrivals.
@@ -312,8 +389,15 @@ every message.
 | tree, every RTU and ARP link simulated with spread arrivals | 0.034 | 69 | 20 MB |
 | tree, every RTU and ARP link in steady state | 0.015 | 30 | 0.1 MB |
 | same, 600 RTU links flooded by live command and simulated meanwhile | 0.015 | 31 | 5 MB |
+| star, 2 s buffer, 600 links stalled for 10 s by live command | 0.008 | 16 | 1 MB |
+| tree, steady state, 600 RTU links stalled for 10 s by live command and simulated meanwhile | 0.017 | 33 | 1 MB |
+| tree, spread arrivals, 600 RTU links stalled for 10 s by live command | 0.034 | 67 | 20 MB |
 
 A live command costs about 3 microseconds per link (600 links flooded in under 2 ms).
+
+A pause (section 1.8) costs nothing to the queues that have none: the test of the pause is made only by a queue that
+has a background load, where it replaces nothing, and the rows above that have no stall give the same delivery times
+to the last bit as before the pause existed. A stalled link costs what a flooded link costs.
 
 A queue in steady state costs one random draw per message, about half of a scheduled queue on the tree, and keeps
 no history; what a flood left is released once drained. The cost of a network then grows with the number of elements under a contingency, not with its size.
@@ -387,6 +471,11 @@ which are refused.
 - A fluid background below capacity creates no waiting; stochastic cross traffic is not modelled yet (a Poisson
   background generator would add it at a cost proportional to its rate).
 - A live change that removes a server drops the messages scheduled on it.
+- A delivery time that a queue has given does not move (section 1.8). A pause that is ended early serves again from
+  that instant, but the messages held at that instant are delivered at the end that the pause had when they arrived,
+  after messages that arrived behind them. Delivering them from the instant the pause is ended needs the core to hold
+  the messages of an element and to ask the delay function again when its description changes.
+- A queue has one pause at a time, and a pause stops every server: one server out of several cannot be paused alone.
 - `max_queue_bytes` needs a constant link rate.
 - A network-calculus bound checker is not implemented. The steady state of a whole cyber configuration is computed by
   the network generator for a tree with one sink.

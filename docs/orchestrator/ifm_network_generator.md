@@ -83,7 +83,8 @@ Drop patterns are `failure` (including `major_router_failure`, `router_failure`,
 activation. Section 7.2 of [the configuration reference](ifm_configuration.md) gives their parameters.
 
 Drop patterns layer over the existing loss/outage process and restore it when they end. Queue patterns preserve queue
-contents and restore nominal capacity or latency. Applying two queue patterns that change the same parameter uses the
+contents and restore nominal capacity or latency. Queue patterns that change different parameters act together (a
+`stall` during a `ddos`, a `latency` with either). Applying two queue patterns that change the same parameter uses the
 most recently applied schedule; use `clear` before replacing a long-running pattern when that ordering is not wanted.
 A DDoS pattern controls `background_load`; do not combine it with a separately configured background-load trajectory
 unless replacing that trajectory is intended.

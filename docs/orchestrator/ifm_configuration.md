@@ -97,9 +97,10 @@ Give either `link_rate_bps` or `service_time`.
 | `max_queue_bytes` | unlimited | the same buffer in bytes (constant link rate) |
 | `max_queue_messages` | unlimited | buffer in number of messages, waiting or in service |
 | `background_load` | none | load not made of simulated messages (cross traffic, flood), as a fraction of the capacity; single server |
+| `pause` | none | `{"start": t0, "end": t1}`, two simulation times: the servers serve nothing in between, what arrives waits in the buffer and is served from `t1` on |
 | `fluid_step` | 0.01 | integration step of the background load |
 | `history_window` | 60 | seconds of history kept |
-| `offered_messages_per_second` | none | declared load: the delays are drawn from the steady state of the queue while no flood or reduced capacity acts on it |
+| `offered_messages_per_second` | none | declared load: the delays are drawn from the steady state of the queue while no flood, reduced capacity or pause acts on it |
 | `coupling_step` | none | period of the orchestrator in seconds: when the queue is simulated, the arrivals of a step are spread over it |
 | `update` | false | in a command: change only the listed parameters of the existing queue (`null` removes one) |
 | `reset` | false | in a command: start again from an empty queue |
@@ -357,7 +358,7 @@ until cleared) are in seconds from the moment the command takes effect.
 | `drop_function` | `packet_loss` | `rate` (mandatory, in ]0, 1]), `mean_burst` | random or bursty loss |
 | `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5), `recovery` | background load of the queue, as a multiple of its capacity; single server |
 | `delay_function` | `pulsed_flood` (alias `pulsed_ddos`) | `period` (mandatory), `duty` (default 0.5), `intensity` (default 3), `ramp` (default 0) | background load of the queue in bursts: `intensity` times its capacity for a share `duty` of every `period`; single server |
-| `delay_function` | `stall` | `duration` (mandatory) | the queue forwards nothing, keeps what it receives and delivers it from the end on |
+| `delay_function` | `stall` | `duration` (mandatory) | the servers of the queue pause: it forwards nothing, keeps what its buffer holds and delivers it from the end on |
 | `delay_function` | `degraded_capacity` | `factor` (mandatory), `extra_delay`, `recovery` | link rate multiplied by `factor`, or service rate for a queue described by `service_time` |
 | `delay_function` | `latency` | `extra_delay` (mandatory), `recovery` | added propagation delay |
 | either | `clear` | | removes the patterns of the element |
@@ -371,6 +372,17 @@ A drop pattern is laid over the drop function of the element and gives it back w
 the queue of the element and is refused on an element without a queue. It changes some parameters of the queue and
 gives them back when it ends or is cleared: the link rate, the propagation delay, or the background load of the queue
 itself. These must then be constants in the description of the queue.
+
+Each delay pattern sets its own parameter of the queue: `ddos` and `pulsed_flood` the background load, `stall` the
+pause of the servers, `degraded_capacity` the rate (and the propagation delay with `extra_delay`), `latency` the
+propagation delay. Patterns that set different parameters are in force together, each with its own window: a `stall`
+during a `ddos` holds the messages while the flood keeps filling the buffer. A pattern takes the place of an earlier
+one that sets the same parameter. The state of a queue names the patterns in force with their windows, in simulation
+time, from the command that sends them until they are over:
+
+```json
+"patterns": [{"pattern": "ddos", "from": 100, "to": 160}, {"pattern": "stall", "from": 120, "to": 130}]
+```
 
 While a drop pattern is on an element, `get_node_characteristics` and `get_link_characteristics` return the pattern as
 its `drop_function`, with the description of the function it is laid over under `over`. After `clear`, they return
@@ -395,8 +407,8 @@ slow ramp with a plateau is a `ddos` with a long `ramp`.
 `ramp` seconds, at most the length of a burst. The queue fills during a burst and drains during a gap, so messages are
 delayed or lost in waves. With a `duration` the last burst is cut at the end, and at most 1000 bursts fit. Without a
 `duration` the bursts repeat until `clear`, and a `delay` is refused. A burst and a gap last at least the `fluid_step`
-of the queue. `ddos` and `pulsed_flood` both set the background load of the queue: the one sent last replaces the
-other.
+of the queue. `ddos` and `pulsed_flood` both set the background load of the queue: the one sent last takes the place
+of the other.
 
 `recovery` (seconds, default 0) is the time that `ddos`, `degraded_capacity` and `latency` take to come back to normal
 after their `duration`: the load of the flood, the rate of the queue and the added delay go back linearly over that
@@ -404,23 +416,35 @@ time instead of at once, as with a router that reconverges or a link that renego
 still restores the element at once. On a queue in steady state the element stays simulated until the load or the rate
 is back.
 
-`stall` is an interruption with buffering. For `duration` seconds no message leaves the element, and the messages
-that arrive wait in its queue. From the end of the stall they are served in their order, at the rate of the queue,
-ahead of the messages that arrive then. `failure` loses every message instead, and `latency` delays each message by
-the same time. What the buffer of the queue cannot keep is lost:
+`stall` is an interruption with buffering: the servers of the queue pause for `duration` seconds. No message leaves
+the element, the messages that arrive wait in its queue, and a message in service when the stall starts is finished
+after its end. From the end they are served in their order, at the rate of the queue, ahead of the messages that
+arrive then. `failure` loses every message instead, and `latency` delays each message by the same time. What the
+buffer of the queue cannot hold is lost. The buffer counts what the element holds, not the wait for the end of the
+stall:
 
-- with `max_queue_messages`, the messages beyond that number;
-- with `max_backlog_seconds` or `max_queue_bytes`, a message for which the wait until the end of the stall, added to
-  the work queued ahead of it, exceeds the buffer. A stall longer than such a buffer loses what arrives more than the
-  buffer before its end;
-- without a buffer limit, nothing.
+- with `max_queue_messages`, the messages beyond that number are lost;
+- with `max_backlog_seconds` or `max_queue_bytes`, a message is lost when the work held ahead of it plus its own
+  service exceeds the buffer. A link of 570 kbit/s with messages of 300 bytes and a buffer of 0.71 s holds 168
+  messages: at 54 messages per second it is full 3.1 s into the stall, loses what arrives then, and delivers the 168
+  within 0.71 s of the end;
+- without a buffer limit, nothing is lost.
 
-A message that is still being served when the stall starts, or that arrives in its first two `fluid_step`s, comes out
-at its end without being served again. A message that the element processed before it received the command keeps its
-delivery time. A stall cannot be shortened: `clear` removes the pattern, but the messages held keep their delivery time
-and the next ones wait behind them. `stall` needs a queue with one server and a `duration` of at least two
-`fluid_step`s. It sets the background load and the propagation delay of the queue, so it replaces a `ddos`, a
-`pulsed_flood` or a `latency` on the same element.
+A stall works on a queue with any number of servers, which all pause, and with any `duration`. A flood in force
+during the stall (`ddos`, `pulsed_flood`) keeps arriving: its backlog grows faster, fills the buffer, and is served
+from the end before the messages behind it. A `stall` sent during a stall takes its place: the first one ends at the
+command.
+
+`clear` ends a stall at once: the servers work again from that instant, first on what the element holds. The delivery
+time of a message is fixed when the element processes it, so the messages already held at the `clear` are delivered
+at the end that the stall had, after the messages that arrived behind them; the delays of the messages that follow
+the `clear` are those of a queue that started again at that instant. For the same reason a message that the element
+processed before it received the stall keeps its delivery time. During a stall the state of the queue gives its end
+as `paused_until`.
+
+On a queue in steady state the element is simulated from the command until what the stall held has left. With
+`coupling_step` the messages that a step sends at its end are held when that step lies in the stall
+([ifm_queueing.md, section 1.8](ifm_queueing.md#18-pause-of-the-servers)).
 
 Details: [ifm_network_generator.md](ifm_network_generator.md#game-master-contingency-patterns).
 

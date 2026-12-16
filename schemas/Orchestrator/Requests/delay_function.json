@@ -185,6 +185,25 @@
               "exclusiveMinimum": 0,
               "default": 0.01
             },
+            "pause": {
+              "type": "object",
+              "description": "Every server stops between two simulation times (counted from the command with \"relative_times\")",
+              "properties": {
+                "start": {
+                  "type": "number",
+                  "description": "Start of the pause (s)"
+                },
+                "end": {
+                  "type": "number",
+                  "description": "End of the pause (s)"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "additionalProperties": false
+            },
             "history_window": {
               "type": "number",
               "description": "How long the past of the queue is kept (s), when the send times of the messages do not bound it",
@@ -331,6 +350,25 @@
               "description": "Time step of the background load (s)",
               "exclusiveMinimum": 0,
               "default": 0.01
+            },
+            "pause": {
+              "type": "object",
+              "description": "Every server stops between two simulation times (counted from the command with \"relative_times\")",
+              "properties": {
+                "start": {
+                  "type": "number",
+                  "description": "Start of the pause (s)"
+                },
+                "end": {
+                  "type": "number",
+                  "description": "End of the pause (s)"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "additionalProperties": false
             },
             "history_window": {
               "type": "number",
@@ -586,6 +624,28 @@
               ],
               "description": "Time step of the background load (s); null removes it",
               "exclusiveMinimum": 0
+            },
+            "pause": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Every server stops between two simulation times (counted from the command with \"relative_times\"); null ends a pause",
+              "properties": {
+                "start": {
+                  "type": "number",
+                  "description": "Start of the pause (s)"
+                },
+                "end": {
+                  "type": "number",
+                  "description": "End of the pause (s)"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "additionalProperties": false
             },
             "history_window": {
               "type": [
