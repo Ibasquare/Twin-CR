@@ -624,3 +624,110 @@ TEST(Stall, InvalidParametersAreRefusedWithWhatToWrite) {
     EXPECT_TRUE(contains(refusal(pattern("stall", {{"duration", 5}}), true), "send it as \"delay_function\""));
     EXPECT_EQ(refusal(pattern("stall", {{"duration", 5}}), false, {{"type", "queue"}, {"service_time", 0.01}}), "");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Outage on a schedule
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(PeriodicOutage, ExpandsToAnOutageProcessWithFixedDurations) {
+    // Sent at t = 100: from t = 105, out of service 2 s every 10 s, three times
+    const DropPattern p = expandDropPattern(pattern("periodic_outage", {{"down", 2}, {"period", 10}, {"cycles", 3}, {"delay", 5}}), 100.0);
+    EXPECT_EQ(p.function, json({{"type", "outage_repair"}, {"first_transition_at", 105.0},
+                                {"up_duration", {{"type", "fixed"}, {"value", 8.0}}}, {"down_duration", {{"type", "fixed"}, {"value", 2.0}}}}));
+    EXPECT_DOUBLE_EQ(p.from, 105.0);
+    EXPECT_DOUBLE_EQ(p.to, 127.0);   // the end of the third outage
+    // With a duration instead of a number of cycles, and with neither: until cleared
+    EXPECT_DOUBLE_EQ(expandDropPattern(pattern("periodic_outage", {{"down", 2}, {"period", 10}, {"duration", 25}}), 100.0).to, 125.0);
+    EXPECT_FALSE(std::isfinite(expandDropPattern(pattern("periodic_outage", {{"down", 2}, {"period", 10}}), 100.0).to));
+}
+
+TEST(PeriodicOutage, IsOutOfServiceOnScheduleAndReportsIt) {
+    auto base = makeDrop({{"type", "random"}, {"value", 0.0}});
+    auto outage = makeDrop(pattern("periodic_outage", {{"down", 2}, {"period", 10}, {"cycles", 3}, {"delay", 5}}), 100.0, base);
+    EXPECT_FALSE(outage->makesUnavailable());
+    // The element follows the availability: every change is announced and takes place at its instant
+    double t = 100.0;
+    for (const double start : {105.0, 115.0, 125.0}) {
+        EXPECT_DOUBLE_EQ(outage->nextAvailabilityTransition(t), start);
+        EXPECT_FALSE(outage->apply(start - 0.001));
+        EXPECT_FALSE(outage->availableAt(start));
+        EXPECT_TRUE(outage->makesUnavailable());
+        EXPECT_TRUE(outage->apply(start));
+        EXPECT_TRUE(outage->apply(start + 1.999));
+        EXPECT_DOUBLE_EQ(outage->nextAvailabilityTransition(start), start + 2.0);
+        EXPECT_TRUE(outage->availableAt(start + 2.0));
+        EXPECT_FALSE(outage->makesUnavailable());
+        EXPECT_FALSE(outage->apply(start + 2.0));
+        EXPECT_FALSE(outage->apply(start + 5.0));
+        t = start + 2.0;
+    }
+    EXPECT_FALSE(std::isfinite(outage->nextAvailabilityTransition(127.0)));   // no fourth outage
+    for (int i = 0; i < 300; i++) EXPECT_FALSE(outage->apply(127.0 + i * 0.1));
+    const json state = outage->state(110.0);
+    EXPECT_EQ(state.at("pattern"), "periodic_outage");
+    EXPECT_EQ(state.at("from"), 105.0);
+    EXPECT_EQ(state.at("to"), 127.0);
+    // "clear" gives the element its own function back, the very same object
+    EXPECT_EQ(makeDrop(pattern("clear"), 110.0, outage), base);
+}
+
+TEST(PeriodicOutage, MessagesOutOfOrderSeeTheSameSchedule) {
+    auto in_order = makeDrop(pattern("periodic_outage", {{"down", 0.3}, {"period", 1.1}}), 50.0, nullptr);
+    auto shuffled = makeDrop(pattern("periodic_outage", {{"down", 0.3}, {"period", 1.1}}), 50.0, nullptr);
+    EXPECT_TRUE(in_order->makesUnavailable() || !in_order->availableAt(50.0));   // starts out of service at once
+    std::vector<bool> expected;
+    for (int i = 0; i < 4000; i++) {
+        const double t = 50.0 + i * 0.01 + 0.005;
+        const bool lost = in_order->apply(t);
+        expected.push_back(lost);
+        ASSERT_EQ(lost, std::fmod(t - 50.0, 1.1) < 0.3) << t;   // without an end: every 1.1 s, for 0.3 s
+    }
+    // The same instants by blocks of 100 taken backwards: a message delayed upstream arrives behind a later one
+    for (int block = 0; block < 40; block++)
+        for (int i = 99; i >= 0; i--) ASSERT_EQ(shuffled->apply(50.0 + (block * 100 + i) * 0.01 + 0.005), expected[block * 100 + i]) << block << " " << i;
+    // Far later it still follows the schedule
+    EXPECT_TRUE(in_order->apply(50.0 + 1.1 * 5000 + 0.15));
+    EXPECT_FALSE(in_order->apply(50.0 + 1.1 * 5000 + 0.7));
+}
+
+TEST(PeriodicOutage, LaysOverTheLossOfTheElementAndADurationCutsIt) {
+    auto base = makeDrop({{"type", "random"}, {"value", 0.25}});
+    // 4 s out of service every 10 s, cut after 26 s: the third outage lasts 2 s
+    auto outage = makeDrop(pattern("periodic_outage", {{"down", 4}, {"period", 10}, {"duration", 26}}), 0.0, base);
+    int lost_down = 0, lost_up = 0, lost_after = 0;
+    for (int i = 0; i < 26000; i++) {
+        const double t = i * 0.001;
+        (std::fmod(t, 10.0) < 4.0 ? lost_down : lost_up) += outage->apply(t);
+    }
+    for (int i = 0; i < 4000; i++) lost_after += outage->apply(26.0 + i * 0.001);
+    EXPECT_EQ(lost_down, 12000);
+    EXPECT_NEAR(lost_up / 14000.0, 0.25, 0.02);       // the loss of the element itself carries on in between
+    EXPECT_NEAR(lost_after / 4000.0, 0.25, 0.03);     // and the rest of the third outage does not take place
+    EXPECT_TRUE(outage->availableAt(26.0));
+}
+
+TEST(PeriodicOutage, DumpAndRestoreInTheMiddleContinuesIdentically) {
+    auto base = makeDrop({{"type", "gilbert_elliott"}, {"mean_good_duration", 5.0}, {"mean_bad_duration", 0.5}});
+    auto a = makeDrop(pattern("periodic_outage", {{"down", 1.5}, {"period", 4}, {"cycles", 20}}), 10.0, base);
+    for (int i = 1000; i < 3000; i++) a->apply(i * 0.01);
+    auto b = loadFromString<std::shared_ptr<DropFunction>>(saveToString(a));
+    for (int i = 3000; i < 12000; i++) {
+        ASSERT_EQ(a->apply(i * 0.01), b->apply(i * 0.01)) << i;
+        ASSERT_EQ(a->nextAvailabilityTransition(i * 0.01), b->nextAvailabilityTransition(i * 0.01)) << i;
+        ASSERT_EQ(a->availableAt(i * 0.01), b->availableAt(i * 0.01)) << i;
+    }
+    EXPECT_EQ(a->state(120.0), b->state(120.0));
+}
+
+TEST(PeriodicOutage, InvalidParametersAreRefusedWithWhatToWrite) {
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"period", 10}}), true), "give 'down'"));
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 2}}), true), "'period'"));
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 10}, {"period", 10}}), true), "'down' must be shorter than 'period'"));
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 0}, {"period", 10}}), true), "at least"));
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 2}, {"period", 10}, {"cycles", 0}}), true), "'cycles'"));
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 2}, {"period", 10}, {"cycles", 2.5}}), true), "'cycles'"));
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 2}, {"period", 10}, {"cycles", 3}, {"duration", 30}}), true), "not both"));
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 2}, {"period", 10}, {"mean_up", 3}}), true), "unknown parameter 'mean_up' (delay, duration, down, period, cycles)"));
+    EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 2}, {"period", 10}})), "send it as \"drop_function\""));
+    EXPECT_TRUE(contains(refusal(pattern("meteor"), true), "periodic_outage"));   // the list of an unknown pattern names it
+}

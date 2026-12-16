@@ -10,6 +10,7 @@ co-simulation of power systems.
 #define IFM_CONTINGENCY_PATTERNS_H
 
 #include "DropFunctions.h"
+#include "StochasticProcesses.h"
 
 #include <nlohmann/json.hpp>
 #include <ser20/types/memory.hpp>
@@ -47,6 +48,8 @@ co-simulation of power systems.
  *                  major_router_failure, node_failure, link_failure, outage.
  *   flapping       unstable equipment: alternates out of service and in service, exponential durations of means
  *                  'mean_down' (default 5 s) and 'mean_up' (default 20 s), starting out of service.
+ *   periodic_outage  an outage that returns on a schedule: out of service for 'down' seconds at the start of every
+ *                  'period', for a number of 'cycles' or a 'duration' (a fault that comes back, a periodic jammer).
  *   packet_loss    a share 'rate' of the messages is lost; with 'mean_burst' (seconds) the losses come in bursts of
  *                  that mean length (Gilbert-Elliott) with the same average rate.
  *   clear          ends every drop pattern on the element.
@@ -103,7 +106,7 @@ inline std::pair<double, double> windowOf(const nlohmann::json& pattern, const s
 
 inline bool isDropPattern(const std::string& name) {
     return name == "failure" || name == "router_failure" || name == "major_router_failure" || name == "node_failure" || name == "link_failure" || name == "outage" ||
-           name == "flapping" || name == "packet_loss";
+           name == "flapping" || name == "periodic_outage" || name == "packet_loss";
 }
 
 inline bool isQueuePattern(const std::string& name) {
@@ -144,6 +147,24 @@ inline DropPattern expandDropPattern(const nlohmann::json& pattern, double now) 
         if (!(up > 0) || !(down > 0)) throw std::invalid_argument("Pattern 'flapping': 'mean_up' and 'mean_down' must be positive");
         p.function = {{"type", "outage_repair"}, {"first_transition_at", p.from},
                       {"up_duration", {{"type", "exponential"}, {"mean", up}}}, {"down_duration", {{"type", "exponential"}, {"mean", down}}}};
+    } else if (p.name == "periodic_outage") {
+        patterns::checkKeys(pattern, p.name, {"down", "period", "cycles"});
+        if (!pattern.contains("down") || !pattern.contains("period"))
+            throw std::invalid_argument("Pattern 'periodic_outage': give 'down' (seconds out of service in each period) and 'period' (seconds between the starts of two outages)");
+        const double down = pattern.at("down").get<double>(), period = pattern.at("period").get<double>();
+        if (!(down < period)) throw std::invalid_argument("Pattern 'periodic_outage': 'down' must be shorter than 'period'");
+        const double shortest = TwoStateTrajectory::kMinSojourn;  // of a time in or out of service
+        if (!(down >= shortest) || !(period - down >= shortest))
+            throw std::invalid_argument("Pattern 'periodic_outage': 'down' and the time in service ('period' - 'down') must be at least " + std::to_string(shortest) + " s");
+        if (pattern.contains("cycles")) {
+            if (pattern.contains("duration")) throw std::invalid_argument("Pattern 'periodic_outage': give 'cycles' or 'duration', not both");
+            const double cycles = pattern.at("cycles").get<double>();
+            if (!(cycles >= 1) || cycles != std::floor(cycles)) throw std::invalid_argument("Pattern 'periodic_outage': 'cycles' (number of outages) must be a whole number, at least 1");
+            p.to = p.from + (cycles - 1) * period + down;  // the end of the last outage
+        }
+        // The outage process of the model with constant durations: no random draw, the element is reported unavailable
+        p.function = {{"type", "outage_repair"}, {"first_transition_at", p.from},
+                      {"up_duration", {{"type", "fixed"}, {"value", period - down}}}, {"down_duration", {{"type", "fixed"}, {"value", down}}}};
     } else if (p.name == "packet_loss") {
         patterns::checkKeys(pattern, p.name, {"rate", "mean_burst"});
         if (!pattern.contains("rate")) throw std::invalid_argument("Pattern 'packet_loss': give the 'rate' of lost messages, between 0 and 1");
@@ -161,7 +182,7 @@ inline DropPattern expandDropPattern(const nlohmann::json& pattern, double now) 
     } else if (patterns::isQueuePattern(p.name)) {
         throw std::invalid_argument("Pattern '" + p.name + "' acts on the queue of an element: send it as \"delay_function\", not \"drop_function\"");
     } else {
-        throw std::invalid_argument("Unknown drop pattern '" + p.name + "' (failure, flapping, packet_loss, clear)");
+        throw std::invalid_argument("Unknown drop pattern '" + p.name + "' (failure, flapping, periodic_outage, packet_loss, clear)");
     }
     return p;
 }

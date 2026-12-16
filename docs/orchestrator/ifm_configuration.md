@@ -188,6 +188,7 @@ until cleared) are in seconds from the moment the command takes effect.
 |---|---|---|---|
 | `drop_function` | `failure` (aliases `router_failure`, `major_router_failure`, `node_failure`, `link_failure`, `outage`) | | every message lost, element unavailable |
 | `drop_function` | `flapping` | `mean_up` (default 20), `mean_down` (default 5) | alternating outages |
+| `drop_function` | `periodic_outage` | `down`, `period` (mandatory), `cycles` | out of service for `down` seconds at the start of every `period`, element unavailable meanwhile |
 | `drop_function` | `packet_loss` | `rate` (mandatory, in ]0, 1]), `mean_burst` | random or bursty loss |
 | `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5) | background load of the queue, as a multiple of its capacity; single server |
 | `delay_function` | `pulsed_flood` (alias `pulsed_ddos`) | `period` (mandatory), `duty` (default 0.5), `intensity` (default 3), `ramp` (default 0) | background load of the queue in bursts: `intensity` times its capacity for a share `duty` of every `period`; single server |
@@ -217,6 +218,10 @@ is left as it is.
 ```json
 {"command": "clear_network_contingencies"}
 ```
+
+`periodic_outage` is an outage that returns on a schedule, where `flapping` draws its times in and out of service at
+random. It ends after `cycles` outages, or after `duration` (the outage in progress is cut; giving both is refused), or
+at `clear`. The element is reported unavailable during each outage, so a general interrogation follows each return.
 
 `ddos` rises to its `intensity` over `ramp` seconds, at most half of its `duration`, stays there, and ends at once: a
 slow ramp with a plateau is a `ddos` with a long `ramp`.

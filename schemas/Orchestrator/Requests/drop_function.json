@@ -279,6 +279,59 @@
         },
         {
           "type": "object",
+          "description": "The element is out of service for \"down\" at the start of every \"period\", for \"cycles\" periods or \"duration\"",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "periodic_outage"
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if neither it nor \"cycles\" is given",
+              "exclusiveMinimum": 0
+            },
+            "down": {
+              "type": "number",
+              "description": "Duration out of service in each period (s)",
+              "exclusiveMinimum": 0
+            },
+            "period": {
+              "type": "number",
+              "description": "Period of the outages (s)",
+              "exclusiveMinimum": 0
+            },
+            "cycles": {
+              "type": "integer",
+              "description": "Number of periods, instead of \"duration\"",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "type",
+            "pattern",
+            "down",
+            "period"
+          ],
+          "not": {
+            "required": [
+              "cycles",
+              "duration"
+            ]
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "The element alternates out of service and in service, starting out of service",
           "properties": {
             "type": {
