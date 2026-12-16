@@ -195,7 +195,8 @@ leaves the element after the end of the window is not falsified, even if it ente
 
 A message that an effect cannot act on is left as it is: a boolean for `bias`, `gain`, `drift`, `noise`, `spikes` and
 `out_of_range`; a real value that is not a status for `wrong_state` and `invalid_state`; a boolean for
-`invalid_state`; a message without quality information for `quality`. An integer value stays an integer: the result
+`invalid_state`; a message without quality information for `quality`; a message whose validity is already `invalid` for
+`quality` with `"questionable"`. An integer value stays an integer: the result
 is rounded. `likelihood` is not a parameter of the integrity functions, and a parameter that is not listed here is
 refused.
 

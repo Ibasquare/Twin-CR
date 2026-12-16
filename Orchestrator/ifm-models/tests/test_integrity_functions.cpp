@@ -1546,3 +1546,56 @@ TEST(Credibility, AnIntegerControlIsANumberNotAState) {
     EXPECT_EQ(throughControl(*on_bool, "ORDER", Value(true), 0.0), 1.0);
     EXPECT_EQ(on_bool->state(0.0)["left_unchanged"]["no_non_credible_value"], 1);
 }
+
+// A message that already fails the check for its validity is not made to pass it
+TEST(IntegrityEffect, QuestionableNeverReplacesInvalid) {
+    auto suspect = make({{"type", "quality"}, {"validity", "questionable"}});
+    auto invalid = measurement("A", Value(1.0), 0.0, tagged(TM, tase2::QUALITY_VALIDITY_INVALID));
+    suspect->apply(invalid);
+    EXPECT_EQ(invalid.tase2_data->validity, tase2::QUALITY_VALIDITY_INVALID);
+    json state = suspect->state(0.0);
+    EXPECT_EQ(state["corrupted"], 0);
+    EXPECT_EQ(state["left_unchanged"]["not_applicable"], 1);
+    // Every other validity becomes questionable
+    for (int validity : {tase2::QUALITY_VALIDITY_GOOD, tase2::QUALITY_VALIDITY_RESERVED}) {
+        auto m = measurement("A", Value(1.0), 0.0, tagged(TM, validity));
+        suspect->apply(m);
+        EXPECT_EQ(m.tase2_data->validity, tase2::QUALITY_VALIDITY_QUESTIONABLE);
+    }
+    EXPECT_EQ(suspect->state(0.0)["corrupted"], 2);
+    // "invalid" replaces a questionable one
+    auto worse = make({{"type", "quality"}, {"validity", "invalid"}});
+    auto questionable = measurement("A", Value(1.0), 0.0, tagged(TM, tase2::QUALITY_VALIDITY_QUESTIONABLE));
+    worse->apply(questionable);
+    EXPECT_EQ(questionable.tase2_data->validity, tase2::QUALITY_VALIDITY_INVALID);
+}
+
+// A true value that is not a finite number is delivered as it is, counted once, and does not become a last value
+TEST(Credibility, AValueThatIsNotANumberIsLeftAsItIsAndCountedOnce) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double infinity = std::numeric_limits<double>::infinity();
+    auto bias = make({{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 5.0}, {"max_rate", 1.0}}}});
+    EXPECT_TRUE(std::isnan(through(*bias, "A", nan, 0.0)));
+    json state = bias->state(0.0);
+    EXPECT_EQ(state["corrupted"], 0);
+    EXPECT_EQ(state["left_unchanged"]["true_value_not_plausible"], 1);
+    EXPECT_EQ(through(*bias, "A", infinity, 1.0), infinity);
+    state = bias->state(1.0);
+    EXPECT_EQ(state["corrupted"], 0);
+    EXPECT_EQ(state["left_unchanged"]["true_value_not_plausible"], 2);
+    // The next finite value is treated as the first one of the signal
+    EXPECT_EQ(through(*bias, "A", 100.0, 2.0), 100.0);
+    EXPECT_EQ(through(*bias, "A", 100.0, 2.5), 100.5);
+    EXPECT_EQ(bias->state(3.0)["left_unchanged"]["true_value_not_plausible"], 2);
+    // A value that is not a number between two finite ones leaves the last finite one in place
+    EXPECT_TRUE(std::isnan(through(*bias, "A", nan, 2.75)));
+    EXPECT_EQ(through(*bias, "A", 100.0, 3.0), 101.0);
+
+    // Without credibility: an effect on what is not a number gives what is not a number, and counts nothing
+    auto plain = make({{"type", "bias"}, {"value", 1.0}});
+    EXPECT_TRUE(std::isnan(through(*plain, "A", nan, 0.0)));
+    EXPECT_EQ(through(*plain, "A", infinity, 0.0), infinity);
+    EXPECT_EQ(plain->state(0.0)["corrupted"], 0);
+    EXPECT_EQ(through(*plain, "A", 1.0, 0.0), 2.0);
+    EXPECT_EQ(plain->state(0.0)["corrupted"], 1);
+}

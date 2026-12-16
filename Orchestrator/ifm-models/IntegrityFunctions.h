@@ -81,7 +81,8 @@ co-simulation of power systems.
  * written in "kinds", for the states that travel as real numbers: it then needs "signals" (their identifiers) and
  * both bounds of the declared range, takes the real number as a position, and delivers a real number. A message the
  * effect cannot act on (a boolean for an arithmetic effect, a real set-point or a real number that is not a whole
- * number for a state effect, a message without quality information for "quality") is left as it is and counted. So
+ * number for a state effect, a message without quality information for "quality", a message already invalid for
+ * quality "questionable") is left as it is and counted. So
  * is a message of the window that passes "signals" and "topics" but is of another kind. An integer value stays an
  * integer: the result is rounded. An integer control is an order, a state, for the state effects; for every other
  * effect it is a set-point, a number to which the effect and the credibility rules apply as to a real one.
@@ -684,6 +685,8 @@ class IntegrityFunction: public CorruptionFunction {
                     not_applicable_++;
                     return;
                 }
+                // A message already flagged invalid is not raised to questionable: it would pass a check it fails
+                if (validity_ == tase2::QUALITY_VALIDITY_QUESTIONABLE && info.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID) return notApplicable();
                 if (info.tase2_data->validity != validity_) {
                     info.tase2_data->validity = validity_;
                     corrupted_++;
@@ -814,13 +817,13 @@ class IntegrityFunction: public CorruptionFunction {
                         value = x;
                     }
                 }
-                if (tracks_last) {
+                if (tracks_last && std::isfinite(value)) {  // what is not a number is not a value to move away from
                     signal->has_last = 1;
                     signal->last_value = value;
                     signal->last_time = t;
                 }
             }
-            if (value != x) {
+            if (value != x && !(std::isnan(value) && std::isnan(x))) {
                 info.value.update(value);
                 corrupted_++;
             }
