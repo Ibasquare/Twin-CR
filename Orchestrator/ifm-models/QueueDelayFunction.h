@@ -238,7 +238,7 @@ class QueueDelay: public DelayFunction {
             }
             if (!apply) return true;
 
-            const double backlog = background_ ? background_->at(now) : 0.0;
+            const double backlog = background_ ? backlogAt(now) : 0.0;
             p_ = std::move(parameters);
             patterns_ = std::move(in_force);
             if (requested_servers < schedules_.size()) {
@@ -532,8 +532,9 @@ class QueueDelay: public DelayFunction {
 
         /**
          * The servers serve nothing on [start, end). From now on the queue follows their clock (schedule<kSpread, true>).
-         * A queue with a pause keeps a background, of no load when it has no flood: the background follows the pause,
-         * and the test of the pause sits behind the test of the background, which a queue without either makes already.
+         * A queue with a pause keeps a background, of no load when it has no flood: the background is integrated with
+         * the pause, and the test of the pause sits behind the test of the background, which a queue without either
+         * makes already.
          */
         void pause(double start, double end, double now) {
             pauses_.add(start, end);
@@ -541,10 +542,14 @@ class QueueDelay: public DelayFunction {
             followPauses(now);
         }
 
-        /** The background, made if there is none, is given the pauses as they are now. */
+        /** A queue with a pause has a background: one of no load is made if there is none. */
         void followPauses(double now) {
             if (!background_) background_ = FluidBacklog(TimeFunction(0.0), now, p_.fluid_step, p_.max_backlog_seconds);
-            background_->pauses(pauses_);
+        }
+
+        /** Backlog of the background at t, integrated with the pauses while there are some (not for the message path). */
+        double backlogAt(double t) {
+            return paused_ ? background_->at(t, pauses_) : background_->at(t);
         }
 
         /** No pause is left: the clock of the servers is the simulation time again. */
@@ -561,6 +566,8 @@ class QueueDelay: public DelayFunction {
          */
         void settlePauses() {
             const double clock = std::max(now_, latest_arrival_ - p_.history_window);
+            // The background is integrated past the pauses that are taken out: it will be asked without them
+            if (background_) background_->at(clock - p_.coupling_step, pauses_);
             for (double length; pauses_.takeOutBefore(clock - p_.coupling_step, length);) {
                 for (auto& schedule : schedules_) schedule.shift(length);
                 arrivals_.shift(length);
@@ -647,10 +654,12 @@ class QueueDelay: public DelayFunction {
         bool schedule(InformationReceived& info, double arrival, double instant, double seen, bool in_order) {
             double backlog = 0.0;
             if (background_) {
-                if constexpr (!kPaused) {
+                if constexpr (kPaused) {
+                    backlog = background_->at(seen, pauses_);
+                } else {
                     if (paused_) return scheduleInServerTime(info, arrival, instant, seen, in_order, kSpread);
+                    backlog = background_->at(seen);
                 }
-                backlog = background_->at(seen);
             }
             const double at = kPaused ? std::max(pauses_.serverTime(instant, seen), kept_from_) : instant;
             const double ready = at + backlog;
@@ -802,7 +811,7 @@ class QueueDelay: public DelayFunction {
             const double server_time = paused_ ? pauses_.serverTimeFrom(t) : t;
             for (const auto& schedule : schedules_)
                 if (schedule.busyUntil() > server_time) return false;
-            return !background_ || background_->at(t) <= 0.0;
+            return !background_ || backlogAt(t) <= 0.0;
         }
 
         /**

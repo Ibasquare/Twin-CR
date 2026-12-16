@@ -2523,19 +2523,20 @@ TEST(ServerPauses, AFloodKeepsArrivingWhileTheServerIsPaused) {
         ServerPauses pauses;
         pauses.add(start, start + 5.0);
         FluidBacklog backlog(TimeFunction(0.8), 0.0, 0.01, 3.0);
-        backlog.pauses(pauses);
-        EXPECT_DOUBLE_EQ(backlog.at(10.0), 0.0);
-        EXPECT_NEAR(backlog.at(start + 1.0), 0.8, tolerance);
-        EXPECT_NEAR(backlog.at(start + 3.0), 2.4, tolerance);
-        EXPECT_NEAR(backlog.at(start + 4.5), 3.0, tolerance);
-        EXPECT_NEAR(backlog.at(start + 5.0), 3.0, tolerance);
+        EXPECT_DOUBLE_EQ(backlog.at(10.0, pauses), 0.0);
+        EXPECT_NEAR(backlog.at(start + 1.0, pauses), 0.8, tolerance);
+        EXPECT_NEAR(backlog.at(start + 3.0, pauses), 2.4, tolerance);
+        EXPECT_NEAR(backlog.at(start + 4.5, pauses), 3.0, tolerance);
+        EXPECT_NEAR(backlog.at(start + 5.0, pauses), 3.0, tolerance);
+        EXPECT_NEAR(backlog.at(start + 5.5, pauses), 2.9, tolerance);
+        // Once it is integrated past the pause it can be asked without it
         EXPECT_NEAR(backlog.at(start + 10.0), 2.0, tolerance);
         EXPECT_NEAR(backlog.at(31.0), 0.0, tolerance);
     }
-    // Without a pause the integration is what it was, to the last bit
+    // Without a pause the integration is the same, to the last bit
     FluidBacklog plain(TimeFunction::hold({5.0, 9.0}, {0.3, 1.7, 0.3}), 0.0, 0.01, 2.0), none(TimeFunction::hold({5.0, 9.0}, {0.3, 1.7, 0.3}), 0.0, 0.01, 2.0);
-    none.pauses(ServerPauses());
-    for (int i = 0; i < 2000; i++) ASSERT_EQ(plain.at(i * 0.0073), none.at(i * 0.0073));
+    const ServerPauses no_pause;
+    for (int i = 0; i < 2000; i++) ASSERT_EQ(plain.at(i * 0.0073), none.at(i * 0.0073, no_pause));
     EXPECT_NEAR(plain.at(9.0), 2.0, 1e-9);
 }
 

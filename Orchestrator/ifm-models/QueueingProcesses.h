@@ -825,8 +825,8 @@ class ServerPauses {
  * A fluid below capacity creates no backlog: this models a deterministic flood or bulk transfer, not the randomness of
  * cross traffic (for that, send the traffic through the IFM or use a stochastic service time).
  *
- * While the server is paused (pauses()) it serves nothing: the load keeps arriving and the backlog grows by rho(t),
- * up to 'max_backlog'.
+ * While the server is paused it serves nothing: the load keeps arriving and the backlog grows by rho(t), up to
+ * 'max_backlog'. The owner that has pauses asks with them (at(t, pauses)); the backlog itself keeps none.
  */
 class FluidBacklog {
     public:
@@ -853,6 +853,19 @@ class FluidBacklog {
             return values_[i] + (values_[i + 1] - values_[i]) * fraction;
         }
 
+        /**
+         * Backlog at time t of a server that pauses: the steps not integrated yet, up to t, are integrated with the
+         * pauses. Every query is to be made this way for as long as a pause is not behind what is integrated.
+         */
+        double at(double t, const ServerPauses& pauses) {
+            const double position = (t - origin_) / step_;
+            if (position > static_cast<double>(first_index_)) {
+                const size_t needed = static_cast<size_t>(std::ceil(position)) + 1 - first_index_;
+                while (values_.size() < needed) advanceOneStep(pauses);
+            }
+            return at(t);
+        }
+
         /** Forget the trajectory before t (keeping the value at the last grid point before t). */
         void forgetBefore(double t) {
             if (t <= timeOf(0)) return;
@@ -865,12 +878,9 @@ class FluidBacklog {
 
         double maxBacklog() const { return max_backlog_; }
 
-        /** The pauses of the server, for the instants not integrated yet. */
-        void pauses(const ServerPauses& pauses) { pauses_ = pauses; }
-
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(load_, origin_, step_, max_backlog_, values_, first_index_, pauses_);
+            ar(load_, origin_, step_, max_backlog_, values_, first_index_);
         }
 
     private:
@@ -879,9 +889,16 @@ class FluidBacklog {
         void advanceOneStep() {
             double t0 = timeOf(values_.size() - 1);
             double rho = load_(t0 + 0.5 * step_);
-            // Share of the step during which the server works: all of it, but for a pause
-            const double served = pauses_.empty() ? 1.0 : 1.0 - std::min(1.0, (pauses_.before(t0 + step_) - pauses_.before(t0)) / step_);
-            double b = values_.back() + (rho - served) * step_;
+            double b = values_.back() + (rho - 1.0) * step_;
+            values_.push_back(std::clamp(b, 0.0, max_backlog_));
+        }
+
+        /** The same with the share of the step during which the server works: all of it, but for a pause. */
+        void advanceOneStep(const ServerPauses& pauses) {
+            const double t0 = timeOf(values_.size() - 1);
+            const double rho = load_(t0 + 0.5 * step_);
+            const double served = 1.0 - std::min(1.0, (pauses.before(t0 + step_) - pauses.before(t0)) / step_);
+            const double b = values_.back() + (rho - served) * step_;
             values_.push_back(std::clamp(b, 0.0, max_backlog_));
         }
 
@@ -891,7 +908,6 @@ class FluidBacklog {
         double max_backlog_ = std::numeric_limits<double>::infinity();
         std::vector<double> values_{0.0};  // B at grid points origin_ + (first_index_ + i) * step_
         size_t first_index_ = 0;
-        ServerPauses pauses_;
 };
 
 }  // namespace ifm
