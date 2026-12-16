@@ -9,6 +9,7 @@ co-simulation of power systems.
 #include "HmiInterface.h"
 
 #include <algorithm>
+#include "CommandReply.h"
 #include "Credentials.h"
 #include "Information.h"
 #include "NatsHelper.h"
@@ -111,8 +112,12 @@ std::string HMIInterface::handleMessage(const natsMsg* nats_message) {
         reply["status"] = "Invalid message: " + std::string(e.what()) + " in: " + message;
     }
 
-    spdlog::info("HMI interface replied with \"{}\"", reply.dump(4));
-    return reply.dump(4);
+    // The rule of the Game Master topic: a reply longer than the largest message of the server would be lost on the
+    // way, and the log at info level names a reply that carries data (the states of elements) by its size
+    const command_reply::Text text = command_reply::textOf(reply, natsConnection_GetMaxPayload(nats_connection_));
+    spdlog::info("HMI interface replied with \"{}\"", text.logged);
+    if (text.logged != text.sent) spdlog::trace("HMI interface replied with \"{}\"", text.sent);
+    return text.sent;
 }
 
 void HMIInterface::handleControl(const nlohmann::json::basic_json::value_type& j) {

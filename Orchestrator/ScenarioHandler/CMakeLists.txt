@@ -49,8 +49,7 @@ if(ORCHESTRATOR_BUILD_TESTS)
         ${SCENARIO_HANDLER_TESTS_DIR}/TestDoubles.cpp
         ${IFM_MODELS_DIR}/Register.cpp
     )
-    target_include_directories(ifm_test_scenario_handler PRIVATE ${SCENARIO_HANDLER_TESTS_DIR} ${IFM_MODELS_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/../GameMasterInterface)  # for the text of its replies: the interface itself is not linked
+    target_include_directories(ifm_test_scenario_handler PRIVATE ${SCENARIO_HANDLER_TESTS_DIR} ${IFM_MODELS_DIR})
     target_link_libraries(ifm_test_scenario_handler PRIVATE scenariohandler GTest::gtest_main)
     target_compile_definitions(ifm_test_scenario_handler PRIVATE IFM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../docs/orchestrator/examples")
     gtest_discover_tests(ifm_test_scenario_handler TEST_PREFIX "ifm." PROPERTIES LABELS ifm)

@@ -11,8 +11,8 @@ co-simulation of power systems.
  * scenario file and as the Game Master sends them.
  */
 
+#include "CommandReply.h"
 #include "FunctionRegistry.h"
-#include "GameMasterInterface.h"
 #include "NetworkGenerator.h"
 #include "ScenarioHandlerHarness.h"
 #include "TestDoubles.h"
@@ -1512,35 +1512,62 @@ TEST(Restart, ACommandOfTheFileAtTheStartOfASessionThatStartsFromNoDumpIsApplied
     EXPECT_EQ(session.model().getNodeState("substation_4").at("drop_function").at("from"), 5.0);
 }
 
-// --- Reply of the Game Master interface --------------------------------------------------------------------------------
+// --- Reply of the interfaces that receive commands (Game Master and HMI topics) ---------------------------------------------
 
-TEST(GameMasterReply, IsWrittenIndentedWhenItFitsTheLargestMessageOfTheServer) {
+TEST(CommandReply, IsWrittenIndentedWhenItFitsTheLargestMessageOfTheServer) {
     const json reply = {{"status", "OK"}, {"reply", {{"time", 12.5}, {"state", {{"available", true}}}}}};
-    EXPECT_EQ(GameMasterInterface::replyText(reply, 1024 * 1024), reply.dump(4));
-    EXPECT_EQ(GameMasterInterface::replyText(reply, static_cast<int64_t>(reply.dump(4).size())), reply.dump(4));
+    EXPECT_EQ(command_reply::textOf(reply, 1024 * 1024).sent, reply.dump(4));
+    EXPECT_EQ(command_reply::textOf(reply, static_cast<int64_t>(reply.dump(4).size())).sent, reply.dump(4));
     // A connection that does not know the limit of its server: as before
-    EXPECT_EQ(GameMasterInterface::replyText(reply, 0), reply.dump(4));
-    EXPECT_EQ(GameMasterInterface::replyText(reply, -1), reply.dump(4));
+    EXPECT_EQ(command_reply::textOf(reply, 0).sent, reply.dump(4));
+    EXPECT_EQ(command_reply::textOf(reply, -1).sent, reply.dump(4));
 }
 
-TEST(GameMasterReply, IsWrittenCompactWhenTheIndentedTextDoesNotFit) {
+TEST(CommandReply, IsWrittenCompactWhenTheIndentedTextDoesNotFit) {
     json nodes = json::array();
     for (int i = 0; i < 100; i++) nodes.push_back({{"node", "substation_" + std::to_string(i)}, {"state", {{"available", true}}}});
     const json reply = {{"status", "OK"}, {"reply", {{"time", 12.5}, {"nodes", nodes}, {"links", json::array()}}}};
     const int64_t limit = static_cast<int64_t>(reply.dump(4).size()) - 1;
     ASSERT_LT(static_cast<int64_t>(reply.dump().size()), limit);
-    const std::string text = GameMasterInterface::replyText(reply, limit);
+    const std::string text = command_reply::textOf(reply, limit).sent;
     EXPECT_EQ(text, reply.dump());
     EXPECT_EQ(json::parse(text), reply);  // the same reply
 }
 
-TEST(GameMasterReply, IsARefusalWhenEvenTheCompactTextDoesNotFit) {
+TEST(CommandReply, IsARefusalWhenEvenTheCompactTextDoesNotFit) {
     json nodes = json::array();
     for (int i = 0; i < 100; i++) nodes.push_back({{"node", "substation_" + std::to_string(i)}, {"state", {{"available", true}}}});
     const json reply = {{"status", "OK"}, {"reply", {{"time", 12.5}, {"nodes", nodes}, {"links", json::array()}}}};
     const int64_t limit = static_cast<int64_t>(reply.dump().size()) - 1;
-    const json refusal = json::parse(GameMasterInterface::replyText(reply, limit));
+    const json refusal = json::parse(command_reply::textOf(reply, limit).sent);
     EXPECT_EQ(refusal.at("status"), "The reply takes " + std::to_string(reply.dump().size()) + " bytes and the NATS server accepts messages of " +
                                         std::to_string(limit) + " bytes at most: ask for fewer elements in one command");
     EXPECT_FALSE(refusal.contains("reply"));
+}
+
+TEST(CommandReply, TheLogAtInfoLevelHasTheStatusOfAReplyThatCarriesDataAndNotTheData) {
+    // The state of one element or of five hundred: sent to the client in full, named in the log by its size
+    for (const json& data : {json{{"time", 12.5}, {"state", {{"available", true}}}}, json::array({"ARP_1", "ARP_2"})}) {
+        const json reply = {{"status", "OK"}, {"reply", data}};
+        const command_reply::Text text = command_reply::textOf(reply, 1024 * 1024);
+        EXPECT_EQ(text.sent, reply.dump(4));
+        EXPECT_EQ(text.logged, "status \"OK\" and " + std::to_string(reply.dump(4).size()) + " bytes of data");
+    }
+}
+
+TEST(CommandReply, TheLogAtInfoLevelHasTheWholeOfAReplyWithoutData) {
+    // A status alone, a refusal, a single value: as the client gets them
+    for (const json& reply : {json{{"status", "OK"}}, json{{"status", "Pattern 'ddos': unknown parameter 'intensty' (delay, duration, intensity, ramp, recovery)"}},
+                              json{{"status", "OK"}, {"reply", "session_1"}}, json{{"status", "OK"}, {"reply", 1765880000.5}}}) {
+        const command_reply::Text text = command_reply::textOf(reply, 1024 * 1024);
+        EXPECT_EQ(text.sent, reply.dump(4));
+        EXPECT_EQ(text.logged, text.sent);
+    }
+    // The refusal sent in place of a reply that does not fit is logged as sent
+    json nodes = json::array();
+    for (int i = 0; i < 100; i++) nodes.push_back({{"node", "substation_" + std::to_string(i)}, {"state", {{"available", true}}}});
+    const json reply = {{"status", "OK"}, {"reply", {{"time", 12.5}, {"nodes", nodes}, {"links", json::array()}}}};
+    const command_reply::Text text = command_reply::textOf(reply, 500);
+    EXPECT_TRUE(contains(text.sent, "ask for fewer elements in one command"));
+    EXPECT_EQ(text.logged, text.sent);
 }

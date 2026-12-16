@@ -676,9 +676,11 @@ Rules of the three commands:
   paused they are.
 - Reading a state changes nothing in the model.
 
-The Game Master interface writes a reply indented when it fits the largest message that the NATS server accepts
-(1 MiB unless the server is configured otherwise), and without spaces when it does not. A reply that does not fit
-either way would be lost: a refusal that says so is sent in its place.
+The commands are answered the same way on the Game Master topic and on the HMI topic. A reply is written indented
+when it fits the largest message that the NATS server accepts (1 MiB unless the server is configured otherwise), and
+without spaces when it does not. A reply that does not fit either way would be lost: a refusal that says so is sent
+in its place. The log of the orchestrator does not hold the states: at the `info` level a reply that carries data
+is named by its status and its size, and written in full at the `trace` level only.
 
 ### 7.5. When a command is checked
 
