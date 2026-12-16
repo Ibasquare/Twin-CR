@@ -731,3 +731,145 @@ TEST(PeriodicOutage, InvalidParametersAreRefusedWithWhatToWrite) {
     EXPECT_TRUE(contains(refusal(pattern("periodic_outage", {{"down", 2}, {"period", 10}})), "send it as \"drop_function\""));
     EXPECT_TRUE(contains(refusal(pattern("meteor"), true), "periodic_outage"));   // the list of an unknown pattern names it
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Progressive recovery at the end of a delay pattern
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// 80-byte messages on 64 kbit/s: 10 ms each, 10 ms of propagation
+const json kSlowLink = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}, {"propagation_delay", 0.01}};
+
+}  // namespace
+
+TEST(Recovery, WithoutItTheExpansionsAreWhatTheyWere) {
+    for (const json& p : {pattern("ddos", {{"duration", 30}}), pattern("ddos", {{"ramp", 0}, {"duration", 30}}), pattern("ddos"),
+                          pattern("degraded_capacity", {{"factor", 0.1}, {"extra_delay", 0.05}, {"duration", 30}}), pattern("degraded_capacity", {{"factor", 0.1}}),
+                          pattern("latency", {{"extra_delay", 0.2}, {"duration", 30}}), pattern("latency", {{"extra_delay", 0.2}})}) {
+        json with_zero = p;
+        with_zero["recovery"] = 0;
+        EXPECT_EQ(expandQueuePattern(with_zero, kSlowLink, 10.0), expandQueuePattern(p, kSlowLink, 10.0)) << p.dump();
+    }
+    const json degraded = expandQueuePattern(pattern("degraded_capacity", {{"factor", 0.1}, {"duration", 30}}), kSlowLink, 10.0);
+    EXPECT_EQ(degraded.at("link_rate_bps"), json({{"type", "hold"}, {"times", {10.0, 40.0}}, {"values", {64000.0, 6400.0, 64000.0}}}));
+}
+
+TEST(Recovery, TheCapacityOfALinkComesBackLinearly) {
+    json description = kSlowLink;
+    auto q = makeQueue(description);
+    // A tenth of the rate and 50 ms more from t = 10 to t = 40, then 20 s to come back
+    sendCommand(*q, description, pattern("degraded_capacity", {{"factor", 0.1}, {"extra_delay", 0.05}, {"duration", 30}, {"recovery", 20}}), 10.0);
+    EXPECT_EQ(description.at("link_rate_bps"), json({{"type", "linear"}, {"times", {before(10.0), 10.0, 40.0, 60.0}}, {"values", {64000.0, 6400.0, 6400.0, 64000.0}}}));
+    EXPECT_EQ(description.at("_nominal"), json({{"link_rate_bps", 64000.0}, {"propagation_delay", 0.01}}));
+    auto expected = [](double t) {
+        const double back = std::clamp((t - 40.0) / 20.0, 0.0, 1.0);          // share of the way back at t
+        const double service = 640.0 / (t < 10.0 ? 64000.0 : 6400.0 + back * 57600.0);
+        const double leaves = t + service;                                    // the propagation is that of the instant it leaves
+        const double extra = leaves < 10.0 ? 0.0 : 0.05 * (1.0 - std::clamp((leaves - 40.0) / 20.0, 0.0, 1.0));
+        return service + 0.01 + extra;
+    };
+    for (const double t : {9.0, 20.0, 39.0, 41.0, 45.0, 50.0, 55.0, 59.0, 61.0, 100.0}) EXPECT_NEAR(delayAt(*q, t), expected(t), 1e-12) << t;
+    EXPECT_NEAR(expected(50.0), 640.0 / 35200.0 + 0.01 + 0.05 * (1 - (10.0 + 640.0 / 35200.0) / 20.0), 1e-15);   // half of the way
+    EXPECT_NEAR(delayAt(*q, 101.0), 0.02, 1e-12);
+    // A second pattern after the recovery still knows the nominal values, and "clear" gives them back at once
+    sendCommand(*q, description, pattern("degraded_capacity", {{"factor", 0.5}, {"duration", 10}, {"recovery", 10}}), 200.0);
+    EXPECT_NEAR(delayAt(*q, 205.0), 0.02 + 0.01, 1e-12);
+    EXPECT_NEAR(delayAt(*q, 215.0), 640.0 / 48000.0 + 0.01, 1e-12);
+    sendCommand(*q, description, pattern("clear"), 216.0);
+    EXPECT_EQ(description, kSlowLink);
+    EXPECT_NEAR(delayAt(*q, 217.0), 0.02, 1e-12);
+}
+
+TEST(Recovery, TheServiceRateOfANodeComesBackLinearly) {
+    json description = {{"type", "queue"}, {"service_time", {{"type", "fixed"}, {"value", 0.004}}}};
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("degraded_capacity", {{"factor", 0.25}, {"delay", 5}, {"duration", 10}, {"recovery", 30}}), 0.0);
+    EXPECT_NEAR(delayAt(*q, 4.0), 0.004, 1e-12);
+    EXPECT_NEAR(delayAt(*q, 10.0), 0.016, 1e-12);
+    EXPECT_NEAR(delayAt(*q, 30.0), 0.004 / 0.625, 1e-12);   // half of the way from 0.25 to 1
+    EXPECT_NEAR(delayAt(*q, 46.0), 0.004, 1e-12);
+}
+
+TEST(Recovery, AFloodFadesAndALatencyComesBack) {
+    // ddos: the load falls linearly after the end instead of at once; the same load written by hand gives the same delays
+    auto by_pattern = makeQueue(kLink), by_hand = makeQueue(kLink);
+    json sent = pattern("ddos", {{"intensity", 1.5}, {"ramp", 4}, {"duration", 20}, {"recovery", 10}});
+    json update = {{"type", "queue"}, {"update", true}, {"background_load", {{"type", "linear"}, {"times", {30.0, 34.0, 50.0, 60.0}}, {"values", {0.0, 1.5, 1.5, 0.0}}}}};
+    ASSERT_TRUE(by_pattern->reconfigure(sent, kLink, 30.0, true));
+    ASSERT_TRUE(by_hand->reconfigure(update, kLink, 30.0, true));
+    EXPECT_EQ(sent.at("_nominal"), json({{"background_load", nullptr}}));  // the load to give back at a "clear": none
+    sent.erase("_nominal");
+    EXPECT_EQ(sent, update);
+    int lost_after_the_end = 0;
+    for (int i = 300; i < 800; i++) {
+        bool lost_a = false, lost_b = false;
+        ASSERT_EQ(delayAt(*by_pattern, i * 0.1, &lost_a), delayAt(*by_hand, i * 0.1, &lost_b)) << i;
+        ASSERT_EQ(lost_a, lost_b) << i;
+        if (i >= 500 && i < 530) lost_after_the_end += lost_a;
+    }
+    EXPECT_EQ(lost_after_the_end, 30);   // still above the capacity for a third of the recovery: the buffer stays full
+    EXPECT_NEAR(delayAt(*by_pattern, 80.0), kService + 0.005, 1e-9);
+    // without a ramp
+    const json step = expandQueuePattern(pattern("ddos", {{"intensity", 2}, {"ramp", 0}, {"duration", 20}, {"recovery", 10}}), kLink, 30.0);
+    EXPECT_EQ(step.at("background_load"), json({{"type", "linear"}, {"times", {before(30.0), 30.0, 50.0, 60.0}}, {"values", {0.0, 2.0, 2.0, 0.0}}}));
+
+    // latency: the added delay comes back to zero linearly
+    json description = kSlowLink;
+    auto q = makeQueue(description);
+    sendCommand(*q, description, pattern("latency", {{"extra_delay", 0.3}, {"duration", 10}, {"recovery", 5}}), 100.0);
+    EXPECT_NEAR(delayAt(*q, 105.0), 0.02 + 0.3, 1e-12);
+    EXPECT_NEAR(delayAt(*q, 112.49), 0.02 + 0.15, 1e-12);   // leaves the server at t = 112.5
+    EXPECT_NEAR(delayAt(*q, 116.0), 0.02, 1e-12);
+}
+
+TEST(Recovery, OnASteadyStateQueueTheElementIsSimulatedUntilTheCapacityIsBack) {
+    json description = kSteadyLink;
+    description.erase("max_backlog_seconds");
+    description["coupling_step"] = 1.0;
+    auto q = makeQueue(description);
+    feedBatches(*q, 70, 0, 10);
+    // 80 % of the capacity for 10 s (a utilisation of 0.875), then 30 s to come back
+    sendCommand(*q, description, pattern("degraded_capacity", {{"factor", 0.8}, {"duration", 10}, {"recovery", 30}}), 10.0);
+    feedBatches(*q, 70, 10, 20);
+    EXPECT_EQ(q->state(19.0).at("mode"), "simulated");
+    feedBatches(*q, 70, 20, 49);
+    EXPECT_EQ(q->state(48.0).at("mode"), "simulated");   // the pattern has ended, the capacity is still coming back
+    feedBatches(*q, 70, 49, 60);
+    const auto after = feedBatches(*q, 70, 60, 160);
+    EXPECT_EQ(q->state(159.0).at("mode"), "steady_state");
+    EXPECT_EQ(after.lost, 0u);
+    EXPECT_NEAR(after.mean(), kSteadySojourn, 0.05 * kSteadySojourn);
+    // A latency that comes back keeps the element in its steady state
+    sendCommand(*q, description, pattern("latency", {{"extra_delay", 0.2}, {"duration", 10}, {"recovery", 10}}), 160.0);
+    feedBatches(*q, 70, 160, 175);
+    EXPECT_EQ(q->state(174.0).at("mode"), "steady_state");
+}
+
+TEST(Recovery, DumpAndRestoreDuringTheRecoveryContinuesIdentically) {
+    json description = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.01}}}, {"max_backlog_seconds", 1.0}};
+    auto q = makeQueue(description, 5);
+    for (int i = 0; i < 500; i++) delayAt(*q, i * 0.02);
+    sendCommand(*q, description, pattern("degraded_capacity", {{"factor", 0.3}, {"duration", 4}, {"recovery", 20}}), 10.0);
+    for (int i = 500; i < 900; i++) delayAt(*q, i * 0.02);   // until t = 18, in the recovery
+    std::shared_ptr<DelayFunction> base = q;
+    auto restored = loadFromString<std::shared_ptr<DelayFunction>>(saveToString(base));
+    for (int i = 900; i < 3000; i++) {
+        TestInfo x(i * 0.02), y(i * 0.02);
+        ASSERT_EQ(q->applyWithLoss(x), restored->applyWithLoss(y)) << i;
+        ASSERT_EQ(x.time_received, y.time_received) << i;
+    }
+    EXPECT_GT(q->dropped(), 0u);
+}
+
+TEST(Recovery, InvalidParametersAreRefusedWithWhatToWrite) {
+    EXPECT_TRUE(contains(refusal(pattern("degraded_capacity", {{"factor", 0.1}, {"recovery", 20}})), "'recovery' needs a 'duration'"));
+    EXPECT_TRUE(contains(refusal(pattern("ddos", {{"recovery", 20}})), "'recovery' needs a 'duration'"));
+    EXPECT_TRUE(contains(refusal(pattern("latency", {{"extra_delay", 0.1}, {"recovery", 20}})), "'recovery' needs a 'duration'"));
+    EXPECT_TRUE(contains(refusal(pattern("latency", {{"extra_delay", 0.1}, {"duration", 5}, {"recovery", -1}})), "'recovery' must be non-negative"));
+    EXPECT_TRUE(contains(refusal(pattern("degraded_capacity", {{"factor", 0.1}, {"recover", 20}})), "unknown parameter 'recover' (delay, duration, factor, extra_delay, recovery)"));
+    // The patterns that have no capacity to bring back do not take it
+    EXPECT_TRUE(contains(refusal(pattern("stall", {{"duration", 5}, {"recovery", 2}})), "unknown parameter 'recovery'"));
+    EXPECT_TRUE(contains(refusal(pattern("pulsed_flood", {{"period", 5}, {"recovery", 2}})), "unknown parameter 'recovery'"));
+    EXPECT_TRUE(contains(refusal(pattern("failure", {{"duration", 5}, {"recovery", 2}}), true), "unknown parameter 'recovery'"));
+}

@@ -680,6 +680,12 @@
               "description": "Duration of the pattern (s); until a \"clear\" if not given",
               "exclusiveMinimum": 0
             },
+            "recovery": {
+              "type": "number",
+              "description": "Time over which the element returns to its own function at the end of the pattern (s), instead of at once",
+              "minimum": 0,
+              "default": 0
+            },
             "intensity": {
               "type": "number",
               "description": "Background load, as a multiple of the capacity",
@@ -808,6 +814,12 @@
               "description": "Duration of the pattern (s); until a \"clear\" if not given",
               "exclusiveMinimum": 0
             },
+            "recovery": {
+              "type": "number",
+              "description": "Time over which the element returns to its own function at the end of the pattern (s), instead of at once",
+              "minimum": 0,
+              "default": 0
+            },
             "factor": {
               "type": "number",
               "description": "Factor applied to the link rate",
@@ -848,6 +860,12 @@
               "type": "number",
               "description": "Duration of the pattern (s); until a \"clear\" if not given",
               "exclusiveMinimum": 0
+            },
+            "recovery": {
+              "type": "number",
+              "description": "Time over which the element returns to its own function at the end of the pattern (s), instead of at once",
+              "minimum": 0,
+              "default": 0
             },
             "extra_delay": {
               "type": "number",

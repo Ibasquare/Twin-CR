@@ -69,6 +69,9 @@ co-simulation of power systems.
  *                  'factor' (a backup path, a failing modem), with an optional 'extra_delay' added to the
  *                  propagation delay.
  *   latency        'extra_delay' seconds added to the propagation delay (rerouting).
+ *   ddos, degraded_capacity and latency take a 'recovery' in seconds: after the end of the pattern the load, the rate
+ *                  and the added delay go back to normal linearly over that time instead of at once (a router that
+ *                  reconverges, a link that renegotiates).
  *   clear          ends every delay pattern on the element: the queue gets back the parameters they changed and
  *                  keeps its messages.
  */
@@ -324,8 +327,23 @@ inline double nominalOf(const nlohmann::json& description, const char* key, cons
     return description.at(key).get<double>();
 }
 
-/** value on [from, to), nominal before and after (after: only when the window ends). */
-inline nlohmann::json during(double from, double to, double nominal, double value) {
+/** Seconds that the element takes to come back to normal after the end of a pattern ('recovery', default 0: at once). */
+inline double recoveryOf(const nlohmann::json& pattern, const std::string& name, double to) {
+    const double recovery = pattern.value("recovery", 0.0);
+    if (!(recovery >= 0)) throw std::invalid_argument("Pattern '" + name + "': 'recovery' must be non-negative");
+    if (recovery > 0 && !std::isfinite(to))
+        throw std::invalid_argument("Pattern '" + name + "': 'recovery' needs a 'duration': it is the time taken to come back to normal after the end of the pattern");
+    return recovery;
+}
+
+/**
+ * value on [from, to), nominal before and after (after: only when the window ends). With a 'recovery' the value goes
+ * back to the nominal one linearly over that time after 'to'.
+ */
+inline nlohmann::json during(double from, double to, double nominal, double value, double recovery = 0.0) {
+    if (recovery > 0)
+        return {{"type", "linear"}, {"times", nlohmann::json::array({std::nextafter(from, -std::numeric_limits<double>::infinity()), from, to, to + recovery})},
+                {"values", nlohmann::json::array({nominal, value, value, nominal})}};
     if (std::isfinite(to))
         return {{"type", "hold"}, {"times", nlohmann::json::array({from, to})}, {"values", nlohmann::json::array({nominal, value, nominal})}};
     return {{"type", "step"}, {"time", from}, {"before", nominal}, {"after", value}};
@@ -416,7 +434,8 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     }
     const auto [from, to] = patterns::windowOf(pattern, name, now);
     if (name == "ddos" || name == "flood") {
-        patterns::checkKeys(pattern, name, {"intensity", "ramp"});
+        patterns::checkKeys(pattern, name, {"intensity", "ramp", "recovery"});
+        const double recovery = patterns::recoveryOf(pattern, name, to);
         const double intensity = pattern.value("intensity", 1.5);
         double ramp = pattern.value("ramp", 5.0);
         if (!(intensity > 0)) throw std::invalid_argument("Pattern '" + name + "': 'intensity' (load as a multiple of the capacity) must be positive");
@@ -432,10 +451,11 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
         update["_nominal"] = nominal;
         ramp = std::min(ramp, 0.5 * (to - from));
         if (ramp <= 0) {
-            update["background_load"] = patterns::during(from, to, base, intensity);
+            update["background_load"] = patterns::during(from, to, base, intensity, recovery);
         } else if (std::isfinite(to)) {
-            const double just_before_to = std::nextafter(to, -std::numeric_limits<double>::infinity());
-            update["background_load"] = {{"type", "linear"}, {"times", nlohmann::json::array({from, from + ramp, just_before_to, to})},
+            // The load falls at once at the end, or linearly over the recovery
+            const double plateau_end = recovery > 0 ? to : std::nextafter(to, -std::numeric_limits<double>::infinity());
+            update["background_load"] = {{"type", "linear"}, {"times", nlohmann::json::array({from, from + ramp, plateau_end, to + recovery})},
                                              {"values", nlohmann::json::array({base, intensity, intensity, base})}};
         } else {
             update["background_load"] = {{"type", "ramp"}, {"start", from}, {"end", from + ramp}, {"from", base}, {"to", intensity}};
@@ -486,7 +506,8 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
                                        {"values", nlohmann::json::array({propagation, propagation + (to - from), propagation + 1e-6 * (to - from), propagation})}};
         update["_nominal"] = nominal;
     } else if (name == "degraded_capacity") {
-        patterns::checkKeys(pattern, name, {"factor", "extra_delay"});
+        patterns::checkKeys(pattern, name, {"factor", "extra_delay", "recovery"});
+        const double recovery = patterns::recoveryOf(pattern, name, to);
         if (!pattern.contains("factor")) throw std::invalid_argument("Pattern 'degraded_capacity': give the 'factor' applied to the link rate, e.g. 0.1");
         const double factor = pattern.at("factor").get<double>();
         if (!(factor > 0)) throw std::invalid_argument("Pattern 'degraded_capacity': 'factor' must be positive");
@@ -494,28 +515,29 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
             // A queue described by its service time has no link rate: its service rate is scaled instead
             const double nominal_factor = patterns::nominalOf(description, "service_rate_factor", name, 1.0);
             nominal["service_rate_factor"] = nominal_factor;
-            update["service_rate_factor"] = patterns::during(from, to, nominal_factor, nominal_factor * factor);
+            update["service_rate_factor"] = patterns::during(from, to, nominal_factor, nominal_factor * factor, recovery);
         } else {
             const double rate = patterns::nominalOf(description, "link_rate_bps", name, std::numeric_limits<double>::quiet_NaN());
             nominal["link_rate_bps"] = rate;
-            update["link_rate_bps"] = patterns::during(from, to, rate, rate * factor);
+            update["link_rate_bps"] = patterns::during(from, to, rate, rate * factor, recovery);
         }
         if (pattern.contains("extra_delay")) {
             const double extra = pattern.at("extra_delay").get<double>();
             if (!(extra >= 0)) throw std::invalid_argument("Pattern 'degraded_capacity': 'extra_delay' must be non-negative");
             const double propagation = patterns::nominalOf(description, "propagation_delay", name, 0.0);
             nominal["propagation_delay"] = propagation;
-            update["propagation_delay"] = patterns::during(from, to, propagation, propagation + extra);
+            update["propagation_delay"] = patterns::during(from, to, propagation, propagation + extra, recovery);
         }
         update["_nominal"] = nominal;
     } else if (name == "latency") {
-        patterns::checkKeys(pattern, name, {"extra_delay"});
+        patterns::checkKeys(pattern, name, {"extra_delay", "recovery"});
+        const double recovery = patterns::recoveryOf(pattern, name, to);
         if (!pattern.contains("extra_delay")) throw std::invalid_argument("Pattern 'latency': give the 'extra_delay' in seconds");
         const double extra = pattern.at("extra_delay").get<double>();
         if (!(extra >= 0)) throw std::invalid_argument("Pattern 'latency': 'extra_delay' must be non-negative");
         const double propagation = patterns::nominalOf(description, "propagation_delay", name, 0.0);
         nominal["propagation_delay"] = propagation;
-        update["propagation_delay"] = patterns::during(from, to, propagation, propagation + extra);
+        update["propagation_delay"] = patterns::during(from, to, propagation, propagation + extra, recovery);
         update["_nominal"] = nominal;
     } else if (patterns::isDropPattern(name)) {
         throw std::invalid_argument("Pattern '" + name + "' makes an element lose messages: send it as \"drop_function\", not \"delay_function\"");
