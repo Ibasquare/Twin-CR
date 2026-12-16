@@ -121,6 +121,20 @@ class StructuredPlacementTest {
     }
 
     @Test
+    void aNodeLinkedToManyGroupsComesToRestInTheirMiddle() {
+        Network network = tree(60, 100);
+        network.place();
+        double x = 0, y = 0;
+        for (int h = 0; h < 60; h++) {
+            x += network.at(String.format("HUB_%03d", h)).x / 60;
+            y += network.at(String.format("HUB_%03d", h)).y / 60;
+        }
+        Node centre = network.at("CENTRE");
+        double off = Math.hypot(centre.x - x, centre.y - y);
+        assertTrue(off <= 0.5 * StructuredPlacement.discRadius(100), "the centre is " + off + " from the middle of its groups");
+    }
+
+    @Test
     void aNodeWithAGivenPlaceIsNotMoved() {
         Network network = tree(3, 20);
         network.fix("HUB_000", 100, 200).fix("HUB_001", 900, 250).fix("HUB_000_SUB_004", 130, 260);
@@ -256,7 +270,7 @@ class StructuredPlacementTest {
 
     @Test
     void aNetworkWithoutNodesOfOneLinkIsPlacedToo() {
-        // 6000 nodes with two links each: the number of steps is bounded, the time with it
+        // 6000 nodes with two links each: the number of steps is cut down, and the time with it
         Network ring = new Network();
         for (int i = 0; i < 6000; i++)
             ring.link("N" + i, "N" + ((i + 1) % 6000));

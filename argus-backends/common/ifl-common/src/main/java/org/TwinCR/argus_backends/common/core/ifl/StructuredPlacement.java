@@ -49,7 +49,11 @@ public final class StructuredPlacement {
     private static final double CENTER_STRENGTH = 0.002;
     private static final double REPULSION       = 2000.0;
     private static final double DAMPING         = 0.85;
-    /** Pairs of nodes examined at most, over all the steps: what bounds the time on a network without groups. */
+    /**
+     * Pairs of nodes examined over all the steps, to which the number of steps is cut on a network with many nodes
+     * of several links. A minimum of steps is kept: beyond about 3900 such nodes the time grows again with the
+     * square of their number.
+     */
     private static final double PAIR_BUDGET = 150e6;
 
     private StructuredPlacement() {}
