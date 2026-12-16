@@ -171,6 +171,10 @@ IFM_REGISTER_INTEGRITY_FUNCTION("noise");
 IFM_REGISTER_INTEGRITY_FUNCTION("spikes");
 IFM_REGISTER_INTEGRITY_FUNCTION("frozen");
 IFM_REGISTER_INTEGRITY_FUNCTION("replay");
+IFM_REGISTER_INTEGRITY_FUNCTION("out_of_range");
+IFM_REGISTER_INTEGRITY_FUNCTION("wrong_state");
+IFM_REGISTER_INTEGRITY_FUNCTION("invalid_state");
+IFM_REGISTER_INTEGRITY_FUNCTION("quality");
 
 // --- Plugin identification -------------------------------------------------------------------------------------------
 

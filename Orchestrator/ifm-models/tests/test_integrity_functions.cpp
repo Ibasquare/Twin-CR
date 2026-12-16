@@ -885,3 +885,153 @@ TEST(IntegrityEffect, ADumpInTheMiddleKeepsStreamsFrozenValuesAndRecordings) {
         EXPECT_EQ(restored->state(30.0), original->state(30.0)) << config.dump();
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Integrity functions: states, declared range, quality information
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(IntegrityEffect, AWrongStateIsAnotherValidState) {
+    auto wrong = make({{"type", "wrong_state"}});
+    // A boolean: the opposite, at every message
+    for (int i = 0; i < 20; i++) {
+        EXPECT_EQ(through(*wrong, "BREAKER", Value(true), i), 0.0);
+        EXPECT_EQ(through(*wrong, "BREAKER", Value(false), i), 1.0);
+    }
+    // A position without a declared range: 0 and 1
+    EXPECT_EQ(through(*wrong, "POSITION", Value(0), 0.0), 1.0);
+    EXPECT_EQ(through(*wrong, "POSITION", Value(1), 0.0), 0.0);
+    EXPECT_EQ(through(*wrong, "POSITION", Value(5), 0.0), 0.0);  // not a valid one: the first valid one
+    // A signalisation that carries a real number is a state too
+    auto m = measurement("TS_REAL", Value(1.0), 0.0, tagged(TS));
+    wrong->apply(m);
+    EXPECT_TRUE(std::holds_alternative<double>(m.value.value));
+    EXPECT_EQ(m.value.to_double(), 0.0);
+    // Not a status: untouched
+    EXPECT_EQ(through(*wrong, "A", 1.0, 0.0), 1.0);
+    EXPECT_EQ(throughControl(*wrong, "C", Value(true), 0.0), 1.0);
+
+    // A declared range of positions: the next one, and the first after the last
+    auto tap = make({{"type", "wrong_state"}, {"plausibility", {{"min", 1}, {"max", 4}}}});
+    EXPECT_EQ(through(*tap, "TAP", Value(1), 0.0), 2.0);
+    EXPECT_EQ(through(*tap, "TAP", Value(3), 0.0), 4.0);
+    EXPECT_EQ(through(*tap, "TAP", Value(4), 0.0), 1.0);
+    EXPECT_EQ(through(*tap, "TAP", Value(0), 0.0), 1.0);
+    EXPECT_EQ(through(*tap, "BREAKER", Value(true), 0.0), 0.0);  // a boolean has its own two states
+    // A single valid position has no other one
+    auto single = make({{"type", "wrong_state"}, {"plausibility", {{"min", 2}, {"max", 2}}}});
+    EXPECT_EQ(through(*single, "TAP", Value(2), 0.0), 2.0);
+    EXPECT_EQ(single->state(0.0)["left_unchanged"]["not_applicable"], 1);
+
+    // Controls when asked: an order to open instead of an order to close; a set-point is not a state
+    auto order = make({{"type", "wrong_state"}, {"kinds", {"control"}}});
+    EXPECT_EQ(throughControl(*order, "C", Value(true), 0.0), 0.0);
+    EXPECT_EQ(throughControl(*order, "C", Value(1), 0.0), 0.0);
+    EXPECT_EQ(throughControl(*order, "C", 0.75, 0.0), 0.75);
+    EXPECT_EQ(order->state(0.0)["left_unchanged"]["not_applicable"], 1);
+    EXPECT_EQ(through(*order, "BREAKER", Value(true), 0.0), 1.0);
+
+    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}}, "does not act on kind 'analogue' (status, control)");
+    expectRefused({{"type", "wrong_state"}, {"value", 1}}, "unknown parameter 'value'");
+}
+
+TEST(IntegrityEffect, AnInvalidStateIsOutOfTheValidPositions) {
+    auto invalid = make({{"type", "invalid_state"}, {"plausibility", {{"min", 0}, {"max", 2}}}});
+    EXPECT_EQ(through(*invalid, "POSITION", Value(0), 0.0), 3.0);
+    EXPECT_EQ(through(*invalid, "POSITION", Value(2), 1.0), 3.0);
+    // A boolean has no invalid state: left as it is, and counted
+    EXPECT_EQ(through(*invalid, "BREAKER", Value(true), 0.0), 1.0);
+    EXPECT_EQ(invalid->state(0.0)["left_unchanged"]["not_applicable"], 1);
+    EXPECT_EQ(through(*invalid, "A", 1.0, 0.0), 1.0);  // not a status
+
+    auto chosen = make({{"type", "invalid_state"}, {"value", -1}, {"plausibility", {{"min", 0}, {"max", 2}}}});
+    EXPECT_EQ(through(*chosen, "POSITION", Value(1), 0.0), -1.0);
+
+    expectRefused({{"type", "invalid_state"}}, "give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
+    expectRefused({{"type", "invalid_state"}, {"plausibility", {{"min", 0}}}}, "give the valid positions");
+    expectRefused({{"type", "invalid_state"}, {"value", 1}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "'value' must be out of the valid positions");
+    expectRefused({{"type", "invalid_state"}, {"kinds", {"analogue"}}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "does not act on kind 'analogue'");
+}
+
+TEST(IntegrityEffect, OutOfRangeLeavesTheDeclaredRange) {
+    auto high = make({{"type", "out_of_range"}, {"plausibility", {{"min", 0.0}, {"max", 400.0}}}});
+    EXPECT_DOUBLE_EQ(through(*high, "A", 225.0, 0.0), 440.0);  // above the maximum by 10 % of the width
+    EXPECT_DOUBLE_EQ(through(*high, "A", 12.0, 1.0), 440.0);
+    auto low = make({{"type", "out_of_range"}, {"side", "low"}, {"margin", 0.5}, {"plausibility", {{"min", 0.0}, {"max", 400.0}}}});
+    EXPECT_DOUBLE_EQ(through(*low, "A", 225.0, 0.0), -200.0);
+    // One bound only: the margin is a fraction of the bound itself, of 1 for a bound at zero
+    auto one_bound = make({{"type", "out_of_range"}, {"plausibility", {{"max", 400.0}}}});
+    EXPECT_DOUBLE_EQ(through(*one_bound, "A", 225.0, 0.0), 440.0);
+    auto zero_bound = make({{"type", "out_of_range"}, {"side", "low"}, {"plausibility", {{"min", 0.0}}}});
+    EXPECT_DOUBLE_EQ(through(*zero_bound, "A", 225.0, 0.0), -0.1);
+    // An analogue value sent as an integer leaves the range by at least one
+    auto narrow = make({{"type", "out_of_range"}, {"plausibility", {{"min", 0.0}, {"max", 3.0}}}});
+    EXPECT_EQ(through(*narrow, "A", Value(2), 0.0, tagged(TM)), 4.0);
+    EXPECT_DOUBLE_EQ(through(*narrow, "A", 2.0, 0.0), 3.3);
+    // Every delivered value fails the check the function declares
+    const auto check = Plausibility::fromJson({{"min", 0.0}, {"max", 400.0}}, "test");
+    EXPECT_FALSE(isPlausible(check, {.value = through(*high, "A", 399.0, 2.0), .true_value = 399.0}));
+    EXPECT_FALSE(isPlausible(check, {.value = through(*low, "A", 1.0, 2.0), .true_value = 1.0}));
+
+    expectRefused({{"type", "out_of_range"}}, "give the range to leave as \"plausibility\": {\"max\": ...}");
+    expectRefused({{"type", "out_of_range"}, {"side", "low"}, {"plausibility", {{"max", 1.0}}}}, "{\"min\": ...}");
+    expectRefused({{"type", "out_of_range"}, {"side", "up"}, {"plausibility", {{"max", 1.0}}}}, "'side' must be \"high\" or \"low\"");
+    expectRefused({{"type", "out_of_range"}, {"margin", 0.0}, {"plausibility", {{"max", 1.0}}}}, "'margin' must be positive");
+    expectRefused({{"type", "out_of_range"}, {"kinds", {"status"}}, {"plausibility", {{"max", 1.0}}}}, "does not act on kind 'status'");
+}
+
+TEST(IntegrityEffect, QualityMarksTheMessageAndNothingElse) {
+    auto suspect = make({{"type", "quality"}, {"validity", "questionable"}});
+    auto m = measurement("A", Value(225.5), 1.0, tagged(TM));
+    suspect->apply(m);
+    EXPECT_EQ(m.tase2_data->validity, tase2::QUALITY_VALIDITY_QUESTIONABLE);
+    EXPECT_EQ(m.value.to_double(), 225.5);
+    EXPECT_EQ(m.tase2_data->tase2_id, "tase2_id");
+    EXPECT_EQ(m.tase2_data->cause, tase2::CAUSE_PERIODIC);
+    EXPECT_FALSE(m.tase2_data->operator_blocked);
+    EXPECT_EQ(m.time_received, 1.0);
+
+    auto invalid = make({{"type", "quality"}, {"validity", "invalid"}});
+    auto s = measurement("S", Value(true), 1.0, tagged(TS));
+    invalid->apply(s);
+    EXPECT_EQ(s.tase2_data->validity, tase2::QUALITY_VALIDITY_INVALID);
+    EXPECT_EQ(s.value.to_double(), 1.0);
+    invalid->apply(s);  // already marked: nothing more to do
+    EXPECT_EQ(invalid->state(0.0)["corrupted"], 1);
+
+    // A message without quality information cannot be marked: left as it is, and counted
+    auto bare = measurement("A", Value(1.0), 1.0);
+    invalid->apply(bare);
+    EXPECT_FALSE(bare.tase2_data.has_value());
+    EXPECT_EQ(invalid->state(0.0)["left_unchanged"]["not_applicable"], 1);
+
+    // Controls only when asked
+    auto c = control("C", Value(1.0), 1.0, tagged(tase2::SignalisationType::TC));
+    invalid->apply(c);
+    EXPECT_EQ(c.tase2_data->validity, tase2::QUALITY_VALIDITY_GOOD);
+    auto on_controls = make({{"type", "quality"}, {"validity", "invalid"}, {"kinds", {"control"}}});
+    on_controls->apply(c);
+    EXPECT_EQ(c.tase2_data->validity, tase2::QUALITY_VALIDITY_INVALID);
+
+    // Selection and window apply as for the other effects
+    auto windowed = make({{"type", "quality"}, {"validity", "invalid"}, {"signals", {"A"}}, {"start", 10.0}});
+    auto before = measurement("A", Value(1.0), 9.0, tagged(TM));
+    auto other = measurement("B", Value(1.0), 11.0, tagged(TM));
+    auto hit = measurement("A", Value(1.0), 11.0, tagged(TM));
+    windowed->apply(before);
+    windowed->apply(other);
+    windowed->apply(hit);
+    EXPECT_EQ(before.tase2_data->validity, tase2::QUALITY_VALIDITY_GOOD);
+    EXPECT_EQ(other.tase2_data->validity, tase2::QUALITY_VALIDITY_GOOD);
+    EXPECT_EQ(hit.tase2_data->validity, tase2::QUALITY_VALIDITY_INVALID);
+
+    expectRefused({{"type", "quality"}}, "give 'validity': \"questionable\" or \"invalid\"");
+    expectRefused({{"type", "quality"}, {"validity", "bad"}}, "give 'validity': \"questionable\" or \"invalid\"");
+    expectRefused({{"type", "quality"}, {"validity", 2}}, "give 'validity'");
+}
+
+TEST(IntegrityEffect, EveryTypeIsRegistered) {
+    for (const auto& type : IntegrityFunction::types()) {
+        EXPECT_TRUE(CorruptionFunctionRegistry::get().has(type)) << type;
+        EXPECT_EQ(CorruptionFunctionRegistry::get().provider(type), "ifm-models") << type;
+    }
+}
