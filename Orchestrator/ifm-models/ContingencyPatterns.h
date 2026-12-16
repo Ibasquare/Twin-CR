@@ -59,6 +59,9 @@ co-simulation of power systems.
  *   pulsed_flood   flood in bursts: every 'period' seconds the background load is at 'intensity' times the capacity
  *                  (default 3) for a share 'duty' of the period (default 0.5), each burst rising over 'ramp' seconds
  *                  (default 0). The queue fills in a burst and drains in a gap. Alias: pulsed_ddos.
+ *   stall          the element forwards nothing for 'duration' seconds and keeps what it receives: the messages come
+ *                  out from the end of the stall on, in their order, and those that its buffer cannot keep are lost
+ *                  (a link under a reliable transport during a short interruption). Single server.
  *   degraded_capacity  the link rate, or the service rate of a queue described by its service time, is multiplied by
  *                  'factor' (a backup path, a failing modem), with an optional 'extra_delay' added to the
  *                  propagation delay.
@@ -104,7 +107,7 @@ inline bool isDropPattern(const std::string& name) {
 }
 
 inline bool isQueuePattern(const std::string& name) {
-    return name == "ddos" || name == "flood" || name == "pulsed_flood" || name == "pulsed_ddos" || name == "degraded_capacity" || name == "latency";
+    return name == "ddos" || name == "flood" || name == "pulsed_flood" || name == "pulsed_ddos" || name == "stall" || name == "degraded_capacity" || name == "latency";
 }
 
 }  // namespace patterns
@@ -345,6 +348,35 @@ inline nlohmann::json pulses(double from, double to, double period, double burst
     return {{"type", ramp <= 0 ? "hold" : "linear"}, {"times", times}, {"values", values}};
 }
 
+/** Buffer of the queue in seconds of work ('max_backlog_seconds', 'max_queue_bytes' on a constant link rate); infinite without one. */
+inline double bufferSeconds(const nlohmann::json& description) {
+    double seconds = description.value("max_backlog_seconds", kForever);
+    if (description.contains("max_queue_bytes") && description.contains("link_rate_bps") && description.at("link_rate_bps").is_number())
+        seconds = std::min(seconds, description.at("max_queue_bytes").get<double>() * 8.0 / description.at("link_rate_bps").get<double>());
+    return seconds;
+}
+
+/**
+ * Background load that makes a single server serve nothing during [from, to): work that arrives at once at the start
+ * and is finished at 'to', so that a message arriving at t waits until 'to' behind it. The queue integrates its
+ * background load on a grid of 'step' seconds counted from 'now' (the command that carries the pattern restarts it):
+ * the work arrives during the first step of the grid at or after 'from'. When the stall is longer than the buffer of
+ * the queue ('buffer' seconds of work), the backlog is held at the buffer, where every message is lost, until it has
+ * 'buffer' seconds left to the end.
+ */
+inline nlohmann::json stallLoad(double from, double to, double now, double step, double buffer) {
+    const double first = std::ceil((from - now) / step - 1e-9);
+    const auto grid = [&](double i) { return now + (first + i) * step; };
+    const double arrival_load = (to - grid(0)) / step;  // leaves to - grid(1) seconds of work at grid(1)
+    if (to - grid(1) <= buffer)
+        return {{"type", "hold"}, {"times", nlohmann::json::array({grid(0), grid(1), to})}, {"values", nlohmann::json::array({0.0, arrival_load, 0.0, 0.0})}};
+    // Step of the grid at which the backlog leaves the buffer, and what it sheds in the step before to end at 'to'
+    const double release = std::max(2.0, std::ceil((to - buffer - grid(0)) / step - 1e-9));
+    const double shed = std::clamp((grid(release) + buffer - to) / step, 0.0, 1.0);
+    return {{"type", "hold"}, {"times", nlohmann::json::array({grid(0), grid(1), grid(release - 1), grid(release), std::max(to, grid(release))})},
+            {"values", nlohmann::json::array({0.0, arrival_load, 1.0, 1.0 - shed, 0.0, 0.0})}};
+}
+
 }  // namespace patterns
 
 /**
@@ -414,6 +446,24 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
         update["background_load"] = patterns::pulses(from, to, period, burst, ramp, intensity);
         if (!nominal.contains("background_load")) nominal["background_load"] = nullptr;  // "clear" removes the bursts
         update["_nominal"] = nominal;
+    } else if (name == "stall") {
+        patterns::checkKeys(pattern, name, {});
+        if (!std::isfinite(to)) throw std::invalid_argument("Pattern 'stall': give the 'duration' of the interruption, in seconds");
+        if (description.value("servers", 1) != 1) throw std::invalid_argument("Pattern 'stall' needs a queue with a single server");
+        const double fluid_step = description.value("fluid_step", 0.01);
+        if (to - from < 2 * fluid_step)
+            throw std::invalid_argument("Pattern 'stall': 'duration' must be at least twice the 'fluid_step' of the queue (" + std::to_string(fluid_step) + " s)");
+        // What arrives waits for the end of the stall behind a background backlog, then is served in turn
+        update["background_load"] = patterns::stallLoad(from, to, now, fluid_step, patterns::bufferSeconds(description));
+        if (!nominal.contains("background_load")) nominal["background_load"] = nullptr;  // "clear" removes it
+        // What leaves the server during the stall (it was ahead of it, or arrived as it started) is delivered at its end,
+        // a millionth of the stall apart at most, in the order of leaving
+        const double propagation = patterns::nominalOf(description, "propagation_delay", name, 0.0);
+        const double just_before = -std::numeric_limits<double>::infinity();
+        nominal["propagation_delay"] = propagation;
+        update["propagation_delay"] = {{"type", "linear"}, {"times", nlohmann::json::array({std::nextafter(from, just_before), from, std::nextafter(to, just_before), to})},
+                                       {"values", nlohmann::json::array({propagation, propagation + (to - from), propagation + 1e-6 * (to - from), propagation})}};
+        update["_nominal"] = nominal;
     } else if (name == "degraded_capacity") {
         patterns::checkKeys(pattern, name, {"factor", "extra_delay"});
         if (!pattern.contains("factor")) throw std::invalid_argument("Pattern 'degraded_capacity': give the 'factor' applied to the link rate, e.g. 0.1");
@@ -449,7 +499,7 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     } else if (patterns::isDropPattern(name)) {
         throw std::invalid_argument("Pattern '" + name + "' makes an element lose messages: send it as \"drop_function\", not \"delay_function\"");
     } else {
-        throw std::invalid_argument("Unknown delay pattern '" + name + "' (ddos, pulsed_flood, degraded_capacity, latency, clear)");
+        throw std::invalid_argument("Unknown delay pattern '" + name + "' (ddos, pulsed_flood, stall, degraded_capacity, latency, clear)");
     }
     return update;
 }

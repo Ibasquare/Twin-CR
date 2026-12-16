@@ -756,6 +756,37 @@
         },
         {
           "type": "object",
+          "description": "Interruption with buffering: the servers stop for \"duration\", the messages are held in the buffer, then served",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "stall"
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the stall (s)",
+              "exclusiveMinimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "pattern",
+            "duration"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Link rate multiplied by \"factor\". Needs a queue with a constant \"link_rate_bps\"",
           "properties": {
             "type": {

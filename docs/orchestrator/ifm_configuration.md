@@ -191,6 +191,7 @@ until cleared) are in seconds from the moment the command takes effect.
 | `drop_function` | `packet_loss` | `rate` (mandatory, in ]0, 1]), `mean_burst` | random or bursty loss |
 | `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5) | background load of the queue, as a multiple of its capacity; single server |
 | `delay_function` | `pulsed_flood` (alias `pulsed_ddos`) | `period` (mandatory), `duty` (default 0.5), `intensity` (default 3), `ramp` (default 0) | background load of the queue in bursts: `intensity` times its capacity for a share `duty` of every `period`; single server |
+| `delay_function` | `stall` | `duration` (mandatory) | the queue forwards nothing, keeps what it receives and delivers it from the end on |
 | `delay_function` | `degraded_capacity` | `factor` (mandatory), `extra_delay` | link rate multiplied by `factor`, or service rate for a queue described by `service_time` |
 | `delay_function` | `latency` | `extra_delay` (mandatory) | added propagation delay |
 | either | `clear` | | removes the patterns of the element |
@@ -226,6 +227,24 @@ delayed or lost in waves. With a `duration` the last burst is cut at the end, an
 `duration` the bursts repeat until `clear`, and a `delay` is refused. A burst and a gap last at least the `fluid_step`
 of the queue. `ddos` and `pulsed_flood` both set the background load of the queue: the one sent last replaces the
 other.
+
+`stall` is an interruption with buffering. For `duration` seconds no message leaves the element, and the messages
+that arrive wait in its queue. From the end of the stall they are served in their order, at the rate of the queue,
+ahead of the messages that arrive then. `failure` loses every message instead, and `latency` delays each message by
+the same time. What the buffer of the queue cannot keep is lost:
+
+- with `max_queue_messages`, the messages beyond that number;
+- with `max_backlog_seconds` or `max_queue_bytes`, a message for which the wait until the end of the stall, added to
+  the work queued ahead of it, exceeds the buffer. A stall longer than such a buffer loses what arrives more than the
+  buffer before its end;
+- without a buffer limit, nothing.
+
+A message that is still being served when the stall starts, or that arrives in its first two `fluid_step`s, comes out
+at its end without being served again. A message that the element processed before it received the command keeps its
+delivery time. A stall cannot be shortened: `clear` removes the pattern, but the messages held keep their delivery time
+and the next ones wait behind them. `stall` needs a queue with one server and a `duration` of at least two
+`fluid_step`s. It sets the background load and the propagation delay of the queue, so it replaces a `ddos`, a
+`pulsed_flood` or a `latency` on the same element.
 
 Details: [ifm_network_generator.md](ifm_network_generator.md#game-master-contingency-patterns).
 
