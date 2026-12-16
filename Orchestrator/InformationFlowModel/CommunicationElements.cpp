@@ -120,8 +120,15 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
         ifm::FunctionContext context{streamSeed(2), Orchestrator::get().getCurrentTime(), drop_function_ ? *drop_function_ : nullptr};
         auto drop_function = ifm::DropFunctionRegistry::get().create(config, context);
         if (mode == Mode::Execute) {
+            nlohmann::json description = describeDropFunction(config, drop_function_config_);
+            if (description.empty()) {
+                // The "clear" pattern on an element with no drop function under its patterns: it has none again,
+                // rather than a function that loses nothing and draws for every message
+                setDropFunction(nlohmann::json(), mode);
+                return;
+            }
             drop_function_ = drop_function;
-            drop_function_config_ = describeDropFunction(config, drop_function_config_);
+            drop_function_config_ = std::move(description);
             availability_generation_++;
             setAvailable(!drop_function->makesUnavailable());
             armAvailabilityCheck();

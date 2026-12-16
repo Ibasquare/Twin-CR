@@ -461,6 +461,56 @@ TEST_F(ElementContingencies, AnEmptyDelayOrDropFunctionThatIsOnlyCheckedRemovesN
     EXPECT_TRUE(link().isAvailable());
 }
 
+TEST_F(ElementContingencies, AClearOfTheDropPatternsLeavesNoDropFunctionWhereThereWasNone) {
+    at(10.0);
+    const json config = link().getElementConfig(), state = link().getElementState();
+    ASSERT_TRUE(link().getDropFunctionConfig().empty());
+    ASSERT_FALSE(state.contains("drop_function"));
+
+    // A clear on an element that has no drop function: it has none afterwards
+    command({{"drop_function", kClear}});
+    EXPECT_EQ(link().getElementConfig(), config);
+    EXPECT_EQ(link().getElementState(), state);
+
+    // A failure laid over nothing, then its clear: nothing again
+    const json failure = {{"drop_function", pattern("failure")}};
+    command(failure);
+    ASSERT_FALSE(link().isAvailable());
+    ASSERT_TRUE(link().getElementState().contains("drop_function"));
+    command({{"drop_function", kClear}});
+    EXPECT_EQ(link().getElementConfig(), config);
+    EXPECT_EQ(link().getElementState(), state);
+    // and the same through the clear of the whole network
+    command(failure);
+    EXPECT_EQ(graph_->clearContingencies(), 1u);
+    EXPECT_EQ(link().getElementConfig(), config);
+    EXPECT_EQ(link().getElementState(), state);
+    EXPECT_TRUE(link().isAvailable());
+
+    // An element that has a drop function gets it back
+    const json loss = {{"type", "random"}, {"value", 0.0}};
+    command({{"drop_function", loss}});
+    command(failure);
+    command({{"drop_function", kClear}});
+    EXPECT_EQ(link().getDropFunctionConfig(), loss);
+    EXPECT_TRUE(link().getElementState().contains("drop_function"));
+
+    // What the element delivers is what it delivers without the clear
+    const auto delivered = [this](bool cleared) {
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        at(10.0);
+        if (cleared) command({{"drop_function", kClear}}, "RTU_2", "ROUTER");
+        std::vector<double> values;
+        for (int i = 0; i < 50; i++) {
+            at(10.0 + 0.1 * (i + 1));
+            values.push_back(through(link("RTU_2", "ROUTER"), "A", 100.0 + i));
+        }
+        return values;
+    };
+    EXPECT_EQ(delivered(true), delivered(false));
+}
+
 TEST_F(ElementContingencies, EachContingencyHasItsOwnRandomStream) {
     // Two noisy contingencies sent together, on two signals: with one stream they would add the same noise
     at(10.0);
