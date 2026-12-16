@@ -44,8 +44,9 @@ co-simulation of power systems.
  * Selection of the signals (all optional; a signal must pass each one that is given):
  *   "kinds"     kinds of signal: "analogue" (a measurement tagged TM), "status" (a measurement tagged TS), "control" (any
  *               control). A measurement with another tag or none is analogue when its value is a real number, status
- *               when it is a boolean or an integer. Default: see the effects. The general interrogation (CG) is never
- *               selected.
+ *               when it is a boolean or an integer: where the measurements carry no TASE.2 data and every value is a
+ *               real number, every measurement is analogue, the states included. Default: see the effects. The general
+ *               interrogation (CG) is never selected.
  *   "signals"   identifiers; '*' stands for any text.
  *   "topics"    topics; '*' stands for any text.
  *   "share"     a share of the signals that pass the rest, in ]0, 1]. The choice is made per signal, from its identifier
@@ -76,9 +77,13 @@ co-simulation of power systems.
  *   quality       the quality information of the message: "validity": "questionable" or "invalid";   analogue, status
  *                 the value is not touched
  * The arithmetic effects (bias, gain, drift, noise, spikes, out_of_range) accept the kinds analogue and control, the
- * state effects (wrong_state, invalid_state) status and control, the others all three. A message the effect cannot
- * act on (a boolean for an arithmetic effect, a real value for a state effect, a message without quality information
- * for "quality") is left as it is and counted. An integer value stays an integer: the result is rounded.
+ * others all three. A state effect (wrong_state, invalid_state) acts on analogue signals only when "analogue" is
+ * written in "kinds", for the states that travel as real numbers: it then needs "signals" (their identifiers) and
+ * both bounds of the declared range, takes the real number as a position, and delivers a real number. A message the
+ * effect cannot act on (a boolean for an arithmetic effect, a real set-point or a real number that is not a whole
+ * number for a state effect, a message without quality information for "quality") is left as it is and counted. So
+ * is a message of the window that passes "signals" and "topics" but is of another kind. An integer value stays an
+ * integer: the result is rounded.
  *
  * Credibility. "plausibility" declares the check of Plausibility.h, and "credibility" says how the function stands to it:
  *   "credible"      every value the function delivers passes the check: the value of the effect is brought back to the
@@ -265,9 +270,13 @@ class IntegrityFunction: public CorruptionFunction {
 
         nlohmann::json state(double now) const override {
             nlohmann::json s = {{"effect", types()[static_cast<size_t>(effect_)]}, {"from", from_}, {"active", now >= from_ && now < to_}, {"corrupted", corrupted_}};
+            s["kinds"] = nlohmann::json::array();
+            for (uint32_t k : {kAnalogue, kStatus, kControl})
+                if (k & kinds_) s["kinds"].push_back(kindName(k));
             if (std::isfinite(to_)) s["to"] = to_;
             if (needs_state_) s["signals"] = signals_.size();
             nlohmann::json unchanged = nlohmann::json::object();
+            if (other_kind_) unchanged["other_kind"] = other_kind_;
             if (not_applicable_) unchanged["not_applicable"] = not_applicable_;
             if (over_capacity_) unchanged["over_max_signals"] = over_capacity_;
             if (implausible_input_) unchanged["true_value_not_plausible"] = implausible_input_;
@@ -282,7 +291,7 @@ class IntegrityFunction: public CorruptionFunction {
             ar(ser20::base_class<CorruptionFunction>(this), effect_, a_, b_, relative_, low_side_, validity_, max_samples_,
                kinds_, signal_patterns_, topic_patterns_, listed_hashes_, listed_lengths_, selects_by_text_, share_threshold_, selection_seed_,
                from_, to_, credibility_, check_, needs_hash_, needs_state_, max_signals_, signals_, replay_,
-               corrupted_, not_applicable_, over_capacity_, implausible_input_, not_falsifiable_, nothing_recorded_);
+               corrupted_, not_applicable_, over_capacity_, implausible_input_, not_falsifiable_, nothing_recorded_, other_kind_);
             if constexpr (Archive::is_loading::value) index_.clear();  // rebuilt from signals_ at the next message
         }
 
@@ -428,12 +437,12 @@ class IntegrityFunction: public CorruptionFunction {
                 case Effect::WrongState:
                     checkKeys(config, owner, {});
                     default_kinds = kStatus;
-                    allowed_kinds = kStatus | kControl;
+                    allowed_kinds = kAnalogue | kStatus | kControl;  // analogue: only when written, see below
                     break;
                 case Effect::InvalidState:
                     checkKeys(config, owner, {"value"});
                     default_kinds = kStatus;
-                    allowed_kinds = kStatus | kControl;
+                    allowed_kinds = kAnalogue | kStatus | kControl;
                     needs_range = needs_both_bounds = true;
                     break;
                 case Effect::Quality: {
@@ -469,6 +478,12 @@ class IntegrityFunction: public CorruptionFunction {
             }
             signal_patterns_ = patternsOf(config, "signals", "identifiers", owner);
             topic_patterns_ = patternsOf(config, "topics", "topics", owner);
+            if (isStateEffect() && (kinds_ & kAnalogue)) {
+                // A state that travels as a real number is told from a measurement by its identifier only, and its valid
+                // positions by the declared range
+                if (signal_patterns_.empty()) fail(owner, "with kind 'analogue' give 'signals': the identifiers of the states that travel as real numbers");
+                needs_range = needs_both_bounds = true;
+            }
             // A long list of plain identifiers is looked up by hash instead of being compared one by one
             const size_t listed = static_cast<size_t>(std::count_if(signal_patterns_.begin(), signal_patterns_.end(), [](const integrity::Pattern& p) { return p.exact; }));
             if (listed > kComparedIdentifiers) {
@@ -587,9 +602,13 @@ class IntegrityFunction: public CorruptionFunction {
             const double t = info.time_received;
             if (!(t >= from_ && t < to_)) return;
             const uint32_t kind = kindOf(info, is_control);
-            if (!(kind & kinds_)) return;
             uint64_t hash = 0;
             bool hashed = false;
+            if (!(kind & kinds_)) {
+                // Counted when the identifier and the topic are selected, so that the state says why nothing happens
+                if (kind && (!selects_by_text_ || selectedByText(info, hash, hashed))) other_kind_++;
+                return;
+            }
             if (selects_by_text_ && !selectedByText(info, hash, hashed)) return;
             integrity::SignalState* signal = nullptr;
             if (needs_hash_) {
@@ -670,8 +689,10 @@ class IntegrityFunction: public CorruptionFunction {
 
             const bool is_bool = std::holds_alternative<bool>(info.value.value);
             const bool is_int = std::holds_alternative<int>(info.value.value);
-            const bool is_state = kind == kStatus || is_bool || (kind == kControl && is_int);
             const double x = info.value.to_double();
+            // A state effect told to act on analogue signals takes their real numbers as positions
+            const bool is_state = kind == kStatus || is_bool || (kind == kControl && is_int) || (kind == kAnalogue && isStateEffect());
+            const bool is_position = is_int || x == std::round(x);  // a real number that is not a whole number is not a position
             const double scale = relative_ ? std::fabs(x) : 1.0;
             double candidate = x;
             bool acts = true;  // false: this message is not touched by the effect (a spike that does not come, the recording)
@@ -740,7 +761,7 @@ class IntegrityFunction: public CorruptionFunction {
                     break;
                 }
                 case Effect::WrongState: {
-                    if (!is_state) return notApplicable();
+                    if (!is_state || !is_position) return notApplicable();
                     if (is_bool) {
                         candidate = x >= 0.5 ? 0.0 : 1.0;
                     } else {
@@ -754,7 +775,7 @@ class IntegrityFunction: public CorruptionFunction {
                     break;
                 }
                 case Effect::InvalidState:
-                    if (is_bool || !is_state) return notApplicable();
+                    if (is_bool || !is_state || !is_position) return notApplicable();
                     candidate = a_;
                     break;
                 case Effect::Quality:
@@ -800,6 +821,10 @@ class IntegrityFunction: public CorruptionFunction {
 
         void notApplicable() {
             not_applicable_++;
+        }
+
+        bool isStateEffect() const {
+            return effect_ == Effect::WrongState || effect_ == Effect::InvalidState;
         }
 
         // --- Credibility -----------------------------------------------------------------------------------------------
@@ -924,6 +949,7 @@ class IntegrityFunction: public CorruptionFunction {
         uint64_t implausible_input_ = 0;
         uint64_t not_falsifiable_ = 0;
         uint64_t nothing_recorded_ = 0;
+        uint64_t other_kind_ = 0;  // messages of the window that pass the identifiers and topics but are of another kind
 };
 
 }  // namespace ifm

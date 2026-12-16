@@ -932,7 +932,8 @@ TEST(IntegrityEffect, AWrongStateIsAnotherValidState) {
     EXPECT_EQ(order->state(0.0)["left_unchanged"]["not_applicable"], 1);
     EXPECT_EQ(through(*order, "BREAKER", Value(true), 0.0), 1.0);
 
-    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}}, "does not act on kind 'analogue' (status, control)");
+    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}}, "with kind 'analogue' give 'signals'");
+    expectRefused({{"type", "wrong_state"}, {"kinds", {"measurement"}}}, "unknown kind 'measurement' (analogue, status, control)");
     expectRefused({{"type", "wrong_state"}, {"value", 1}}, "unknown parameter 'value'");
 }
 
@@ -951,7 +952,99 @@ TEST(IntegrityEffect, AnInvalidStateIsOutOfTheValidPositions) {
     expectRefused({{"type", "invalid_state"}}, "give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
     expectRefused({{"type", "invalid_state"}, {"plausibility", {{"min", 0}}}}, "give the valid positions");
     expectRefused({{"type", "invalid_state"}, {"value", 1}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "'value' must be out of the valid positions");
-    expectRefused({{"type", "invalid_state"}, {"kinds", {"analogue"}}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "does not act on kind 'analogue'");
+    expectRefused({{"type", "invalid_state"}, {"kinds", {"analogue"}}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "with kind 'analogue' give 'signals'");
+}
+
+// On a platform whose measurements carry no TASE.2 data, the state of a breaker travels as a real number (1.0 open,
+// 2.0 closed): by its type it is an analogue signal.
+TEST(IntegrityEffect, AStateThatTravelsAsARealNumberIsFalsifiedWhenAskedFor) {
+    const json positions = {{"min", 1}, {"max", 2}};
+    const std::string breaker = "NETWORK_G1_breaker_state_value";
+
+    // By default the state effects act on status signals: nothing happens here, and the state of the function says why
+    auto by_default = make({{"type", "wrong_state"}, {"signals", {breaker}}, {"plausibility", positions}});
+    EXPECT_EQ(through(*by_default, breaker, 2.0, 0.0), 2.0);
+    EXPECT_EQ(through(*by_default, breaker, 2.0, 1.0), 2.0);
+    EXPECT_EQ(through(*by_default, "NETWORK_B1_U_value", 225.0, 1.0), 225.0);  // not selected: not counted
+    json state = by_default->state(1.0);
+    EXPECT_EQ(state["corrupted"], 0);
+    EXPECT_EQ(state["kinds"], json({"status"}));
+    EXPECT_EQ(state["left_unchanged"]["other_kind"], 2);
+
+    // Asked for: the real number is a position of the declared range, and stays a real number
+    auto wrong = make({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {"NETWORK_*_breaker_state_value"}}, {"plausibility", positions}});
+    auto m = measurement(breaker, Value(2.0), 0.0);
+    wrong->apply(m);
+    EXPECT_TRUE(std::holds_alternative<double>(m.value.value));
+    EXPECT_EQ(m.value.to_double(), 1.0);
+    EXPECT_EQ(through(*wrong, breaker, 1.0, 1.0), 2.0);
+    EXPECT_EQ(through(*wrong, breaker, 0.0, 2.0), 1.0);                        // not a valid position: the first valid one
+    EXPECT_EQ(through(*wrong, breaker, 2.0, 3.0, tagged(TM)), 1.0);            // tagged as a measurement: the same
+    EXPECT_EQ(through(*wrong, "NETWORK_B1_U_value", 225.0, 3.0), 225.0);       // another signal
+    state = wrong->state(3.0);
+    EXPECT_EQ(state["corrupted"], 4);
+    EXPECT_EQ(state["kinds"], json({"analogue"}));
+    EXPECT_FALSE(state.contains("left_unchanged"));
+    // A real number that is not a whole number is not a position: left as it is, and counted
+    EXPECT_EQ(through(*wrong, breaker, 1.5, 4.0), 1.5);
+    EXPECT_EQ(wrong->state(4.0)["left_unchanged"]["not_applicable"], 1);
+    // The status signals are no longer acted on unless they are asked for too
+    EXPECT_EQ(through(*wrong, breaker, Value(true), 5.0), 1.0);
+    EXPECT_EQ(wrong->state(5.0)["left_unchanged"]["other_kind"], 1);
+    auto both = make({{"type", "wrong_state"}, {"kinds", {"analogue", "status"}}, {"signals", {breaker}}, {"plausibility", positions}});
+    EXPECT_EQ(through(*both, breaker, 2.0, 0.0), 1.0);
+    EXPECT_EQ(through(*both, breaker, Value(true), 0.0), 0.0);
+    EXPECT_EQ(through(*both, breaker, Value(1), 0.0), 2.0);
+
+    // A position out of the valid ones
+    auto invalid = make({{"type", "invalid_state"}, {"kinds", {"analogue"}}, {"signals", {breaker}}, {"plausibility", positions}});
+    auto i = measurement(breaker, Value(2.0), 0.0);
+    invalid->apply(i);
+    EXPECT_TRUE(std::holds_alternative<double>(i.value.value));
+    EXPECT_EQ(i.value.to_double(), 3.0);
+    EXPECT_EQ(through(*invalid, breaker, 2.25, 0.0), 2.25);
+    EXPECT_EQ(invalid->state(0.0)["left_unchanged"]["not_applicable"], 1);
+    auto chosen = make({{"type", "invalid_state"}, {"value", 0}, {"kinds", {"analogue"}}, {"signals", {breaker}}, {"plausibility", positions}, {"credibility", "non_credible"}});
+    EXPECT_EQ(through(*chosen, breaker, 1.0, 0.0), 0.0);
+
+    // Such a position is judged as a state: on its range only, whatever the tolerance and the rate
+    auto credible = make({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {breaker}}, {"credibility", "credible"},
+                          {"plausibility", {{"min", 1}, {"max", 2}, {"abs_tolerance", 0.1}, {"max_rate", 0.001}}}});
+    EXPECT_EQ(through(*credible, breaker, 2.0, 0.0), 1.0);
+    EXPECT_EQ(through(*credible, breaker, 2.0, 0.001), 1.0);
+
+    // A stuck state needs nothing special: frozen acts on analogue signals by default
+    auto stuck = make({{"type", "frozen"}, {"signals", {breaker}}});
+    EXPECT_EQ(through(*stuck, breaker, 2.0, 0.0), 2.0);
+    EXPECT_EQ(through(*stuck, breaker, 1.0, 1.0), 2.0);
+    // Restricted to status signals, it does nothing here, and says so
+    auto status_only = make({{"type", "frozen"}, {"kinds", {"status"}}});
+    EXPECT_EQ(through(*status_only, breaker, 2.0, 0.0), 2.0);
+    EXPECT_EQ(through(*status_only, breaker, 1.0, 1.0), 1.0);
+    EXPECT_EQ(status_only->state(1.0)["left_unchanged"]["other_kind"], 2);
+    EXPECT_EQ(status_only->state(1.0)["signals"], 0);
+
+    // The general interrogation is not counted; a message outside the window neither
+    auto windowed = make({{"type", "wrong_state"}, {"start", 10.0}});
+    through(*windowed, breaker, 2.0, 5.0);
+    auto cg = measurement("CG", Value(1.0), 12.0, tagged(tase2::SignalisationType::CG));
+    windowed->apply(cg);
+    EXPECT_FALSE(windowed->state(12.0).contains("left_unchanged"));
+
+    // What to write
+    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"plausibility", positions}},
+                  "with kind 'analogue' give 'signals': the identifiers of the states that travel as real numbers");
+    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"topics", {"substation_1"}}, {"plausibility", positions}}, "with kind 'analogue' give 'signals'");
+    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {breaker}}}, "give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
+    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {breaker}}, {"plausibility", {{"max", 2}}}}, "give the valid positions");
+    expectRefused({{"type", "invalid_state"}, {"kinds", {"status", "analogue"}}, {"plausibility", positions}}, "with kind 'analogue' give 'signals'");
+    // Unchanged: without "analogue" a wrong state needs neither identifiers nor a range
+    EXPECT_EQ(refusal({{"type", "wrong_state"}}), "");
+    EXPECT_EQ(refusal({{"type", "wrong_state"}, {"kinds", {"status", "control"}}}), "");
+
+    // The count of the messages of another kind is part of the dump
+    auto restored = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(by_default));
+    EXPECT_EQ(restored->state(1.0), by_default->state(1.0));
 }
 
 TEST(IntegrityEffect, OutOfRangeLeavesTheDeclaredRange) {
