@@ -53,6 +53,9 @@ engineering starting points, not calibrated truth: replace or extend them with m
 With `generator.traffic`, the tool sizes generated queues to stay below `max_utilisation` and reports element load,
 utilisation, M/G/1 or M/M/c mean delay, and coupling-step burst time. A non-queue or time-varying function is reported
 as unanalysable; path summaries are withheld rather than silently treating it as zero delay.
+`message_size_bytes` in `generator.traffic` (default 64, the default of a queue) is the size of a message on the links
+whose profile gives none. It is written in the queue of such a link when the link carries declared traffic, so that
+the queue serves the messages the tool sized it for.
 The orchestrator emits the messages of a coupling step at one instant. With `coupling_step`, the tool therefore also
 raises the buffers (`max_backlog_seconds`, `max_queue_messages`, `max_queue_bytes`) that could not hold the messages of
 one step arriving at once: an element loaded to 70 % of its capacity receives 0.7 s of work every second, and a
@@ -92,7 +95,8 @@ report), not the mean times of the report.
 
 With `"steady_state": true` in `generator.traffic` (which then needs `coupling_step`), every loaded generated queue is
 written with `coupling_step`, and with its load as `offered_messages_per_second` when its wait has a closed form: an
-exponential service without shift, or a constant link rate with one message size on one server. Such an element draws
+exponential service without shift, or a constant link rate with one message size on one server. The generator asks
+the queue itself, so the elements it counts in steady state are those the queue runs in steady state. Such an element draws
 its delays from the steady state, so a run with no contingency reproduces the mean times of the report, and it is
 simulated, with arrivals spread over the step, only while a flood or a reduced capacity acts on it
 ([ifm_queueing.md](ifm_queueing.md), section 1.7). The other loaded generated queues are simulated with spread

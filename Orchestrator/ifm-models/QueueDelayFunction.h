@@ -416,39 +416,23 @@ class QueueDelay: public DelayFunction {
             }
 
             /**
-             * Closed-form wait of the element under its declared load, when its nominal description has one: an
-             * exponential service with a constant mean and no shift (any number of servers), or a constant link rate
-             * with one message size on one server. Any other element, and one that cannot keep up with its load, is
-             * simulated message by message.
+             * Closed-form wait of the element under its declared load, when its nominal description has one
+             * (steady::serviceOf). Any other element, and one that cannot keep up with its load, is simulated message
+             * by message.
              */
             void steadyState(const nlohmann::json& j) {
-                double mean = 0.0, scv = 0.0;
-                if (service_time) {
-                    const auto exponential = service_time->plainExponentialMean();
-                    const auto factor = scaled_service ? nominalNumber(j, "service_rate_factor") : std::optional<double>(1.0);
-                    if (!exponential || !factor) return;
-                    mean = *exponential / *factor;
-                    scv = 1.0;
-                } else {
-                    const auto rate = nominalNumber(j, "link_rate_bps");
-                    if (!rate || !uniform_size || servers != 1) return;
-                    mean = size_bytes[0] * 8.0 / *rate;
-                }
-                const auto wait = steady::waitOf(mean, scv, servers, offered_rate);
+                const auto service = steady::serviceOf(j);
+                if (!service) return;
+                const auto wait = steady::waitOf(service->mean, service->scv, servers, offered_rate);
                 if (!wait) return;
                 steady = true;
                 wait_probability = wait->probability;
                 conditional_wait = wait->probability > 0 ? wait->mean / wait->probability : 0.0;
-                mean_service = mean;
-                if (service_time && servers == 1) sojourn_mean = mean + wait->mean;  // M/M/1: 1 / (mu - lambda)
+                mean_service = service->mean;
+                if (service_time && servers == 1) sojourn_mean = service->mean + wait->mean;  // M/M/1: 1 / (mu - lambda)
             }
 
-            /** Value of 'key' when no pattern acts on the queue (a pattern records it under "_nominal"); none if it varies in time. */
-            static std::optional<double> nominalNumber(const nlohmann::json& j, const char* key) {
-                if (j.contains("_nominal") && j.at("_nominal").contains(key) && j.at("_nominal").at(key).is_number()) return j.at("_nominal").at(key).get<double>();
-                if (j.contains(key) && j.at(key).is_number()) return j.at(key).get<double>();
-                return std::nullopt;
-            }
+            static std::optional<double> nominalNumber(const nlohmann::json& j, const char* key) { return steady::nominalNumber(j, key); }
 
             template<class Archive>
             void serialize(Archive& ar) {

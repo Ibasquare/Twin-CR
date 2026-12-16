@@ -512,6 +512,91 @@ TEST(Generator, SteadyStateLeavesOtherServicesSimulated) {
     EXPECT_EQ(network.report.at("summary").at("simulated_elements"), 17);
 }
 
+namespace {
+
+/** Every loaded generated queue is in steady state exactly when the generator wrote its load, and the report counts them. */
+void expectTheCountsOfTheReportToBeThoseOfTheQueues(const GeneratedNetwork& network) {
+    std::map<std::string, double> load;
+    for (const auto& row : network.report.at("elements")) load[row.at("element").get<std::string>()] = row.at("offered_messages_per_second").get<double>();
+    size_t steady = 0, simulated = 0;
+    auto check = [&](const std::string& name, const json& entry) {
+        if (!load.contains(name) || !entry.contains("_profile")) return;  // no declared traffic, or given in the input
+        const json& queue = entry.at("delay_function");
+        const bool in_steady_state = makeQueue(queue)->state(0.0).at("mode") == "steady_state";
+        EXPECT_EQ(queue.contains("offered_messages_per_second"), in_steady_state) << name << " " << queue.dump();
+        (in_steady_state ? steady : simulated)++;
+    };
+    for (const auto& c : network.config.at("links_characteristics")) check(c.at("from").get<std::string>() + " -> " + c.at("to").get<std::string>(), c);
+    for (const auto& c : network.config.at("nodes_characteristics")) check(c.at("node").get<std::string>(), c);
+    EXPECT_EQ(network.report.at("summary").at("steady_state_elements"), steady);
+    EXPECT_EQ(network.report.at("summary").at("simulated_elements"), simulated);
+}
+
+}  // namespace
+
+TEST(Generator, SteadyStateCountsAreThoseOfTheQueues) {
+    expectTheCountsOfTheReportToBeThoseOfTheQueues(generateNetwork(withGenerator(treeGraph(2, 3), jacksonGenerator(true))));
+    json typical = kTypicalHints;
+    typical["traffic"] = {{"messages_per_second", {{"RTU", 20}}}, {"coupling_step", 1.0}, {"steady_state", true}};
+    expectTheCountsOfTheReportToBeThoseOfTheQueues(generateNetwork(withGenerator(treeGraph(2, 3), typical)));
+}
+
+TEST(Generator, AShiftThatVariesInTimeIsNotInSteadyState) {
+    // The shift of an exponential service written as a time function: the queue has no closed form for it
+    json generator = jacksonGenerator(true);
+    generator["profiles"]["jackson_node"]["delay_function"]["service_time"]["shift"] = {{"type", "ramp"}, {"start", 10}, {"end", 20}, {"from", 0.0}, {"to", 0.0005}};
+    const auto network = generateNetwork(withGenerator(treeGraph(2, 3), generator));
+    const json& queue = entryOf(network.config, "SCADA")->at("delay_function");
+    EXPECT_FALSE(queue.contains("offered_messages_per_second"));
+    EXPECT_EQ(makeQueue(queue)->state(0.0).at("mode"), "simulated");
+    EXPECT_EQ(network.report.at("summary").at("steady_state_elements"), 8);   // the links
+    EXPECT_EQ(network.report.at("summary").at("simulated_elements"), 9);      // the nodes
+    expectTheCountsOfTheReportToBeThoseOfTheQueues(network);
+    // such a service is not analysed either: its mean is not that of the constants written
+    EXPECT_EQ(network.report.at("summary").at("unanalysable_elements").size(), 9u);
+    // a shift of zero written as a number is no shift
+    generator["profiles"]["jackson_node"]["delay_function"]["service_time"]["shift"] = 0.0;
+    const auto none = generateNetwork(withGenerator(treeGraph(2, 3), generator));
+    EXPECT_EQ(none.report.at("summary").at("steady_state_elements"), 17);
+    expectTheCountsOfTheReportToBeThoseOfTheQueues(none);
+    // and a shift that is not zero leaves the element simulated, with its mean in the report
+    generator["profiles"]["jackson_node"]["delay_function"]["service_time"]["shift"] = 0.0001;
+    const auto shifted = generateNetwork(withGenerator(treeGraph(2, 3), generator));
+    EXPECT_EQ(shifted.report.at("summary").at("steady_state_elements"), 8);
+    EXPECT_TRUE(shifted.report.at("summary").at("unanalysable_elements").empty());
+    expectTheCountsOfTheReportToBeThoseOfTheQueues(shifted);
+}
+
+TEST(Generator, TheMessageSizeOfTheTrafficIsWrittenOnLinksThatGiveNone) {
+    // A link profile without a message size, sized by the generator for the 30-byte messages of the traffic: the queue
+    // has to serve messages of that size, not of its own default, or it would not carry the load it was sized for
+    json generator = jacksonGenerator(true);
+    generator["profiles"]["jackson_link"] = {{"delay_function", {{"type", "queue"}, {"link_rate_bps", 1000}}}};
+    generator["traffic"]["message_size_bytes"] = 30;
+    const auto network = generateNetwork(withGenerator(treeGraph(2, 3), generator));
+    const json& queue = entryOf(network.config, "ARP_1", "SCADA")->at("delay_function");
+    EXPECT_EQ(queue.at("message_size_bytes"), 30);
+    EXPECT_EQ(makeQueue(queue)->state(0.0).at("mode"), "steady_state");
+    EXPECT_FALSE(entryOf(network.config, "SCADA", "ARP_1")->at("delay_function").contains("message_size_bytes"));  // no declared traffic
+    EXPECT_EQ(network.report.at("summary").at("steady_state_elements"), 17);
+    expectTheCountsOfTheReportToBeThoseOfTheQueues(network);
+    // the delay of the element in a run is the one of the report
+    for (const auto& row : network.report.at("elements")) {
+        if (row.at("element") != "ARP_1 -> SCADA") continue;
+        auto q = makeQueue(queue, 77);
+        double sum = 0;
+        for (int step = 0; step < 2000; step++)
+            for (int i = 0; i < 120; i++) sum += delayAt(*q, step);
+        EXPECT_NEAR(sum / (2000 * 120), row.at("mean_seconds").get<double>(), 0.03 * row.at("mean_seconds").get<double>());
+    }
+    // a profile that gives its size keeps it, and without a size in the traffic nothing is written
+    generator["profiles"]["jackson_link"]["delay_function"]["message_size_bytes"] = 80;
+    EXPECT_EQ(entryOf(generateNetwork(withGenerator(treeGraph(2, 3), generator)).config, "ARP_1", "SCADA")->at("delay_function").at("message_size_bytes"), 80);
+    generator["profiles"]["jackson_link"]["delay_function"].erase("message_size_bytes");
+    generator["traffic"].erase("message_size_bytes");
+    EXPECT_FALSE(entryOf(generateNetwork(withGenerator(treeGraph(2, 3), generator)).config, "ARP_1", "SCADA")->at("delay_function").contains("message_size_bytes"));
+}
+
 TEST(Generator, SteadyStateNeedsACouplingStep) {
     json generator = jacksonGenerator(true);
     generator["traffic"].erase("coupling_step");

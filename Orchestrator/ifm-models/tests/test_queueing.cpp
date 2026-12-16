@@ -1306,6 +1306,62 @@ TEST(SteadyStateQueue, NoClosedFormStaysSimulated) {
     EXPECT_EQ(makeQueue(classes)->state(0.0).at("mode"), "simulated");
 }
 
+TEST(SteadyStateQueue, TheQueueAndTheClosedFormAgreeOnWhichDescriptionsHaveOne) {
+    // steady::waitOfQueue is what the network generator asks before it writes the load of an element
+    const json exponential = {{"type", "exponential"}, {"mean", 0.01}};
+    auto service = [&](json law, json more = json::object()) {
+        json d = {{"type", "queue"}, {"service_time", std::move(law)}};
+        d.update(more);
+        return d;
+    };
+    auto link = [](json more = json::object()) {
+        json d = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+        d.update(more);
+        return d;
+    };
+    const json ramp = {{"type", "ramp"}, {"start", 10}, {"end", 20}, {"from", 0.0}, {"to", 0.001}};
+    const json hold = {{"type", "hold"}, {"times", {10.0, 30.0}}, {"values", {1.0, 0.5, 1.0}}};
+    const std::vector<std::pair<json, bool>> cases = {
+        {service(exponential), true},
+        {service(exponential, {{"servers", 3}}), true},
+        {service({{"type", "exponential"}, {"mean", {{"type", "constant"}, {"value", 0.01}}}}), true},
+        {service({{"type", "exponential"}, {"mean", 0.01}, {"shift", 0.0}}), true},
+        {service({{"type", "exponential"}, {"mean", 0.01}, {"shift", {{"type", "constant"}, {"value", 0.0}}}}), true},
+        {service({{"type", "exponential"}, {"mean", 0.01}, {"shift", 0.001}}), false},
+        {service({{"type", "exponential"}, {"mean", 0.01}, {"shift", ramp}}), false},
+        {service({{"type", "exponential"}, {"mean", ramp}}), false},
+        {service(exponential, {{"service_rate_factor", 1.25}}), true},
+        {service(exponential, {{"service_rate_factor", 0.5}}), false},   // a utilisation of 1.4
+        {service(exponential, {{"service_rate_factor", hold}}), false},  // written by hand: varies in time
+        {service({{"type", "gamma"}, {"mean", 0.01}, {"stddev", 0.005}}), false},
+        {service({{"type", "fixed"}, {"value", 0.01}}), false},
+        {service(0.01), false},
+        {link(), true},
+        {link({{"message_sizes_bytes", {{"TS", 60}, {"measurement", 60}}}}), true},
+        {link({{"message_sizes_bytes", {{"TS", 30}}}}), false},
+        {link({{"servers", 2}}), false},
+        {link({{"link_rate_bps", {{"type", "constant"}, {"value", 48000}}}}), false},
+        {link({{"link_rate_bps", 24000}}), false},  // a utilisation of 1.4
+        {json{{"type", "queue"}, {"link_rate_bps", 51200}}, true},  // 64 bytes when no size is given: 10 ms
+    };
+    for (const auto& [description, expected] : cases) {
+        EXPECT_EQ(steady::waitOfQueue(description, 70.0).has_value(), expected) << description.dump();
+        json declared = description;
+        declared["offered_messages_per_second"] = 70;
+        EXPECT_EQ(makeQueue(declared)->state(0.0).at("mode") == "steady_state", expected) << description.dump();
+    }
+    // A capacity changed by a pattern: the closed form is that of the nominal value, and the element comes back to it
+    json degraded = service(exponential, {{"service_rate_factor", hold}, {"_nominal", {{"service_rate_factor", 1.0}}}});
+    EXPECT_TRUE(steady::waitOfQueue(degraded, 70.0).has_value());
+    degraded["offered_messages_per_second"] = 70;
+    auto q = makeQueue(degraded);
+    EXPECT_EQ(q->state(0.0).at("mode"), "simulated");
+    feedBatches(*q, 70, 30, 50);
+    EXPECT_EQ(q->state(49.0).at("mode"), "steady_state");
+    EXPECT_NEAR(steady::serviceOf(json{{"type", "queue"}, {"link_rate_bps", 51200}})->mean, 0.01, 1e-15);
+    EXPECT_NEAR(steady::serviceOf(service(exponential, {{"service_rate_factor", 1.25}}))->mean, 0.008, 1e-15);
+}
+
 TEST(SteadyStateQueue, ObservedUtilisationIsReported) {
     auto q = makeQueue(kSteadyLink);  // 70 per second declared
     feedBatches(*q, 140, 0, 100);     // twice as many arrive

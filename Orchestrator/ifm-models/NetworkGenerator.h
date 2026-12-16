@@ -10,6 +10,7 @@ co-simulation of power systems.
 #define IFM_NETWORK_GENERATOR_H
 
 #include "NetworkProfiles.h"
+#include "QueueSteadyState.h"
 #include "Seeding.h"
 
 #include <nlohmann/json.hpp>
@@ -67,6 +68,9 @@ co-simulation of power systems.
  * 'max_queue_bytes') that could not hold the messages of one step arriving at once, and the report gives the time for
  * an element to serve the batches of one step, which bounds the delay added by the bursts. Every change is listed in
  * the report under "adjusted_for_load", with the value that was drawn.
+ *
+ * "message_size_bytes" in "traffic" (default 64, the default of a queue) is the size of a message on the links whose
+ * profile gives none; it is written in the queue of such a link when it carries declared traffic.
  *
  * With "steady_state": true in "traffic" (and a "coupling_step"), every loaded generated queue is written with
  * 'coupling_step', and with its load as 'offered_messages_per_second' when the queue has a closed-form wait for it:
@@ -205,6 +209,7 @@ inline Service serviceOf(const nlohmann::json& delay_function, double default_si
             s.scv = 0.0;
             s.known = true;
         } else if (d.contains("mean") && d.at("mean").is_number()) {
+            if (d.contains("shift") && !d.at("shift").is_number()) return s;  // a shift that varies in time
             s.mean = d.at("mean").get<double>() + (d.contains("shift") && d.at("shift").is_number() ? d.at("shift").get<double>() : 0.0);
             if (type == "exponential") {
                 const double m = d.at("mean").get<double>();
@@ -455,6 +460,10 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
         for (auto& element : elements) {
             if (!element.generated || !(element.load > 0) || !element.functions.contains("delay_function")) continue;
             json& queue = element.functions["delay_function"];
+            // The size the traffic declares is the one the analysis uses for a link that gives none: the queue is told,
+            // or it would serve messages of its own default size and not carry the load it is sized for here
+            if (traffic.contains("message_size_bytes") && queue.is_object() && queue.contains("link_rate_bps") && !queue.contains("message_size_bytes"))
+                queue["message_size_bytes"] = default_size;
             generator::Service s = generator::serviceOf(queue, default_size);
             if (!s.known) continue;
             json change = {{"element", element.is_link ? element.a + " -> " + element.b : element.a}, {"offered_messages_per_second", element.load}};
@@ -498,8 +507,10 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
         }
 
         // Steady state: every loaded generated queue is told the coupling step, so that it is simulated with spread
-        // arrivals when it has to be, and its load when the queue has a closed-form wait for it (QueueDelayFunction.h):
-        // an exponential service without shift, or a constant link rate with one message size on one server
+        // arrivals when it has to be, and its load when the queue has a closed-form wait for it. The queue decides that
+        // (steady::waitOfQueue, the test it applies itself): an exponential service without shift, or a constant link
+        // rate with one message size on one server, below a utilisation of 1. The load is written only on an element
+        // analysed with the service the queue has, so that a run shows the times of the report.
         if (steady_state) {
             for (auto& element : elements) {
                 if (!(element.load > 0)) continue;
@@ -511,11 +522,8 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
                 json& queue = element.functions["delay_function"];
                 if (!queue.is_object() || queue.value("type", std::string()) != "queue") continue;
                 queue["coupling_step"] = coupling_step;
-                const generator::Service s = generator::serviceOf(queue, default_size);
-                const bool exponential = !s.by_rate && s.scv == 1.0 && queue.contains("service_time") &&
-                                         queue.at("service_time").value("type", std::string()) == "exponential" && !queue.contains("service_rate_factor");
-                const bool constant_rate = s.by_rate && s.servers == 1 && !queue.contains("message_sizes_bytes");
-                if (s.known && (exponential || constant_rate) && !queue.contains("background_load") && element.load * s.mean / s.servers < 1) {
+                const bool analysed = generator::serviceOf(queue, default_size).known && !queue.contains("service_rate_factor");
+                if (analysed && !queue.contains("background_load") && steady::waitOfQueue(queue, element.load)) {
                     queue["offered_messages_per_second"] = element.load;
                     steady_elements++;
                 } else {
