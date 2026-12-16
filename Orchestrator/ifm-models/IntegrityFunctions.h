@@ -42,9 +42,10 @@ co-simulation of power systems.
  *    "credibility": "credible", "plausibility": {"abs_tolerance": 0.05, "max_rate": 0.01}}
  *
  * Selection of the signals (all optional; a signal must pass each one that is given):
- *   "kinds"     kinds of signal: "analogue" (a measurement tagged TM, or untagged with a real value), "status" (tagged TS,
- *               or untagged with a boolean or an integer value), "control" (any control). Default: see the effects.
- *               The general interrogation (CG) is never selected.
+ *   "kinds"     kinds of signal: "analogue" (a measurement tagged TM), "status" (a measurement tagged TS), "control" (any
+ *               control). A measurement with another tag or none is analogue when its value is a real number, status
+ *               when it is a boolean or an integer. Default: see the effects. The general interrogation (CG) is never
+ *               selected.
  *   "signals"   identifiers; '*' stands for any text.
  *   "topics"    topics; '*' stands for any text.
  *   "share"     a share of the signals that pass the rest, in ]0, 1]. The choice is made per signal, from its identifier
@@ -64,7 +65,8 @@ co-simulation of power systems.
  *   spikes        with 'probability' per message, value +/- 'magnitude' ("relative" as above)       analogue
  *   constant      'value'                                                                           analogue, status
  *   out_of_range  a value beyond the declared range: above its "max" ("side": "high", the default)  analogue
- *                 or below its "min" ("low"), by 'margin' times its width (default 0.1)
+ *                 or below its "min" ("low"), by 'margin' times its width (default 0.1; a range
+ *                 with one bound: times the magnitude of the bound, at least 1)
  *   frozen        the first value seen in the window, for as long as the window lasts               analogue, status
  *   replay        the values of the first 'record' seconds of the window, played again in a loop    analogue, status
  *                 for the rest of it (at most 'max_samples' values per signal, default 32)
@@ -876,7 +878,7 @@ class IntegrityFunction: public CorruptionFunction {
             const auto beyond = [&](bool high_side) {
                 const double bound = high_side ? check_.max : check_.min;
                 if (!std::isfinite(bound)) return false;
-                const double margin = o.is_state ? 1.0 : (width > 0 ? 0.1 * width : std::max(1.0, 0.1 * std::fabs(bound)));
+                const double margin = o.is_state ? 1.0 : 0.1 * (width > 0 ? width : std::max(1.0, std::fabs(bound)));  // as out_of_range
                 return fails(high_side ? bound + margin : bound - margin);
             };
             return beyond(up) || beyond(!up);

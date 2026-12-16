@@ -1077,7 +1077,7 @@ TEST(Credibility, ANonCredibleBiasLeavesTheTolerance) {
     EXPECT_DOUBLE_EQ(through(*down, "A", 225.0, 0.0), -40.0);
     // A single bound: that side, whatever the side of the effect
     auto floor_only = make({{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}, {"plausibility", {{"min", 0.0}}}});
-    EXPECT_LT(through(*floor_only, "A", 225.0, 0.0), 0.0);
+    EXPECT_DOUBLE_EQ(through(*floor_only, "A", 225.0, 0.0), -0.1);  // the distance out_of_range takes by default
     // An integer value
     auto integer = make({{"type", "bias"}, {"value", 0.2}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 1.5}}}});
     EXPECT_EQ(through(*integer, "A", Value(100), 0.0, tagged(TM)), 103.0);
