@@ -276,6 +276,69 @@ inline bool selectedByText(const InformationReceived& info, const std::vector<Pa
     return std::binary_search(listed_hashes.begin(), listed_hashes.end(), hash);
 }
 
+inline const char* kindName(uint32_t kind) {
+    return kind == kAnalogue ? "analogue" : kind == kStatus ? "status" : "control";
+}
+
+/**
+ * The kinds of signal of "kinds" (absent: 'default_kinds'), each one among 'allowed_kinds'; 'when_absent' says in a
+ * refusal what leaving the key out gives.
+ */
+inline uint32_t kindsOf(const nlohmann::json& config, uint32_t default_kinds, uint32_t allowed_kinds, const std::string& owner,
+                        const char* when_absent = "the default kinds of the effect") {
+    const auto fail = [&owner](const std::string& text) { throw std::invalid_argument(owner + ": " + text); };
+    if (!config.contains("kinds")) return default_kinds;
+    const nlohmann::json& kinds = config.at("kinds");
+    if (!kinds.is_array()) fail("'kinds' must be a list of analogue, status, control");
+    if (kinds.empty()) fail(std::string("'kinds' must not be empty: leave it out for ") + when_absent);
+    uint32_t selected = 0;
+    for (const auto& entry : kinds) {
+        const std::string name = entry.is_string() ? entry.get<std::string>() : entry.dump();
+        const uint32_t kind = name == "analogue" ? kAnalogue : name == "status" ? kStatus : name == "control" ? kControl : 0;
+        if (!kind) fail("unknown kind '" + name + "' (analogue, status, control)");
+        if (!(kind & allowed_kinds)) {
+            std::string list;
+            for (uint32_t k : {kAnalogue, kStatus, kControl})
+                if (k & allowed_kinds) list += std::string(list.empty() ? "" : ", ") + kindName(k);
+            fail("does not act on kind '" + name + "' (" + list + ")");
+        }
+        selected |= kind;
+    }
+    return selected;
+}
+
+/** The threshold of "share" on a 64-bit hash (the largest value: every signal); 'what' says what the share is of. */
+inline uint64_t shareThresholdOf(const nlohmann::json& config, const std::string& owner, const char* what = "the share of the signals acted on") {
+    double share = 1.0;
+    if (config.contains("share")) {
+        share = config.at("share").is_number() ? config.at("share").get<double>() : -1.0;
+        if (!(share > 0) || share > 1) throw std::invalid_argument(owner + ": 'share' must be in ]0, 1] (" + what + ")");
+    }
+    return share >= 1.0 ? std::numeric_limits<uint64_t>::max() : static_cast<uint64_t>(std::ldexp(share, 64));
+}
+
+/** The seed of the choice made by "share": "selection_seed" when given, else 'seed' (that of the function). */
+inline uint64_t selectionSeedOf(const nlohmann::json& config, uint64_t seed, const std::string& owner) {
+    if (!config.contains("selection_seed")) return seed;
+    const nlohmann::json& s = config.at("selection_seed");
+    if (!s.is_number_unsigned() && !(s.is_number_integer() && s.get<int64_t>() >= 0)) throw std::invalid_argument(owner + ": 'selection_seed' must be a non-negative integer");
+    return splitmix64(s.get<uint64_t>());
+}
+
+/** Whether the signal of hash 'hash' is in the share. */
+inline bool inShare(uint64_t hash, uint64_t selection_seed, uint64_t share_threshold) {
+    return splitmix64(hash ^ selection_seed) <= share_threshold;
+}
+
+/** "max_signals" (absent: 'fallback'). */
+inline uint32_t maxSignalsOf(const nlohmann::json& config, uint32_t fallback, const std::string& owner) {
+    if (!config.contains("max_signals")) return fallback;
+    const nlohmann::json& n = config.at("max_signals");
+    if (!n.is_number_integer() || n.get<int64_t>() < 1 || n.get<int64_t>() > (int64_t{1} << 30))
+        throw std::invalid_argument(owner + ": 'max_signals' must be a positive integer (signals the function keeps a state for)");
+    return static_cast<uint32_t>(n.get<int64_t>());
+}
+
 /** What a function keeps for one selected signal. */
 struct SignalState {
     uint64_t key = 0;          // hash of the identifier
@@ -301,6 +364,45 @@ struct ReplaySample {
         ar(offset, value);
     }
 };
+
+/**
+ * The per-signal states of a function, found by the hash of the identifier through an open-addressing index. The
+ * index is not part of a dump: it is rebuilt from the states at the next message.
+ */
+inline constexpr uint32_t kEmptySlot = std::numeric_limits<uint32_t>::max();
+
+inline void rebuildIndex(const std::vector<SignalState>& signals, std::vector<uint32_t>& index) {
+    size_t size = 16;
+    while (size < signals.size() * 4) size *= 2;
+    index.assign(size, kEmptySlot);
+    const size_t mask = size - 1;
+    for (size_t i = 0; i < signals.size(); i++) {
+        size_t slot = static_cast<size_t>(splitmix64(signals[i].key)) & mask;
+        while (index[slot] != kEmptySlot) slot = (slot + 1) & mask;
+        index[slot] = static_cast<uint32_t>(i);
+    }
+}
+
+/** The state of the signal of hash 'key', created at its first message; null when 'max_signals' are already kept. */
+inline SignalState* stateOf(std::vector<SignalState>& signals, std::vector<uint32_t>& index, uint32_t max_signals, uint64_t key) {
+    if (index.empty()) rebuildIndex(signals, index);
+    const size_t mask = index.size() - 1;
+    size_t slot = static_cast<size_t>(splitmix64(key)) & mask;
+    while (index[slot] != kEmptySlot) {
+        if (signals[index[slot]].key == key) return &signals[index[slot]];
+        slot = (slot + 1) & mask;
+    }
+    if (signals.size() >= max_signals) return nullptr;
+    SignalState created;
+    created.key = key;
+    signals.push_back(created);
+    if (signals.size() * 2 > index.size()) {
+        rebuildIndex(signals, index);
+    } else {
+        index[slot] = static_cast<uint32_t>(signals.size() - 1);
+    }
+    return &signals.back();
+}
 
 }  // namespace integrity
 
@@ -430,7 +532,7 @@ class IntegrityFunction: public CorruptionFunction {
         }
 
         static const char* kindName(uint32_t kind) {
-            return kind == kAnalogue ? "analogue" : kind == kStatus ? "status" : "control";
+            return integrity::kindName(kind);
         }
 
         static std::string numberText(double v) {
@@ -539,25 +641,7 @@ class IntegrityFunction: public CorruptionFunction {
             }
 
             // Selection
-            kinds_ = default_kinds;
-            if (config.contains("kinds")) {
-                const json& kinds = config.at("kinds");
-                if (!kinds.is_array()) fail(owner, "'kinds' must be a list of analogue, status, control");
-                if (kinds.empty()) fail(owner, "'kinds' must not be empty: leave it out for the default kinds of the effect");
-                kinds_ = 0;
-                for (const auto& entry : kinds) {
-                    const std::string name = entry.is_string() ? entry.get<std::string>() : entry.dump();
-                    const uint32_t kind = name == "analogue" ? kAnalogue : name == "status" ? kStatus : name == "control" ? kControl : 0;
-                    if (!kind) fail(owner, "unknown kind '" + name + "' (analogue, status, control)");
-                    if (!(kind & allowed_kinds)) {
-                        std::string list;
-                        for (uint32_t k : {kAnalogue, kStatus, kControl})
-                            if (k & allowed_kinds) list += std::string(list.empty() ? "" : ", ") + kindName(k);
-                        fail(owner, "does not act on kind '" + name + "' (" + list + ")");
-                    }
-                    kinds_ |= kind;
-                }
-            }
+            kinds_ = integrity::kindsOf(config, default_kinds, allowed_kinds, owner);
             signal_patterns_ = integrity::patternsOf(config, "signals", "identifiers", owner);
             topic_patterns_ = integrity::patternsOf(config, "topics", "topics", owner);
             if (isStateEffect() && (kinds_ & kAnalogue)) {
@@ -568,23 +652,9 @@ class IntegrityFunction: public CorruptionFunction {
             }
             integrity::hashLongList(signal_patterns_, listed_hashes_, listed_lengths_);
             selects_by_text_ = !signal_patterns_.empty() || !listed_hashes_.empty() || !topic_patterns_.empty();
-            double share = 1.0;
-            if (config.contains("share")) {
-                share = config.at("share").is_number() ? config.at("share").get<double>() : -1.0;
-                if (!(share > 0) || share > 1) fail(owner, "'share' must be in ]0, 1] (the share of the signals acted on)");
-            }
-            share_threshold_ = share >= 1.0 ? std::numeric_limits<uint64_t>::max() : static_cast<uint64_t>(std::ldexp(share, 64));
-            selection_seed_ = seed;
-            if (config.contains("selection_seed")) {
-                const json& s = config.at("selection_seed");
-                if (!s.is_number_unsigned() && !(s.is_number_integer() && s.get<int64_t>() >= 0)) fail(owner, "'selection_seed' must be a non-negative integer");
-                selection_seed_ = splitmix64(s.get<uint64_t>());
-            }
-            if (config.contains("max_signals")) {
-                const json& n = config.at("max_signals");
-                if (!n.is_number_integer() || n.get<int64_t>() < 1 || n.get<int64_t>() > (int64_t{1} << 30)) fail(owner, "'max_signals' must be a positive integer (signals the function keeps a state for)");
-                max_signals_ = static_cast<uint32_t>(n.get<int64_t>());
-            }
+            share_threshold_ = integrity::shareThresholdOf(config, owner);
+            selection_seed_ = integrity::selectionSeedOf(config, seed, owner);
+            max_signals_ = integrity::maxSignalsOf(config, max_signals_, owner);
 
             // Time window
             const bool relative_times = flagOf(config, "relative_times", false, owner);
@@ -680,7 +750,7 @@ class IntegrityFunction: public CorruptionFunction {
             integrity::SignalState* signal = nullptr;
             if (needs_hash_) {
                 if (!hashed) hash = integrity::hashIdentifier(info.id);
-                if (splitmix64(hash ^ selection_seed_) > share_threshold_) return;  // not in the share: decided by the identifier
+                if (!integrity::inShare(hash, selection_seed_, share_threshold_)) return;  // not in the share: decided by the identifier
                 if (needs_state_) {
                     signal = stateOf(hash);
                     if (!signal) {
@@ -696,36 +766,9 @@ class IntegrityFunction: public CorruptionFunction {
 
         /** The state of the signal of hash 'key', created at its first message; null when max_signals are already kept. */
         integrity::SignalState* stateOf(uint64_t key) {
-            if (index_.empty()) rebuildIndex();
-            const size_t mask = index_.size() - 1;
-            size_t slot = static_cast<size_t>(splitmix64(key)) & mask;
-            while (index_[slot] != kEmptySlot) {
-                if (signals_[index_[slot]].key == key) return &signals_[index_[slot]];
-                slot = (slot + 1) & mask;
-            }
-            if (signals_.size() >= max_signals_) return nullptr;
-            integrity::SignalState created;
-            created.key = key;
-            signals_.push_back(created);
-            if (effect_ == Effect::Replay) replay_.resize(signals_.size() * max_samples_);
-            if (signals_.size() * 2 > index_.size()) {
-                rebuildIndex();
-            } else {
-                index_[slot] = static_cast<uint32_t>(signals_.size() - 1);
-            }
-            return &signals_.back();
-        }
-
-        void rebuildIndex() {
-            size_t size = 16;
-            while (size < signals_.size() * 4) size *= 2;
-            index_.assign(size, kEmptySlot);
-            const size_t mask = size - 1;
-            for (size_t i = 0; i < signals_.size(); i++) {
-                size_t slot = static_cast<size_t>(splitmix64(signals_[i].key)) & mask;
-                while (index_[slot] != kEmptySlot) slot = (slot + 1) & mask;
-                index_[slot] = static_cast<uint32_t>(i);
-            }
+            integrity::SignalState* signal = integrity::stateOf(signals_, index_, max_signals_, key);
+            if (signal && effect_ == Effect::Replay && replay_.size() < signals_.size() * max_samples_) replay_.resize(signals_.size() * max_samples_);
+            return signal;
         }
 
         // --- Effects ---------------------------------------------------------------------------------------------------
@@ -985,8 +1028,6 @@ class IntegrityFunction: public CorruptionFunction {
         }
 
         // --- Data --------------------------------------------------------------------------------------------------------
-
-        static constexpr uint32_t kEmptySlot = std::numeric_limits<uint32_t>::max();
 
         Effect effect_ = Effect::Bias;
         double a_ = 0.0;           // main parameter of the effect (bias, factor, rate, deviation, magnitude, constant, margin, record)
