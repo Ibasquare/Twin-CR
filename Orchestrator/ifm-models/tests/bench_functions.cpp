@@ -15,6 +15,7 @@ co-simulation of power systems.
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
 #include "QueueDelayFunction.h"
+#include "SelectiveDrop.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
 
@@ -172,6 +173,30 @@ int main() {
     element_drop("Element: WAN profile combined drops", wan_drops(24));
     element_drop("Element: packet_loss over the WAN drops",
                  std::make_shared<ifm::WindowedDrop>(wan_drops(26), std::make_shared<ifm::TimeVaryingRandomDrop>(TimeFunction(0.01), 28), 0.0, 500.0, "packet_loss", 0.0));
+
+    // Selective loss: the message of substation_12 is not selected by three other topics, then selected by its own
+    const nlohmann::json other_topics = {"substation_1", "substation_2", "PL*"};
+    const nlohmann::json own_topic = {"substation_1", "substation_12", "PL*"};
+    element_drop("Element: selective, 3 topics, not selected", ifm::SelectiveDrop::fromJson({{"topics", other_topics}}, 29));
+    element_drop("Element: selective, 3 topics, selected", ifm::SelectiveDrop::fromJson({{"topics", own_topic}}, 29));
+    element_drop("Element: selective, commands, a measurement", ifm::SelectiveDrop::fromJson({{"kinds", {"control"}}}, 29));
+    element_drop("Element: selective, commands, a command", ifm::SelectiveDrop::fromJson({{"kinds", {"control"}}}, 29), true);
+    element_drop("Element: selective, 3 topics, rate 0.5", ifm::SelectiveDrop::fromJson({{"topics", own_topic}, {"rate", 0.5}}, 29));
+    element_drop("Element: selective_loss over the WAN drops",
+                 std::make_shared<ifm::WindowedDrop>(wan_drops(30), ifm::SelectiveDrop::fromJson({{"topics", own_topic}}, 32), 0.0, 500.0, "selective_loss", 0.0));
+    {
+        // A share of the sources: 64 substations in turn, each message hashed by its topic
+        std::vector<MeasurementReceived> sources;
+        for (int k = 0; k < 64; k++)
+            sources.emplace_back(MeasurementSent("BAY_1_P_value", Value(100.0), 0.0, "SCADA", {}, "substation_" + std::to_string(k), tm), 0.0);
+        BenchLink link(ifm::SelectiveDrop::fromJson({{"share", 0.5}}, 33));
+        int turn = 0;
+        bench("Element: selective, share 0.5 of 64 sources", [&](double t) {
+            MeasurementReceived& m = sources[static_cast<size_t>(turn++ & 63)];
+            m.time_received = t;
+            return link.apply(m) ? 1.0 : 0.0;
+        });
+    }
 
     // Corruption functions. Sixty-four measurements with their own identifiers cross the function in turn; the first
     // row is the loop alone (no function), to subtract from the others.
