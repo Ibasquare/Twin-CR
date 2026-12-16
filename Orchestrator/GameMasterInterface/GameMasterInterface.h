@@ -15,6 +15,9 @@ co-simulation of power systems.
 
 #include <nats.h>
 
+#include <cstdint>
+#include <string>
+
 /**
  * Class responsible for implementing the control signals sent from the Game Master
  */
@@ -32,6 +35,22 @@ class GameMasterInterface {
          * - An error message (if handling failed)
          */
         std::string handleMessage(const natsMsg* nats_message);
+
+        /**
+         * Text of a reply, for a NATS server that accepts messages of 'max_payload' bytes at most (0 or less: limit
+         * not known). The reply is indented when that fits, else compact; a reply that does not fit either way
+         * would never reach the client, so a refusal that says so is sent in its place.
+         */
+        static std::string replyText(const nlohmann::json& reply, int64_t max_payload) {
+            std::string text = reply.dump(4);
+            if (max_payload <= 0 || text.size() <= static_cast<size_t>(max_payload)) return text;
+            text = reply.dump();
+            if (text.size() <= static_cast<size_t>(max_payload)) return text;
+            nlohmann::json refusal;
+            refusal["status"] = "The reply takes " + std::to_string(text.size()) + " bytes and the NATS server accepts messages of " +
+                                std::to_string(max_payload) + " bytes at most: ask for fewer elements in one command";
+            return refusal.dump(4);
+        }
 
     private:
         void handleControl(const nlohmann::json::basic_json::value_type& j);

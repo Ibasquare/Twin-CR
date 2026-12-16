@@ -615,6 +615,10 @@ Rules of the three commands:
   paused they are.
 - Reading a state changes nothing in the model.
 
+The Game Master interface writes a reply indented when it fits the largest message that the NATS server accepts
+(1 MiB unless the server is configured otherwise), and without spaces when it does not. A reply that does not fit
+either way would be lost: a refusal that says so is sent in its place.
+
 ## 8. Generated networks
 
 `ifm_generate_network <input.json> -o cyber_config.json [--report report.json] [--seed N]` writes an ordinary cyber

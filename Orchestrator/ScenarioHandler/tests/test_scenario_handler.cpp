@@ -11,6 +11,7 @@ co-simulation of power systems.
  * scenario file and as the Game Master sends them.
  */
 
+#include "GameMasterInterface.h"
 #include "ScenarioHandlerHarness.h"
 
 #include <gtest/gtest.h>
@@ -307,4 +308,37 @@ TEST(StateCommands, TheLargestCommandOnANationalNetworkFitsOneMessage) {
     const size_t nats_default_payload = 1024 * 1024;
     EXPECT_LT(reply.dump(4).size(), nats_default_payload);  // as the Game Master interface writes it
     EXPECT_LT(reply.dump().size(), nats_default_payload / 3);
+}
+
+// --- Reply of the Game Master interface --------------------------------------------------------------------------------
+
+TEST(GameMasterReply, IsWrittenIndentedWhenItFitsTheLargestMessageOfTheServer) {
+    const json reply = {{"status", "OK"}, {"reply", {{"time", 12.5}, {"state", {{"available", true}}}}}};
+    EXPECT_EQ(GameMasterInterface::replyText(reply, 1024 * 1024), reply.dump(4));
+    EXPECT_EQ(GameMasterInterface::replyText(reply, static_cast<int64_t>(reply.dump(4).size())), reply.dump(4));
+    // A connection that does not know the limit of its server: as before
+    EXPECT_EQ(GameMasterInterface::replyText(reply, 0), reply.dump(4));
+    EXPECT_EQ(GameMasterInterface::replyText(reply, -1), reply.dump(4));
+}
+
+TEST(GameMasterReply, IsWrittenCompactWhenTheIndentedTextDoesNotFit) {
+    json nodes = json::array();
+    for (int i = 0; i < 100; i++) nodes.push_back({{"node", "substation_" + std::to_string(i)}, {"state", {{"available", true}}}});
+    const json reply = {{"status", "OK"}, {"reply", {{"time", 12.5}, {"nodes", nodes}, {"links", json::array()}}}};
+    const int64_t limit = static_cast<int64_t>(reply.dump(4).size()) - 1;
+    ASSERT_LT(static_cast<int64_t>(reply.dump().size()), limit);
+    const std::string text = GameMasterInterface::replyText(reply, limit);
+    EXPECT_EQ(text, reply.dump());
+    EXPECT_EQ(json::parse(text), reply);  // the same reply
+}
+
+TEST(GameMasterReply, IsARefusalWhenEvenTheCompactTextDoesNotFit) {
+    json nodes = json::array();
+    for (int i = 0; i < 100; i++) nodes.push_back({{"node", "substation_" + std::to_string(i)}, {"state", {{"available", true}}}});
+    const json reply = {{"status", "OK"}, {"reply", {{"time", 12.5}, {"nodes", nodes}, {"links", json::array()}}}};
+    const int64_t limit = static_cast<int64_t>(reply.dump().size()) - 1;
+    const json refusal = json::parse(GameMasterInterface::replyText(reply, limit));
+    EXPECT_EQ(refusal.at("status"), "The reply takes " + std::to_string(reply.dump().size()) + " bytes and the NATS server accepts messages of " +
+                                        std::to_string(limit) + " bytes at most: ask for fewer elements in one command");
+    EXPECT_FALSE(refusal.contains("reply"));
 }

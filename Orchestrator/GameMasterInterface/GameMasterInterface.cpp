@@ -86,13 +86,15 @@ std::string GameMasterInterface::handleMessage(const natsMsg* nats_message) {
         reply["status"] = e.what();
     }
 
+    // A reply longer than the largest message of the server would be lost on the way (the states of many elements)
+    std::string text = replyText(reply, natsConnection_GetMaxPayload(nats_connection_));
     if (reply["status"] == "OK") {
-        spdlog::trace("Game master replied with {}", reply.dump(4));
+        spdlog::trace("Game master replied with {}", text);
     } else {
-        spdlog::info("Game master replied with {}", reply.dump(4));
+        spdlog::info("Game master replied with {}", text);
     }
 
-    return reply.dump(4);
+    return text;
 }
 
 void GameMasterInterface::handleControl(const nlohmann::json::basic_json::value_type& j) {
