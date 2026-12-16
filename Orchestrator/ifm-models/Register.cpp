@@ -166,6 +166,11 @@ IFM_REGISTER_DROP_FUNCTION("pattern", kProvider, [](const nlohmann::json& config
 IFM_REGISTER_INTEGRITY_FUNCTION("bias");
 IFM_REGISTER_INTEGRITY_FUNCTION("gain");
 IFM_REGISTER_INTEGRITY_FUNCTION("constant");
+IFM_REGISTER_INTEGRITY_FUNCTION("drift");
+IFM_REGISTER_INTEGRITY_FUNCTION("noise");
+IFM_REGISTER_INTEGRITY_FUNCTION("spikes");
+IFM_REGISTER_INTEGRITY_FUNCTION("frozen");
+IFM_REGISTER_INTEGRITY_FUNCTION("replay");
 
 // --- Plugin identification -------------------------------------------------------------------------------------------
 

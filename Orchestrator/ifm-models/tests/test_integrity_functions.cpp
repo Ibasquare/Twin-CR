@@ -22,6 +22,7 @@ co-simulation of power systems.
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -379,7 +380,7 @@ TEST(PlausibilityCheck, DescriptionIsValidatedAndGivenBack) {
 
 TEST(IntegrityFunction, TheModelsRegisterTheirTypesNextToThoseOfTheCore) {
     auto& registry = CorruptionFunctionRegistry::get();
-    for (const char* type : {"bias", "gain", "constant"}) {
+    for (const char* type : {"bias", "gain", "constant", "drift", "noise", "spikes", "frozen", "replay"}) {
         EXPECT_TRUE(registry.has(type)) << type;
         EXPECT_EQ(registry.provider(type), "ifm-models") << type;
     }
@@ -636,4 +637,251 @@ TEST(IntegrityFunction, ADumpInTheMiddleChangesNothing) {
         ASSERT_EQ(through(*restored, id, 1.0, 0.1 * i), through(*original, id, 1.0, 0.1 * i)) << i;
     }
     EXPECT_EQ(restored->state(30.0), original->state(30.0));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Integrity functions: effects that depend on time, on chance or on what the signal did before
+// ---------------------------------------------------------------------------------------------------------------------
+
+TEST(IntegrityEffect, DriftGrowsFromTheStartOfTheWindowUpToItsCap) {
+    auto drift = make({{"type", "drift"}, {"rate", 0.1}, {"cap", 1.0}, {"start", 10.0}});
+    EXPECT_DOUBLE_EQ(through(*drift, "A", 50.0, 10.0), 50.0);
+    EXPECT_DOUBLE_EQ(through(*drift, "A", 50.0, 15.0), 50.5);
+    EXPECT_DOUBLE_EQ(through(*drift, "A", 50.0, 20.0), 51.0);
+    EXPECT_DOUBLE_EQ(through(*drift, "A", 50.0, 300.0), 51.0);  // capped
+    EXPECT_DOUBLE_EQ(through(*drift, "A", 50.0, 12.0), 50.2);   // a late message: the drift of its own time
+    EXPECT_DOUBLE_EQ(through(*drift, "B", -7.0, 15.0), -6.5);   // every selected signal drifts alike
+
+    // Against the closed form, downwards and without a cap, at random times
+    auto down = make({{"type", "drift"}, {"rate", -0.02}}, 42, 100.0);
+    std::mt19937_64 rng(5);
+    for (int i = 0; i < 1000; i++) {
+        const double t = 100.0 + std::uniform_real_distribution<double>(0.0, 5000.0)(rng);
+        const double x = std::uniform_real_distribution<double>(-400.0, 400.0)(rng);
+        ASSERT_DOUBLE_EQ(through(*down, "A", x, t), x - 0.02 * (t - 100.0));
+    }
+    // Relative: the rate and the cap are fractions of the magnitude of the value
+    auto relative = make({{"type", "drift"}, {"rate", 0.01}, {"cap", 0.05}, {"relative", true}}, 42, 0.0);
+    EXPECT_DOUBLE_EQ(through(*relative, "A", 200.0, 2.0), 204.0);
+    EXPECT_DOUBLE_EQ(through(*relative, "A", -200.0, 2.0), -196.0);
+    EXPECT_DOUBLE_EQ(through(*relative, "A", 200.0, 60.0), 210.0);
+
+    expectRefused({{"type", "drift"}}, "'rate'");
+    expectRefused({{"type", "drift"}, {"rate", 0.1}, {"cap", 0.0}}, "'cap' must be positive");
+}
+
+TEST(IntegrityEffect, NoiseIsGaussianAndDrawnFromTheStreamOfTheFunction) {
+    const uint64_t seed = 987654321987ULL;
+    auto noise = make({{"type", "noise"}, {"stddev", 0.5}}, seed);
+    // A plain reference: the same engine and a normal draw per message
+    std::mt19937 reference(seed);
+    double sum = 0, sum_squares = 0;
+    const int n = 200000;
+    for (int i = 0; i < n; i++) {
+        const double x = 100.0 + (i % 50);
+        const double expected = x + std::normal_distribution<double>(0.0, 1.0)(reference) * 0.5;
+        const double delivered = through(*noise, "A", x, 0.01 * i);
+        ASSERT_EQ(delivered, expected) << i;
+        sum += delivered - x;
+        sum_squares += (delivered - x) * (delivered - x);
+    }
+    // And the closed form: mean 0 and deviation 0.5 (within four standard errors)
+    EXPECT_NEAR(sum / n, 0.0, 4 * 0.5 / std::sqrt(n));
+    EXPECT_NEAR(std::sqrt(sum_squares / n), 0.5, 4 * 0.5 / std::sqrt(2.0 * n));
+
+    // Messages the function does not act on take nothing from the stream
+    auto selective = make({{"type", "noise"}, {"stddev", 0.5}, {"signals", {"A"}}, {"start", 5.0}}, seed);
+    std::mt19937 again(seed);
+    for (int i = 0; i < 1000; i++) {
+        through(*selective, "B", 1.0, 5.0 + i);              // not selected
+        through(*selective, "A", Value(true), 5.0 + i);      // not an analogue value
+        through(*selective, "A", 1.0, 4.0);                  // before the window
+        const double expected = 10.0 + std::normal_distribution<double>(0.0, 1.0)(again) * 0.5;
+        ASSERT_EQ(through(*selective, "A", 10.0, 5.0 + i), expected) << i;
+    }
+
+    // Relative: the deviation follows the magnitude of the value
+    auto relative = make({{"type", "noise"}, {"stddev", 0.01}, {"relative", true}}, seed);
+    double squares_small = 0, squares_large = 0;
+    for (int i = 0; i < 20000; i++) {
+        const double small = through(*relative, "A", 10.0, i) - 10.0;
+        const double large = through(*relative, "A", -1000.0, i) + 1000.0;
+        squares_small += small * small;
+        squares_large += large * large;
+    }
+    EXPECT_NEAR(std::sqrt(squares_small / 20000), 0.1, 0.004);
+    EXPECT_NEAR(std::sqrt(squares_large / 20000), 10.0, 0.4);
+    EXPECT_EQ(through(*relative, "A", 0.0, 0.0), 0.0);
+
+    // No deviation: nothing changes
+    auto none = make({{"type", "noise"}, {"stddev", 0.0}}, seed);
+    EXPECT_EQ(through(*none, "A", 3.25, 0.0), 3.25);
+    EXPECT_EQ(none->state(0.0)["corrupted"], 0);
+    expectRefused({{"type", "noise"}, {"stddev", -0.1}}, "'stddev' must be non-negative");
+    expectRefused({{"type", "noise"}}, "'stddev'");
+}
+
+TEST(IntegrityEffect, SpikesComeNowAndThenOnTheSelectedSignals) {
+    const uint64_t seed = 31337;
+    auto spikes = make({{"type", "spikes"}, {"probability", 0.02}, {"magnitude", 40.0}}, seed);
+    const int n = 200000;
+    int up = 0, down = 0;
+    for (int i = 0; i < n; i++) {
+        const double delivered = through(*spikes, "A", 100.0, 0.01 * i);
+        if (delivered == 140.0) up++;
+        else if (delivered == 60.0) down++;
+        else ASSERT_EQ(delivered, 100.0) << i;
+    }
+    // 2 % of the messages, half up and half down (binomial, four standard deviations)
+    EXPECT_NEAR(up + down, n * 0.02, 4 * std::sqrt(n * 0.02 * 0.98));
+    EXPECT_NEAR(up, n * 0.01, 4 * std::sqrt(n * 0.01 * 0.99));
+    EXPECT_EQ(spikes->state(0.0)["corrupted"], up + down);
+
+    // Every message with probability 1; relative to the value
+    auto always = make({{"type", "spikes"}, {"probability", 1.0}, {"magnitude", 0.5}, {"relative", true}}, seed);
+    for (int i = 0; i < 100; i++) {
+        const double delivered = through(*always, "A", -200.0, i);
+        EXPECT_TRUE(delivered == -100.0 || delivered == -300.0) << delivered;
+    }
+    expectRefused({{"type", "spikes"}, {"magnitude", 1.0}}, "'probability'");
+    expectRefused({{"type", "spikes"}, {"probability", 0.0}, {"magnitude", 1.0}}, "'probability' must be in ]0, 1]");
+    expectRefused({{"type", "spikes"}, {"probability", 1.5}, {"magnitude", 1.0}}, "'probability' must be in ]0, 1]");
+    expectRefused({{"type", "spikes"}, {"probability", 0.5}, {"magnitude", 0.0}}, "'magnitude' must be positive");
+}
+
+TEST(IntegrityEffect, AFrozenSignalKeepsTheFirstValueOfTheWindow) {
+    auto frozen = make({{"type", "frozen"}, {"start", 10.0}, {"duration", 20.0}});
+    // Before the window: the true values
+    EXPECT_EQ(through(*frozen, "A", 1.0, 5.0), 1.0);
+    // In the window: each signal keeps the first value it shows, whatever comes after
+    EXPECT_EQ(through(*frozen, "A", 2.0, 10.0), 2.0);
+    EXPECT_EQ(through(*frozen, "B", 7.0, 11.0), 7.0);
+    EXPECT_EQ(through(*frozen, "A", 3.0, 12.0), 2.0);
+    EXPECT_EQ(through(*frozen, "B", 8.0, 13.0), 7.0);
+    EXPECT_EQ(through(*frozen, "A", -50.0, 29.9), 2.0);
+    // A status: a stuck state
+    EXPECT_EQ(through(*frozen, "S", Value(true), 14.0), 1.0);
+    EXPECT_EQ(through(*frozen, "S", Value(false), 15.0), 1.0);
+    EXPECT_EQ(through(*frozen, "P", Value(2), 14.0, tagged(TS)), 2.0);
+    EXPECT_EQ(through(*frozen, "P", Value(1), 15.0, tagged(TS)), 2.0);
+    // A control is not touched unless asked
+    EXPECT_EQ(throughControl(*frozen, "C", 5.0, 14.0), 5.0);
+    EXPECT_EQ(throughControl(*frozen, "C", 6.0, 15.0), 6.0);
+    const json state = frozen->state(20.0);
+    EXPECT_EQ(state["signals"], 4);
+    EXPECT_EQ(state["corrupted"], 5);
+    // After the window: the true values again
+    EXPECT_EQ(through(*frozen, "A", 4.0, 30.0), 4.0);
+    // A message of the window that arrives late still gets the frozen value
+    EXPECT_EQ(through(*frozen, "A", 5.0, 25.0), 2.0);
+
+    // A set-point that no longer follows: the same effect on controls
+    auto blocked = make({{"type", "frozen"}, {"kinds", {"control"}}});
+    EXPECT_EQ(throughControl(*blocked, "SETPOINT", 100.0, 1.0), 100.0);
+    EXPECT_EQ(throughControl(*blocked, "SETPOINT", 120.0, 2.0), 100.0);
+    EXPECT_EQ(through(*blocked, "SETPOINT", 120.0, 2.0), 120.0);
+}
+
+TEST(IntegrityEffect, TheStateKeptPerSignalIsBounded) {
+    auto frozen = make({{"type", "frozen"}, {"max_signals", 3}});
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < 10; i++) {
+            const double delivered = through(*frozen, "SIGNAL_" + std::to_string(i), 10.0 * round + i, round);
+            // The first three signals are frozen; the others pass as they are
+            EXPECT_EQ(delivered, i < 3 ? i : 10.0 * round + i) << round << " " << i;
+        }
+    }
+    const json state = frozen->state(0.0);
+    EXPECT_EQ(state["signals"], 3);
+    EXPECT_EQ(state["left_unchanged"]["over_max_signals"], 21);
+    // Many signals: the table grows with them and finds each one again
+    auto many = make({{"type", "frozen"}});
+    for (int round = 0; round < 2; round++)
+        for (int i = 0; i < 5000; i++) ASSERT_EQ(through(*many, "S" + std::to_string(i), round * 1000.0 + i, round), i);
+    EXPECT_EQ(many->state(0.0)["signals"], 5000);
+}
+
+TEST(IntegrityEffect, ReplayPlaysTheRecordedWindowAgain) {
+    // 10 s recorded from t = 100, then played in a loop until t = 135
+    auto replay = make({{"type", "replay"}, {"record", 10.0}, {"start", 100.0}, {"duration", 35.0}});
+    EXPECT_EQ(through(*replay, "A", 99.0, 99.0), 99.0);
+    for (int i = 0; i < 10; i++) EXPECT_EQ(through(*replay, "A", 100.0 + i, 100.0 + i), 100.0 + i);  // recording: untouched
+    for (int i = 0; i < 10; i++) EXPECT_EQ(through(*replay, "A", 110.0 + i, 110.0 + i), 100.0 + i);  // first pass
+    for (int i = 0; i < 10; i++) EXPECT_EQ(through(*replay, "A", 120.0 + i, 120.0 + i), 100.0 + i);  // second pass
+    // Between two recorded values: the one in force at that point of the recording
+    EXPECT_EQ(through(*replay, "A", 0.0, 133.5), 103.0);
+    EXPECT_EQ(through(*replay, "A", 0.0, 134.999), 104.0);
+    // After the window
+    EXPECT_EQ(through(*replay, "A", 135.0, 135.0), 135.0);
+    EXPECT_EQ(replay->state(140.0)["corrupted"], 22);
+
+    // A signal that showed nothing during the recording has nothing to replay: left as it is, and counted
+    EXPECT_EQ(through(*replay, "LATE", 5.0, 112.0), 5.0);
+    EXPECT_EQ(replay->state(140.0)["left_unchanged"]["nothing_recorded"], 1);
+
+    // A recording that starts late in the window: before its first value, the loop gives the last one
+    auto sparse = make({{"type", "replay"}, {"record", 10.0}}, 42, 0.0);
+    through(*sparse, "A", 1.0, 4.0);
+    through(*sparse, "A", 2.0, 8.0);
+    EXPECT_EQ(through(*sparse, "A", 0.0, 10.0), 2.0);  // position 0: before the value recorded at 4
+    EXPECT_EQ(through(*sparse, "A", 0.0, 14.0), 1.0);
+    EXPECT_EQ(through(*sparse, "A", 0.0, 18.5), 2.0);
+    EXPECT_EQ(through(*sparse, "A", 0.0, 23.9), 2.0);
+    EXPECT_EQ(through(*sparse, "A", 0.0, 24.0), 1.0);
+
+    // Values recorded out of order are replayed in time order
+    auto unordered = make({{"type", "replay"}, {"record", 10.0}}, 42, 0.0);
+    through(*unordered, "A", 3.0, 3.0);
+    through(*unordered, "A", 1.0, 1.0);
+    through(*unordered, "A", 2.0, 2.0);
+    through(*unordered, "A", 0.5, 0.5);
+    EXPECT_EQ(through(*unordered, "A", 0.0, 10.7), 0.5);
+    EXPECT_EQ(through(*unordered, "A", 0.0, 11.5), 1.0);
+    EXPECT_EQ(through(*unordered, "A", 0.0, 12.5), 2.0);
+    EXPECT_EQ(through(*unordered, "A", 0.0, 19.0), 3.0);
+
+    // At most "max_samples" values per signal: the rest of the recording is not kept
+    auto small = make({{"type", "replay"}, {"record", 10.0}, {"max_samples", 4}}, 42, 0.0);
+    for (int i = 0; i < 10; i++) through(*small, "A", i, i);
+    EXPECT_EQ(through(*small, "A", 0.0, 12.0), 2.0);
+    EXPECT_EQ(through(*small, "A", 0.0, 13.0), 3.0);
+    EXPECT_EQ(through(*small, "A", 0.0, 17.0), 3.0);  // the fourth value is the last one kept
+
+    // Each signal has its own recording; a status is replayed like a value
+    auto two = make({{"type", "replay"}, {"record", 2.0}}, 42, 0.0);
+    through(*two, "A", 1.0, 0.0);
+    through(*two, "S", Value(true), 0.0);
+    through(*two, "A", 2.0, 1.0);
+    through(*two, "S", Value(false), 1.0);
+    EXPECT_EQ(through(*two, "A", 9.0, 2.0), 1.0);
+    EXPECT_EQ(through(*two, "S", Value(false), 2.0), 1.0);
+    EXPECT_EQ(through(*two, "A", 9.0, 3.0), 2.0);
+    EXPECT_EQ(through(*two, "S", Value(true), 3.0), 0.0);
+
+    expectRefused({{"type", "replay"}}, "'record'");
+    expectRefused({{"type", "replay"}, {"record", 0.0}}, "'record' must be positive");
+    expectRefused({{"type", "replay"}, {"record", 1.0}, {"max_samples", 0}}, "'max_samples' must be an integer from 1 to 4096");
+}
+
+TEST(IntegrityEffect, ADumpInTheMiddleKeepsStreamsFrozenValuesAndRecordings) {
+    const std::vector<json> configs = {
+        {{"type", "drift"}, {"rate", 0.3}, {"cap", 5.0}, {"start", 1.0}},
+        {{"type", "noise"}, {"stddev", 0.2}, {"share", 0.5}},
+        {{"type", "spikes"}, {"probability", 0.3}, {"magnitude", 9.0}},
+        {{"type", "frozen"}, {"start", 2.0}, {"max_signals", 5}},
+        {{"type", "replay"}, {"record", 4.0}, {"max_samples", 6}},  // dumped during the recording
+        {{"type", "replay"}, {"record", 1.5}},                       // dumped during the replay
+    };
+    for (const auto& config : configs) {
+        auto original = make(config, 2024);
+        auto feed = [](CorruptionFunction& f, int i) {
+            const std::string id = "SIGNAL_" + std::to_string(i % 7);
+            return through(f, id, 10.0 * (i % 7) + 0.1 * i, 0.07 * i);
+        };
+        for (int i = 0; i < 40; i++) feed(*original, i);
+        auto restored = loadFromString<std::shared_ptr<CorruptionFunction>>(saveToString(original));
+        EXPECT_EQ(restored->state(3.0), original->state(3.0)) << config.dump();
+        for (int i = 40; i < 400; i++) ASSERT_EQ(feed(*restored, i), feed(*original, i)) << config.dump() << " message " << i;
+        EXPECT_EQ(restored->state(30.0), original->state(30.0)) << config.dump();
+    }
 }
