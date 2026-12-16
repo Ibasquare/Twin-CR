@@ -170,14 +170,51 @@ acts on it: with a likelihood below 1 a signal alternates between true and falsi
 | `invalid_state` | a position out of the range declared in `plausibility` (`min` and `max` are mandatory) | `value`: a whole number out of the range (default: the first one after `max`) | status |
 | `quality` | the validity carried with the message; the value is not changed | `validity`: `"questionable"` or `"invalid"` | analogue, status |
 
-A stuck state is `frozen` on a status signal. A set-point that no longer follows is `frozen` with
+A stuck state is `frozen` on the signal of the state. A set-point that no longer follows is `frozen` with
 `"kinds": ["control"]`, and an inverted control is `{"type": "gain", "factor": -1, "kinds": ["control"]}`.
+
+Kind of a signal. A function acts on the kinds of signal listed in `kinds`. The kind of a message is decided as
+follows:
+
+| Message | Kind |
+|---|---|
+| a control | `control` |
+| a measurement with TASE.2 data of type TM | `analogue` |
+| a measurement with TASE.2 data of type TS | `status` |
+| a measurement with another type or without TASE.2 data | `analogue` when its value is a real number, `status` when it is a boolean or an integer |
+| the general interrogation (CG) | none: never selected |
+
+Where the measurements carry no TASE.2 data and every value is a real number, every measurement is therefore
+analogue, the states included. This is the case of the 4Bus example: the state of a breaker travels as 1.0 (open)
+or 2.0 (closed). On such a platform:
+
+- `"kinds": ["status"]` selects nothing, and `wrong_state` and `invalid_state`, whose default kind is status, do
+  nothing unless `"analogue"` is written in their `kinds` (below);
+- the other effects, whose default kinds include analogue, also act on the states, since nothing tells them from
+  the measurements: name the signals with `signals`;
+- `quality` changes nothing, since the messages carry no validity (they are counted as `not_applicable`);
+- a state is judged by the plausibility check as a measurement (tolerance and rate apply), except by `wrong_state`
+  and `invalid_state`.
+
+A state that travels as a real number is falsified by `wrong_state` and `invalid_state` when `"analogue"` is written
+in their `kinds`. `signals` (the identifiers of these states) and both bounds of the range in `plausibility` are then
+mandatory. The real number is taken as a position of the range and a real number is delivered; a real number that
+is not a whole number is left as it is.
+
+```json
+{"type": "wrong_state", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"],
+ "plausibility": {"min": 1, "max": 2}}
+```
+
+A control whose value is an integer is an order, a state, for `wrong_state` and `invalid_state`; for every other
+effect it is a set-point, a number like a real one (the result is rounded). A control whose value is a real number
+is never a state.
 
 Selection of the signals. Every key is optional, and a signal must pass each one that is given:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `kinds` | see the table | list of `analogue` (a measurement tagged TM), `status` (a measurement tagged TS) and `control` (any control). A measurement with another tag or none is analogue when its value is a real number, status when it is a boolean or an integer. `bias`, `gain`, `drift`, `noise`, `spikes` and `out_of_range` accept analogue and control; `wrong_state` and `invalid_state` accept status and control; the others accept all three. The general interrogation (CG) is never selected. |
+| `kinds` | see the table | list of `analogue`, `status` and `control` (above). `bias`, `gain`, `drift`, `noise`, `spikes` and `out_of_range` accept analogue and control; the others accept all three, `wrong_state` and `invalid_state` accepting analogue under the conditions above. |
 | `signals` | every signal | list of identifiers; `*` stands for any text |
 | `topics` | every topic | list of topics; `*` stands for any text |
 | `share` | 1 | share of the signals that pass the keys above, in ]0, 1]. The choice is made per signal from its identifier and a seed: a signal is in or out for the whole run, whatever the number of its messages. |
@@ -199,13 +236,13 @@ simulation time unless `relative_times` is true. A command of the scenario file 
 a function is then put in place and stays inactive, which the state of the element shows (`active`, `to`).
 
 A message that an effect cannot act on is left as it is: a boolean for `bias`, `gain`, `drift`, `noise`, `spikes` and
-`out_of_range`; a real value that is not a status for `wrong_state` and `invalid_state`; a boolean for
-`invalid_state`; a message without quality information for `quality`; a message whose validity is already `invalid` for
-`quality` with `"questionable"`. An integer value stays an integer: the result
-is rounded. `likelihood` is not a parameter of the integrity functions, and a parameter that is not listed here is
-refused. The orchestrator checks more than the JSON schema says (a `min` above a `max`, a `value` of
-`invalid_state` inside the range, a `margin` too small to leave the range, a `record` not shorter than `duration`, a
-seed written as a real number) and answers a refused description with a message that says what to write.
+`out_of_range`; for `wrong_state` and `invalid_state`, a control whose value is a real number and a real number that
+is not a whole number; a boolean for `invalid_state`; a message without TASE.2 data for `quality`; a message whose
+validity is already `invalid` for `quality` with `"questionable"`. An integer value stays an integer: the result is
+rounded. `likelihood` is not a parameter of the integrity functions, and a parameter that is not listed here is
+refused. The orchestrator checks more than the JSON schema says (a `min` above a `max`, a `value` of `invalid_state`
+inside the range, a `margin` too small to leave the range, a `record` not shorter than `duration`, a seed written
+as a real number) and answers a refused description with a message that says what to write.
 
 **Plausibility and credibility.** `plausibility` declares a check that a receiver without knowledge of the grid could
 apply to a value. Every criterion is optional; one that is not given is not tested:
@@ -242,14 +279,22 @@ following ones; a signal that showed no value in the recorded window is left as 
 `spikes` come from the stream of the function on its element (section 2); a message outside the window or of a signal
 that is not selected takes nothing from it. Streams and states are part of a dump.
 
-The state of an element lists, for each of its integrity functions, the effect, the window (`from`, `to`), whether it
-is `active`, the number of values `corrupted`, the number of `signals` it keeps a state for, and under
-`left_unchanged` the number of messages it selected and did not change, by reason: `not_applicable`,
-`over_max_signals`, `true_value_not_plausible`, `no_non_credible_value`, `nothing_recorded`.
+The state of an element lists, for each of its integrity functions, the effect, its `kinds`, the window (`from`,
+`to`), whether it is `active`, the number of values `corrupted`, the number of `signals` it keeps a state for, and
+under `left_unchanged` the number of messages of the window it did not change, by reason:
 
-A message outside the window or of another kind costs two comparisons. Identifiers and topics are compared as text;
-an identifier is hashed only for a `share`, for a state per signal, or for a list of more than eight identifiers
-without `*`.
+| Reason | Messages |
+|---|---|
+| `other_kind` | that pass `signals` and `topics` but are of a kind the function does not act on. A function that selects a state by its identifier where states travel as real numbers shows this count and nothing corrupted |
+| `not_applicable` | that the effect cannot act on (the list above) |
+| `over_max_signals` | of the signals beyond `max_signals` |
+| `true_value_not_plausible` | whose true value fails the check, under `"credible"` |
+| `no_non_credible_value` | for which no failing value exists, under `"non_credible"` |
+| `nothing_recorded` | of a signal that showed no value while `replay` recorded |
+
+A message outside the window costs the comparison of its time with the window. Identifiers and topics are compared
+as text, also for a message of another kind, which is then counted; an identifier is hashed only for a `share`, for
+a state per signal, or for a list of more than eight identifiers without `*`.
 
 Corruption functions are looked up by their `type` in the same registry as delay and drop functions
 (`IFM_REGISTER_CORRUPTION_FUNCTION` in `Orchestrator/InformationFlowModel/FunctionRegistry.h`); the integrity
@@ -453,4 +498,4 @@ Examples, in `docs/orchestrator/examples/4Bus/`:
 | `cyber_config_stochastic.json`, `scenarios_stochastic.json` | random delays with FIFO, bursty loss, outages and ramps as scenario commands |
 | `cyber_config_queueing.json`, `scenarios_queueing.json` | link queues and a flood |
 | `cyber_config_generator.json`, `scenarios_patterns.json` | a generated network and patterns |
-| `cyber_config.json`, `scenarios_integrity.json` | integrity functions: a credible drift, a stuck state, a non-credible gain |
+| `cyber_config.json`, `scenarios_integrity.json` | integrity functions on named signals: a credible drift of a voltage, a stuck breaker state, a wrong breaker state, a non-credible gain, then their removal |

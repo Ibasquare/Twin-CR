@@ -17,7 +17,14 @@
             },
             {
                 "type": "frozen",
-                "kinds": ["status"],
+                "signals": ["NETWORK_PL1_breaker1_state_value"],
+                "duration": 60
+            },
+            {
+                "type": "wrong_state",
+                "kinds": ["analogue"],
+                "signals": ["NETWORK_G1_breaker_state_value"],
+                "plausibility": {"min": 1, "max": 2},
                 "duration": 60
             }
         ]
@@ -31,7 +38,7 @@
             {
                 "type": "gain",
                 "factor": 1.01,
-                "share": 0.5,
+                "signals": ["NETWORK_B2_U_value"],
                 "duration": 30,
                 "credibility": "non_credible",
                 "plausibility": {"rel_tolerance": 0.03}

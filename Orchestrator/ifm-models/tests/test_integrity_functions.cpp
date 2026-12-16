@@ -189,6 +189,18 @@ std::string refusal(const json& config) {
     return "";
 }
 
+// What the registry answers when a description is only checked (a command that is received), at simulation time 'now'
+std::string refusalWhenChecked(const json& config, double now) {
+    try {
+        FunctionContext context{42, now};
+        context.validate_only = true;
+        CorruptionFunctionRegistry::get().create(config, context);
+    } catch (const std::invalid_argument& e) {
+        return e.what();
+    }
+    return "";
+}
+
 void expectRefused(const json& config, const std::string& must_say) {
     const std::string what = refusal(config);
     EXPECT_FALSE(what.empty()) << "accepted: " << config.dump();
@@ -1473,40 +1485,91 @@ TEST(Credibility, ADumpInTheMiddleKeepsTheLastValuesDelivered) {
     }
 }
 
-// The example scenario of the documentation is accepted as it is written, and does what its description says
-TEST(IntegrityFunction, TheExampleScenarioIsAccepted) {
+// The example scenario of the documentation: every function is accepted as it is written, names signals of the 4Bus
+// example, and acts on them as they travel there (real numbers without TASE.2 data, the states included)
+TEST(IntegrityFunction, TheExampleScenarioActsOnTheSignalsOfTheExample) {
+    // The signals of each substation, from the network of the example: the voltage of its busbars, the state of its
+    // breakers (2.0: closed), the active power of its loads
+    struct Signal { std::string id; double value, other; };
+    std::map<std::string, std::vector<Signal>> signals;
+    {
+        std::ifstream network(std::string(IFM_EXAMPLES_DIR) + "/4Bus.iidm");
+        ASSERT_TRUE(network.good());
+        auto attribute = [](const std::string& line, const std::string& name) {
+            const size_t at = line.find(name + "=\"");
+            if (at == std::string::npos) return std::string();
+            const size_t begin = at + name.size() + 2;
+            return line.substr(begin, line.find('"', begin) - begin);
+        };
+        std::string line, substation;
+        while (std::getline(network, line)) {
+            if (line.find("<iidm:substation ") != std::string::npos) substation = attribute(line, "id");
+            if (line.find("<iidm:busbarSection ") != std::string::npos) signals[substation].push_back({"NETWORK_" + attribute(line, "id") + "_U_value", 225.0, 226.5});
+            if (line.find("<iidm:switch ") != std::string::npos && attribute(line, "kind") == "BREAKER")
+                signals[substation].push_back({"NETWORK_" + attribute(line, "id") + "_state_value", 2.0, 1.0});
+            if (line.find("<iidm:load ") != std::string::npos) signals[substation].push_back({"NETWORK_" + attribute(line, "id") + "_P_value", 100.0, 101.0});
+        }
+    }
+    ASSERT_EQ(signals.size(), 4u);
+    ASSERT_GE(signals["substation_1"].size(), 8u);
+
     std::ifstream file(std::string(IFM_EXAMPLES_DIR) + "/scenarios_integrity.json");
     ASSERT_TRUE(file.good());
     const json scenario = json::parse(file);
     size_t functions = 0;
     for (const auto& command : scenario) {
         ASSERT_EQ(command.at("command"), "change_network_characteristics");
+        const double now = command.at("t_start").get<double>();
         for (const auto& config : command.at("corruption_functions")) {
-            const double now = command.at("t_start").get<double>();
+            functions++;
+            // Refused neither when the command is received nor when it is put in place
+            EXPECT_EQ(refusalWhenChecked(config, now), "") << config.dump();
             auto function = CorruptionFunctionRegistry::get().create(config, FunctionContext{42, now});
             ASSERT_NE(std::dynamic_pointer_cast<IntegrityFunction>(function), nullptr) << config.dump();
-            functions++;
+            ASSERT_TRUE(config.contains("signals")) << config.dump();
+            for (const auto& link : command.at("links")) {
+                const auto& carried = signals[link.at("from").get<std::string>()];
+                for (const auto& text : config.at("signals")) {
+                    const auto pattern = ifm::integrity::Pattern::parse(text.get<std::string>());
+                    int matched = 0;
+                    for (const auto& signal : carried) {
+                        if (!pattern.matches(signal.id)) continue;
+                        matched++;
+                        // As the signal travels in the example: a real number, no TASE.2 data
+                        through(*function, signal.id, signal.value, now + 1.0);
+                        through(*function, signal.id, signal.other, now + 10.0);
+                        through(*function, signal.id, signal.value, now + 20.0);
+                    }
+                    EXPECT_GE(matched, 1) << text << " names no signal of " << link.at("from");
+                }
+            }
+            const json state = function->state(now + 20.0);
+            EXPECT_GE(state["corrupted"].get<int>(), 1) << config.dump();
+            EXPECT_FALSE(state.contains("left_unchanged")) << config.dump() << " " << state.dump();
         }
     }
-    EXPECT_EQ(functions, 3u);
+    EXPECT_EQ(functions, 4u);
 
-    // First command: a credible drift of the voltage of bus 1, 0.2 % per second up to 5 %, held at 3 % by the check
-    auto drift = CorruptionFunctionRegistry::get().create(scenario[0]["corruption_functions"][0], FunctionContext{42, 30.0});
+    // First command: a credible drift of the voltage of bus 1, 0.2 % per second up to 5 %, held at 3 % by the check;
+    // the breaker of line PL1 stays as it was; the breaker of generator G1 shows the other position
+    const json& first = scenario[0]["corruption_functions"];
+    auto drift = CorruptionFunctionRegistry::get().create(first[0], FunctionContext{42, 30.0});
     EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B1_U_value", 400.0, 40.0), 408.0);
     EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B1_U_value", 400.0, 80.0), 412.0);
     EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B2_U_value", 400.0, 80.0), 400.0);
     EXPECT_DOUBLE_EQ(through(*drift, "NETWORK_B1_U_value", 400.0, 90.0), 400.0);
-    // Second command: a gain of 1 % made non-credible for a receiver that accepts 3 %
+    auto stuck = CorruptionFunctionRegistry::get().create(first[1], FunctionContext{43, 30.0});
+    EXPECT_EQ(through(*stuck, "NETWORK_PL1_breaker1_state_value", 2.0, 31.0), 2.0);
+    EXPECT_EQ(through(*stuck, "NETWORK_PL1_breaker1_state_value", 1.0, 50.0), 2.0);
+    EXPECT_EQ(through(*stuck, "NETWORK_PL1_breaker1_state_value", 1.0, 90.0), 1.0);
+    auto wrong = CorruptionFunctionRegistry::get().create(first[2], FunctionContext{44, 30.0});
+    EXPECT_EQ(through(*wrong, "NETWORK_G1_breaker_state_value", 2.0, 31.0), 1.0);
+    EXPECT_EQ(through(*wrong, "NETWORK_G1_breaker_state_value", 1.0, 50.0), 2.0);
+    EXPECT_EQ(through(*wrong, "NETWORK_G1_breaker_state_value", 2.0, 90.0), 2.0);
+    // Second command: a gain of 1 % on the voltage of bus 2, made non-credible for a receiver that accepts 3 %
     auto gain = CorruptionFunctionRegistry::get().create(scenario[1]["corruption_functions"][0], FunctionContext{42, 100.0});
-    int pushed = 0;
-    for (int i = 0; i < 200; i++) {
-        const double delivered = through(*gain, "SIGNAL_" + std::to_string(i), 100.0, 110.0);
-        if (delivered != 100.0) {
-            EXPECT_DOUBLE_EQ(delivered, 106.0);
-            pushed++;
-        }
-    }
-    EXPECT_NEAR(pushed, 100, 4 * std::sqrt(200 * 0.25));
+    EXPECT_DOUBLE_EQ(through(*gain, "NETWORK_B2_U_value", 225.0, 110.0), 238.5);
+    EXPECT_DOUBLE_EQ(through(*gain, "NETWORK_B1_U_value", 225.0, 110.0), 225.0);
 }
 
 // A set-point written as an integer is a number like any other: the effect applies to it, rounded, and so do the
@@ -1624,18 +1687,6 @@ TEST(IntegrityFunction, AFunctionThatCouldNotDoWhatItSaysIsRefused) {
     expectRefused({{"type", "wrong_state"}, {"plausibility", {{"max", 3}}}}, "give both bounds of the valid positions");
     EXPECT_EQ(refusal({{"type", "wrong_state"}, {"plausibility", {{"min", 1}, {"max", 3}}}}), "");
     EXPECT_EQ(refusal({{"type", "wrong_state"}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}}), "");
-}
-
-// What the registry answers when a description is only checked (a command that is received), at simulation time 'now'
-std::string refusalWhenChecked(const json& config, double now) {
-    try {
-        FunctionContext context{42, now};
-        context.validate_only = true;
-        CorruptionFunctionRegistry::get().create(config, context);
-    } catch (const std::invalid_argument& e) {
-        return e.what();
-    }
-    return "";
 }
 
 TEST(IntegrityFunction, AWindowAlreadyOverIsRefusedWhenTheDescriptionIsChecked) {
