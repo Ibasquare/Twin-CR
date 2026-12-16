@@ -614,7 +614,7 @@ TEST(WhatACheckDetects, ACredibleFalsificationWithARateIsRejectedOnlyWhereItMove
     // it. Effects that only move away from the true value are never rejected.
     const double rate = 2.0;
     const json receiver = check({{"min", 80.0}, {"max", 120.0}, {"max_rate", rate}});
-    std::map<std::string, int> rejected_per_effect;
+    std::map<std::string, int> rejected_per_effect, following_per_effect;
     for (const json& effect : credibleEffects()) {
         for (const bool with_tolerance : {false, true}) {
             for (uint64_t seed = 1; seed <= 12; seed++) {
@@ -626,6 +626,7 @@ TEST(WhatACheckDetects, ACredibleFalsificationWithARateIsRejectedOnlyWhereItMove
                 EXPECT_EQ(v.rejected_other, 0) << falsifier.dump() << " seed " << seed;
                 EXPECT_EQ(v.towards_truth, v.rejected_after_accepted) << falsifier.dump() << " seed " << seed;
                 rejected_per_effect[effect.dump()] += v.rejected;
+                following_per_effect[effect.dump()] += v.rejected - v.rejected_after_accepted;
             }
         }
     }
@@ -636,6 +637,7 @@ TEST(WhatACheckDetects, ACredibleFalsificationWithARateIsRejectedOnlyWhereItMove
             EXPECT_EQ(rejected_per_effect[effect.dump()], 0) << effect.dump();
         } else {
             EXPECT_GT(rejected_per_effect[effect.dump()], 0) << effect.dump() << ": the property above is then vacuous for it";
+            EXPECT_GT(following_per_effect[effect.dump()], 0) << effect.dump() << ": values that follow a rejected one";
         }
     }
 }
@@ -802,6 +804,15 @@ TEST(WhatACheckDetects, ACredibleWrongStateOrFrozenStateIsNeverRejected) {
     }
     EXPECT_EQ(count(receiver->state(30.0), "judged"), 20);
     EXPECT_EQ(count(receiver->state(30.0), "rejected"), 0);
+    auto frozen = make({{"type", "frozen"}, {"kinds", {"status"}}});
+    for (int i = 0; i < 20; i++) {
+        auto m = measurement("BREAKER", Value(1 + i % 2), i, tagged(TS));
+        frozen->apply(m);
+        receiver->apply(m);
+    }
+    EXPECT_EQ(count(receiver->state(30.0), "judged"), 40);
+    EXPECT_EQ(count(receiver->state(30.0), "rejected"), 0);
+    EXPECT_GT(count(frozen->state(30.0), "corrupted"), 0);
 }
 
 // --- On the elements of a network ---------------------------------------------------------------------------------------
