@@ -22,6 +22,9 @@ co-simulation of power systems.
 //
 //   ./ifm_bench_national                       all scenarios
 //   ./ifm_bench_national <scenario> [seconds]  one scenario (see the list printed by --list)
+//
+// Each line ends with a checksum of every delivery time of the run, bit for bit: a change of the functions that is
+// meant to keep the results must keep it, for the same scenario and duration.
 
 #include "QueueDelayFunction.h"
 #include "StochasticDelayFunctions.h"
@@ -94,6 +97,7 @@ struct Result {
     double max_delay;
     double lost_share;
     double live_us_per_command;
+    uint64_t checksum;  // of every delivery time, bit for bit, and of the number of lost messages
 };
 
 Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s = 500000, double period = 1.0, int rtus_per_arp = 100) {
@@ -153,7 +157,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     Message ts("NETWORK_BREAKER_state_value", Value(true), extension(tase2::SignalisationType::TS), static_cast<int>(SerializableInfo::MeasurementReceived));
 
     const double rss_before = rssMb();
-    uint64_t messages = 0, lost = 0;
+    uint64_t messages = 0, lost = 0, checksum = 0;
     double delay_sum = 0, delay_max = 0;
     auto cross = [&](int r, int i, double t) {
         Message& m = (i & 3) == 3 ? ts : tm;
@@ -164,6 +168,9 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
         if (s.tree && arp_links[static_cast<size_t>(r / rtus_per_arp)]->applyWithLoss(m)) { lost++; return; }
         if (scada && scada->applyWithLoss(m)) { lost++; return; }
         double d = m.time_received - t;
+        uint64_t bits;
+        std::memcpy(&bits, &m.time_received, sizeof bits);
+        checksum ^= bits + 0x9e3779b97f4a7c15ULL + (checksum << 6) + (checksum >> 2);
         delay_sum += d;
         if (d > delay_max) delay_max = d;
     };
@@ -200,6 +207,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     result.max_delay = delay_max;
     result.lost_share = static_cast<double>(lost) / static_cast<double>(messages);
     result.live_us_per_command = live_us_per_command;
+    result.checksum = checksum ^ lost;
     return result;
 }
 
@@ -264,8 +272,9 @@ int main(int argc, char** argv) {
         for (const auto& s : all) {
             if (std::strcmp(argv[1], s.name) != 0) continue;
             Result r = run(s, seconds);
-            std::printf("%-30s %7.3f CPU s per sim s  %6.1f ns/msg  %7.1f MB  delay mean %.3f s max %.3f s  lost %.2f %%\n",
-                        s.name, r.cpu_per_sim_s, r.ns_per_message, r.rss_mb, r.mean_delay, r.max_delay, 100.0 * r.lost_share);
+            std::printf("%-30s %7.3f CPU s per sim s  %6.1f ns/msg  %7.1f MB  delay mean %.3f s max %.3f s  lost %.2f %%  checksum %016llx\n",
+                        s.name, r.cpu_per_sim_s, r.ns_per_message, r.rss_mb, r.mean_delay, r.max_delay, 100.0 * r.lost_share,
+                        static_cast<unsigned long long>(r.checksum));
             if (s.live) std::printf("%-30s live command: %.1f us per link\n", "", r.live_us_per_command);
             return 0;
         }

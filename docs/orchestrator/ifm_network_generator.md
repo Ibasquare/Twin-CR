@@ -123,14 +123,14 @@ Measured on an AMD Ryzen 9 9900X (release build, 10 simulated seconds):
 
 | Scenario | CPU time | Memory |
 |---|---:|---:|
-| one generated-style queue per RTU (`star-queue`) | 0.007 CPU s/s | 0.6 MB |
-| shared tree queues (`tree-queue`) | 0.056 CPU s/s | 1.7 MB |
-| the same tree in steady state (`tree-queue-steady`) | 0.017 CPU s/s | 0.1 MB |
-| steady state, 600 links flooded by live command (`tree-queue-steady-flood`) | 0.022 CPU s/s | 5.8 MB |
-| named live DDoS on 600 links | 0.008 CPU s/s | 3.2 MB |
-| shared SCADA message-count buffer (worst measured case) | 0.226 CPU s/s | 10.5 MB |
+| one generated-style queue per RTU (`star-queue`) | 0.007 CPU s/s | 1.0 MB |
+| shared tree queues (`tree-queue`) | 0.030 CPU s/s | 2.1 MB |
+| the same tree in steady state (`tree-queue-steady`) | 0.015 CPU s/s | 0.1 MB |
+| steady state, 600 links flooded by live command (`tree-queue-steady-flood`) | 0.017 CPU s/s | 5.9 MB |
+| named live DDoS on 600 links | 0.008 CPU s/s | 3.6 MB |
+| shared SCADA message-count buffer (worst measured case) | 0.125 CPU s/s | 11.7 MB |
 
-`tree-queue-messages` measured 0.148 CPU s/s and 25.0 MB. The `combined` Gilbert-Elliott plus outage/repair drop
+`tree-queue-messages` measured 0.087 CPU s/s and 25.2 MB. The `combined` Gilbert-Elliott plus outage/repair drop
 function used by generated WAN profiles measured 77.1 million element applications/s (13.0 ns/message), versus roughly
 2.5 million element applications/s for 500,000 messages crossing five elements. These microbenchmarks exclude
 orchestrator routing, logging and publication, so `< 1` is a necessary model gate rather than a complete end-to-end

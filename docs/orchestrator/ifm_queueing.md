@@ -212,7 +212,7 @@ The network generator writes both parameters on a whole network with `"steady_st
 | Full buffer | 1.5 s buffer under a flood | losses while full, admission after draining | exact |
 | Reproducibility, dump/restore | same seed, dump in the middle of a flood | identical trajectory | exact |
 | Pruning cost | 2 million messages, 60 s history | not quadratic | < 1 s |
-| Chunked schedule | 6 random workloads, in order to heavily out of order, with and without pruning | reference implementation (one sorted vector) | exact, bit for bit |
+| Chunked schedule | 6 random workloads, in order to heavily out of order, with and without pruning, with and without the position of the plan, with both ways of searching; batches of a coupling step and spread arrivals at loads 0.3, 0.7 and 0.95; 70 chunks grown, forgotten, merged and split; dump/restore | reference implementation (one sorted vector) | exact, bit for bit |
 | Sizes per class | signalisation type, then kind, then default; mixed burst | computed service times | 1e-12 |
 | Equal sizes | sizes all equal to the default | same queue without sizes | exact |
 | Buffer in bytes | 600 bytes on 64 kbit/s, burst of 15 | 10 served | exact |
@@ -220,7 +220,7 @@ The network generator writes both parameters on a whole network with `"steady_st
 | Live change of parameters | scheduled messages, backlog and counters kept; refused change leaves the queue as it was | computed delays | exact |
 | Validation only | `apply` false | untouched twin queue | exact |
 | Dump/restore after a live change | dump in the middle of a live flood | identical trajectory | exact |
-| Ranked instants | 7 random workloads (in order, out of order, equal instants, with and without forgetting, dump/restore) and bursts alternating small and large collections | plain sorted vector | exact |
+| Ranked instants | 7 random workloads (in order, out of order, equal instants, with and without forgetting, dump/restore), each also with every instant recorded where its count found it, and bursts alternating small and large collections | plain sorted vector | exact |
 | Message buffer on a shared element | 40 sources, 20 000 messages out of order, history forgotten every step, messages carried across steps | count over every accepted message | exact, each loss decision |
 | History | 100 s at 1000 messages/s with a message buffer | at most 2500 entries kept | |
 | Pruning neutrality | flooded queue with and without pruning | same delivery times | exact, bit for bit |
@@ -236,8 +236,8 @@ The network generator writes both parameters on a whole network with `"steady_st
 | Reduced capacity on a service time | fixed service, factor 0.5 and 0.25, `clear`; exponential service at half capacity | computed delays; M/M/1 sojourn | 1e-12; 12 % |
 | Dump/restore | in steady state, across a change of mode, with spread arrivals | identical trajectory | exact |
 
-Cost per message on one element, one core (`bench_functions`, AMD Ryzen 9 9900X VM): 31 ns with a link rate, 57 ns
-with an exponential service and a message buffer, 36 ns with a fluid flood, 53 ns with out-of-order arrivals.
+Cost per message on one element, one core (`bench_functions`, AMD Ryzen 9 9900X VM): 37 ns with a link rate, 65 ns
+with an exponential service and a message buffer, 42 ns with a fluid flood, 61 ns with out-of-order arrivals.
 
 ## 3. Performance at national scale
 
@@ -255,46 +255,60 @@ every message.
 | Scenario | CPU s per simulated s | ns per message | Memory kept |
 |---|---|---|---|
 | star, legacy `fixed` delay (reference) | 0.001 | 2 | 0.1 MB |
-| star, queue on every RTU link | 0.007 | 13 | 4 MB |
-| star, queue with sizes per class | 0.007 | 14 | 4 MB |
-| star, queue with a 200-message buffer | 0.009 | 17 | 15 MB |
-| star, 600 links flooded (configured) | 0.007 | 14 | 12 MB |
-| star, sizes, byte buffer, 600 links flooded by live command | 0.007 | 14 | 12 MB |
-| star, plus a queue on the SCADA node (shared, grouped emission) | 0.077 | 154 | 6 MB |
-| same, interleaved emission | 0.025 | 50 | 4 MB |
-| same, SCADA queue with a buffer in seconds | 0.079 | 158 | 2 MB |
-| same, SCADA queue with a 50 000-message buffer | 0.23 | 455 | 14 MB |
+| star, queue on every RTU link | 0.007 | 14 | 1 MB |
+| star, queue with sizes per class | 0.007 | 15 | 1 MB |
+| star, queue with a 200-message buffer | 0.009 | 19 | 12 MB |
+| star, 600 links flooded (configured) | 0.007 | 15 | 10 MB |
+| star, sizes, byte buffer, 600 links flooded by live command | 0.008 | 15 | 10 MB |
+| star, plus a queue on the SCADA node (shared, grouped emission) | 0.037 | 74 | 3 MB |
+| same, interleaved emission | 0.022 | 45 | 1 MB |
+| same, SCADA queue with a buffer in seconds | 0.037 | 74 | 3 MB |
+| same, SCADA queue with a 50 000-message buffer | 0.12 | 247 | 12 MB |
+| same, RTU links and SCADA queue simulated with spread arrivals | 0.085 | 170 | 17 MB |
 | tree, legacy `fixed` delay (reference) | 0.002 | 4 | 0.1 MB |
-| tree, queue on every RTU and ARP link (shared, grouped) | 0.055 | 110 | 5 MB |
-| same, interleaved emission | 0.023 | 46 | 4 MB |
-| tree, queues with sizes per class | 0.056 | 112 | 5 MB |
-| tree, message buffers on every RTU and ARP link | 0.15 | 302 | 28 MB |
-| tree, every RTU and ARP link in steady state | 0.016 | 32 | 0.1 MB |
-| same, 600 RTU links flooded by live command and simulated meanwhile | 0.016 | 32 | 2.5 MB |
+| tree, queue on every RTU and ARP link (shared, grouped) | 0.031 | 61 | 2 MB |
+| same, interleaved emission | 0.021 | 42 | 1.5 MB |
+| tree, queues with sizes per class | 0.031 | 62 | 2 MB |
+| tree, message buffers on every RTU and ARP link | 0.087 | 174 | 25 MB |
+| tree, every RTU and ARP link simulated with spread arrivals | 0.069 | 138 | 18 MB |
+| tree, every RTU and ARP link in steady state | 0.015 | 30 | 0.1 MB |
+| same, 600 RTU links flooded by live command and simulated meanwhile | 0.015 | 31 | 5 MB |
 
-A live command costs 2.8 microseconds per link (600 links flooded in 1.7 ms).
+A live command costs about 3 microseconds per link (600 links flooded in under 2 ms).
 
-A queue in steady state costs one random draw per message, about a quarter of a scheduled queue on the tree, and keeps
+A queue in steady state costs one random draw per message, about half of a scheduled queue on the tree, and keeps
 no history; what a flood left is released once drained. The cost of a network then grows with the number of elements under a contingency, not with its size.
+
+Arrivals spread over the step (section 1.7) reach a shared element in no order at all, so every message is searched
+for and inserted in the middle of the schedule: a little more than twice the cost of the same element fed by the
+grouped batches (0.085 against 0.037 on the star, 0.069 against 0.031 on the tree).
 
 What made these numbers possible, measured with the same benchmark before the change:
 
 - **Chunked server schedule.** A queue on the SCADA node with grouped emission cost 2.7 CPU s per simulated second: every
   out-of-order message moved all later busy periods of one sorted array. Busy periods are now kept in chunks of 256
   (a binary search over the chunks, then a move inside one chunk), with O(1) paths for in-order arrivals: 0.08.
+- **One search per message.** On that element a message was still searched four times: twice to plan it, twice to
+  reserve each interval it occupies. The plan now hands the position it found to the reservation: 0.037. The search
+  follows the way the arrivals come. The batches of one source after the other are increasing runs, the first steps of
+  a binary search repeat from one message to the next, and a search with branches is the fastest. Instants in no order
+  (spread arrivals) make such a branch wrong half of the time and find nothing in the cache: they are searched without
+  a data-dependent branch, around their expected place in the chunk, through an index over the chunk ends once there
+  are many. With spread arrivals on the same element: 0.22 before, 0.085. The delivery times are the same to the
+  last bit: every row of the benchmark prints a checksum of them, which none of this changed.
 - **Exact pruning** (section 1.5). A 200-message buffer on every link kept 312 MB after 30 s and was still growing:
-  15 MB now.
+  12 MB now.
 
 - **Ranked instants for the message count.** With a 50 000-message buffer on the SCADA node, counting the messages
   present at the arrival of an out-of-order message scanned a sorted list of stays, and recording one moved it: 16 CPU s
   per simulated second. The arrival and departure instants are now kept in two rank structures (sorted chunks, a
   Fenwick tree over the chunk sizes), and the count is a difference of two ranks: 0.23, with the same losses and
-  delays. Up to 512 instants stay in one plain vector, so a link that carries one substation's traffic costs what it
+  delays. With searches without a data-dependent branch, and an arrival recorded where its count found it: 0.12. Up to 512 instants stay in one plain vector, so a link that carries one substation's traffic costs what it
   did (17.3 ns per message against 16.8 before, same run).
 
 A buffer counted in messages on a shared element fed out of order still costs about three times a buffer in seconds
-or bytes on the same element (0.23 against 0.08): four searches in memory that is not in cache. Both leave a wide
-margin for real time.
+or bytes on the same element (0.12 against 0.037): three more searches in memory that is not in cache. Both leave a
+wide margin for real time.
 
 ## 4. 4-bus example
 
