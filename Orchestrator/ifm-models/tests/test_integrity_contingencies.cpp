@@ -16,7 +16,9 @@ co-simulation of power systems.
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -339,6 +341,87 @@ TEST(IntegrityPattern, AWrongPatternIsRefusedWithWhatToWrite) {
     expectRefused(pattern("frozen_values", {{"share", 2}}), "Pattern 'frozen_values': 'share' must be in ]0, 1]");
     expectRefused(pattern("noisy_values", {{"stddev", 1.0}, {"kinds", {"status"}}}), "Pattern 'noisy_values': does not act on kind 'status'");
     expectRefused(pattern("frozen_values", {{"signals", json::array()}}), "'signals' must not be empty");
+}
+
+// The requests the Argus card can build from its catalogue: the model accepts each one, with only the fields the
+// card opens with and with every field filled, for each value of each selector
+TEST(IntegrityPattern, TheContingenciesOfTheArgusCardAreAccepted) {
+    std::ifstream file(IFM_ARGUS_CATALOGUE);
+    ASSERT_TRUE(file.good()) << IFM_ARGUS_CATALOGUE;
+    const json catalogue = json::parse(file);
+
+    // A value the card accepts for a number: its default, or one inside its bounds
+    const auto number = [](const json& spec) {
+        if (spec.contains("default")) return spec.at("default").get<double>();
+        const std::string name = spec.at("name");
+        // "min" and "max" bound the range of the check; a "value" is out of it, as an invalid position has to be
+        double value = name == "max" ? 2.0 : name == "value" ? 3.0 : 1.0;
+        if (spec.contains("exclusiveMin")) value = spec.at("exclusiveMin").get<double>() + 0.5;
+        if (spec.contains("max")) value = std::min(value, spec.at("max").get<double>());
+        return value;
+    };
+    const auto put = [](json& request, const json& spec, const json& value) {
+        if (spec.contains("group")) request[spec.at("group").get<std::string>()][spec.at("name").get<std::string>()] = value;
+        else request[spec.at("name").get<std::string>()] = value;
+    };
+
+    size_t patterns = 0, requests = 0;
+    for (const auto& entry : catalogue.at("patterns")) {
+        if (entry.value("functionKey", "") != "corruption_functions") continue;
+        patterns++;
+        json fields = entry.at("parameters");
+        for (const auto& set : entry.value("parameterSets", json::array()))
+            for (const auto& spec : catalogue.at("parameterSets").at(set.get<std::string>())) fields.push_back(spec);
+
+        // As the card opens: the fields that are not optional, and the defaults
+        json opened = {{"type", "pattern"}, {"pattern", entry.at("pattern")}};
+        std::vector<json> selectors;
+        for (const auto& spec : fields) {
+            const std::string type = spec.at("type");
+            if (type == "choice") selectors.push_back(spec);
+            if (spec.value("optional", false) && !spec.contains("default")) continue;
+            if (type == "double") put(opened, spec, number(spec));
+            else if (type == "choice") put(opened, spec, spec.at("default"));
+            else ADD_FAILURE() << entry.at("id") << ": a field of type " << type << " that is not optional";
+        }
+        EXPECT_EQ(refusal(opened, 10.0, true), "") << opened.dump();
+        requests++;
+
+        // Every field filled
+        json filled = opened;
+        filled["delay"] = 5;
+        filled["duration"] = 60;
+        for (const auto& spec : fields) {
+            const std::string type = spec.at("type");
+            if (type == "double") put(filled, spec, number(spec));
+            else if (type == "boolean") put(filled, spec, true);
+            else if (type == "list") put(filled, spec, spec.contains("choices") ? json::array({spec.at("choices").at(0)}) : json::array({"NETWORK_B1_*"}));
+        }
+        EXPECT_EQ(refusal(filled, 10.0, true), "") << filled.dump();
+        requests++;
+        for (const auto& selector : selectors) {
+            for (const auto& choice : selector.at("choices")) {
+                if (choice == "") continue;
+                json chosen = filled;
+                put(chosen, selector, choice);
+                EXPECT_EQ(refusal(chosen, 10.0, true), "") << chosen.dump();
+                requests++;
+            }
+        }
+    }
+    EXPECT_EQ(patterns, 10u);
+    EXPECT_GE(requests, 30u);
+
+    // What "Clear contingencies" sends in the list
+    bool clears = false;
+    for (const auto& entry : catalogue.at("patterns")) {
+        for (const auto& function : entry.value("functions", json::array())) {
+            if (function.value("functionKey", "") != "corruption_functions") continue;
+            EXPECT_EQ(refusal({{"type", "pattern"}, {"pattern", function.at("pattern")}}, 10.0, true), "");
+            clears = clears || function.at("pattern") == "clear";
+        }
+    }
+    EXPECT_TRUE(clears);
 }
 
 TEST(IntegrityPattern, APatternIsNeverRefusedForItsMoment) {
