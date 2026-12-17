@@ -3772,6 +3772,20 @@ void sweepOfCommandsThatMoveThePauses(size_t fold_first) {
             for (Owner owner : {Owner::OnTime, Owner::Late}) {
                 size_t held = 0;
                 const auto got = runQueue(c.description, 3, s.commands, arrivals, owner, &held);
+                if (fold_first < QueueDelay::kFoldFirst) {
+                    // Against the same queue that never folds: the same outcomes, to the bit
+                    std::vector<Outcome> never;
+                    {
+                        const size_t kept = QueueDelay::fold_first_;
+                        QueueDelay::fold_first_ = 1u << 30;
+                        never = runQueue(c.description, 3, s.commands, arrivals, owner);
+                        QueueDelay::fold_first_ = kept;
+                    }
+                    size_t apart = 0;
+                    for (size_t i = 0; i < got.size(); i++)
+                        if (got[i].lost != never[i].lost || (!got[i].lost && got[i].time != never[i].time)) apart++;
+                    EXPECT_EQ(apart, 0u) << name << ": against the queue that never folds";
+                }
                 size_t lost_apart = 0, time_apart = 0, early = 0;
                 for (size_t i = 0; i < got.size(); i++) {
                     if (got[i].lost != reference[i].lost) lost_apart++;
@@ -3813,9 +3827,9 @@ TEST(QueueHolding, WithAFoldEveryFewMessagesTheQueueIsStillOneThatHadThePausesFr
 
 namespace {
 
-/** The times a holding queue gives, folded from 2 entries on and never: each fold checked byte for byte. */
-void foldsChangeNothing(const json& description, const std::vector<Arrival>& arrivals, const std::vector<TimedCommand>& commands,
-                        const std::string& name, bool folds_expected = true, Owner owner = Owner::OnTime) {
+/** The times a holding queue gives, folded from 'fold_first' entries on and never, to the bit: each fold checked byte for byte. */
+std::vector<Outcome> foldsChangeNothing(const json& description, const std::vector<Arrival>& arrivals, const std::vector<TimedCommand>& commands,
+                                        const std::string& name, bool folds_expected = true, Owner owner = Owner::OnTime, size_t fold_first = 2) {
     std::vector<Outcome> once, folded;
     {
         Folds never(1u << 30);
@@ -3823,17 +3837,19 @@ void foldsChangeNothing(const json& description, const std::vector<Arrival>& arr
     }
     uint64_t folds = 0;
     {
-        Folds often(2);
+        Folds often(fold_first);
         folded = runQueue(description, 3, commands, arrivals, owner);
         folds = QueueDelay::folds_;
         EXPECT_EQ(QueueDelay::fold_mismatches_, 0u) << name;
     }
     if (folds_expected) { EXPECT_GE(folds, 1u) << name; }
-    ASSERT_EQ(once.size(), folded.size());
+    EXPECT_EQ(once.size(), folded.size());
+    if (once.size() != folded.size()) return folded;
     size_t apart = 0;
     for (size_t i = 0; i < once.size(); i++)
-        if (once[i].lost != folded[i].lost || (!once[i].lost && std::fabs(once[i].time - folded[i].time) > 1e-9)) apart++;
+        if (once[i].lost != folded[i].lost || (!once[i].lost && once[i].time != folded[i].time)) apart++;
     EXPECT_EQ(apart, 0u) << name;
+    return folded;
 }
 
 }  // namespace
@@ -3999,10 +4015,11 @@ std::vector<Outcome> sameAsWithoutFolds(const json& link, const std::vector<Arri
 
 TEST(QueueHolding, AFewMessagesOnALongWayDoNotMakeTheQueueGiveUp) {
     // 0.1 ms per message, a flow that arrives when sent and one message a second that arrives 4.2 to 80 s later, a
-    // stall of 600 s at 100 cleared at 130, 190, 250 or 290 (with 80 s, a history of 100 s: one shorter than the way
-    // gives the held messages their times for good). The entries of the log behind a message that has not arrived
-    // (the rate times the longest way, 4 000 to 25 000) stay under 65 536: the queue folds what it can and never
-    // gives up, and every message gets the time of the queue that never folds, exactly
+    // stall of 600 s at 100 cleared at 130, 190, 250 or 290 (with 80 s, a history of 100 s: with one shorter than the
+    // way, the queue drops the pause before a message 80 s behind the latest arrival meets it, and that message leaves
+    // inside the stall, as in a queue that had the pause from the start). The entries of the log behind a message that
+    // has not arrived (the rate times the longest way, 4 000 to 25 000) stay under 65 536: the queue never gives up,
+    // and every message gets the time of the queue that never folds, exactly
     struct Row {
         double fast, way, end, clear;
     };
@@ -4060,16 +4077,16 @@ TEST(QueueHolding, MessagesOnALongWayGetTheTimesOfAQueueThatHadTheFinalStallFrom
 }
 
 TEST(QueueHolding, BeyondItsLengthTheQueueGivesUpAndTheHeldMessagesKeepTheEndTheStallHadThen) {
-    // 0.1 ms per message, 1000 messages a second from 100 that arrive 50 or 75 s after they are sent (a history of
-    // 100 s), a stall of 600 s at 100. A fold is tried when the log has 256, 512, ... 131 072 entries. With 50 s, 50 000
+    // 0.1 ms per message, 1000 messages a second from 100 that arrive 60 or 75 s after they are sent (a history of
+    // 100 s), a stall of 600 s at 100. A fold is tried when the log has 256, 512, ... 131 072 entries. With 60 s, 60 000
     // entries are behind one that has not arrived at the try at 131 072 (at about 231): the queue folds and does not
-    // give up. With 75 s, 75 000 are, more than 65 536: the queue gives up. The messages it held then keep the end
+    // give up, its log reaching 131 071 entries; its copy stays under 8 kB plus 1.1 kB a second of the way. With 75 s, 75 000 are, more than 65 536: the queue gives up. The messages it held then keep the end
     // the stall had (700): a clear at 235 moves none, the first leaves at 700.0001, one every 0.1 ms; those it holds
     // after, in a new copy, leave on their arrival after the clear. None leaves before its arrival plus its service,
     // the state counts the give-up, and a queue dumped and restored after it gives the same times. The log never has
     // more than 131 072 entries
     const json link = {{"type", "queue"}, {"link_rate_bps", 4800000}, {"message_size_bytes", 60}, {"history_window", 100.0}};
-    for (const double way : {50.0, 75.0}) {
+    for (const double way : {60.0, 75.0}) {
         const bool gives_up = way > 65.536;
         auto q = makeQueue(link, 1);
         ASSERT_TRUE(q->setHolding(true));
@@ -4077,7 +4094,7 @@ TEST(QueueHolding, BeyondItsLengthTheQueueGivesUpAndTheHeldMessagesKeepTheEndThe
         ASSERT_TRUE(q->reconfigure(command, config, 100.0, true));
         config = command;
         std::shared_ptr<QueueDelay> restored;
-        size_t longest = 0, held = 0;
+        size_t longest = 0, held = 0, largest = 0;
         bool cleared = false;
         size_t given_up_at = held + 140000;  // the first message held after the give-up, within 100
         std::vector<double> held_arrivals;
@@ -4110,8 +4127,12 @@ TEST(QueueHolding, BeyondItsLengthTheQueueGivesUpAndTheHeldMessagesKeepTheEndThe
                 ASSERT_EQ(x.time_received, y.time_received) << i;
             }
             longest = std::max(longest, q->logLength());
+            largest = std::max(largest, q->copyBytes());
         }
         EXPECT_LE(longest, 131072u) << way;
+        // The copy keeps the background on its grid of 10 ms up to the latest arrival: about 1 kB a second of the way
+        EXPECT_LE(static_cast<double>(largest), 8000.0 + 1100.0 * way) << way;
+        if (!gives_up) { EXPECT_GT(longest, 131000u) << way; }
         EXPECT_EQ(q->state(240.0).value("held_given_for_good", 0), gives_up ? 1 : 0) << way;
         ASSERT_EQ(held, 135000u) << way;  // sent from 100 to 235
         std::vector<DelayFunction::Released> a, b;
@@ -4246,6 +4267,112 @@ TEST(QueueHolding, TheTriesToFoldStopAtTheLengthOfTheLog) {
     EXPECT_GT(longest, 131000u);
     EXPECT_LE(longest, 131072u);
     EXPECT_FALSE(q->state(360.0).contains("held_given_for_good"));
+}
+
+namespace {
+
+/** The eleven queues of the sweep of commands, with their arrivals: name, description, rate, delay upstream. */
+struct FoldCase {
+    std::string name;
+    json description;
+    double rate;
+    double upstream;
+};
+
+std::vector<FoldCase> foldCases() {
+    json link = kBusLink;
+    link["max_backlog_seconds"] = 0.71;
+    link["propagation_delay"] = 0.002;
+    json no_buffer = kBusLink;
+    no_buffer["propagation_delay"] = 0.002;
+    const json servers = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.03}}}, {"servers", 3}, {"max_queue_messages", 60},
+                          {"propagation_delay", 0.002}};
+    json spread = link;
+    spread["coupling_step"] = 1.0;
+    const json flood = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}, {"background_load", 0.5}};
+    json large_flood = flood;
+    large_flood["max_backlog_seconds"] = 30.0;
+    json messages = no_buffer;
+    messages["max_queue_messages"] = 168;
+    return {{"link", link, 54, 0.0},
+            {"link, 3 s upstream", link, 54, 3.0},
+            {"no buffer, 3 s upstream", no_buffer, 54, 3.0},
+            {"no buffer, 0.7 s upstream", no_buffer, 54, 0.7},
+            {"three servers, 3 s upstream", servers, 80, 3.0},
+            {"spread, 3 s upstream", spread, 54, 3.0},
+            {"flood, 3 s upstream", flood, 20, 3.0},
+            {"large flood buffer, 3 s upstream", large_flood, 20, 3.0},
+            {"large flood buffer", large_flood, 20, 0.0},
+            {"message buffer, 3 s upstream", messages, 54, 3.0},
+            {"link, sparse arrivals, 3 s upstream", link, 4, 3.0}};
+}
+
+}  // namespace
+
+TEST(QueueHolding, AFoldedMessageMovesAsInASecondPassWhateverTheNumberOfCommands) {
+    // Three to five commands that move the pauses while folded messages wait, built from the nine sequences of the
+    // sweep: a later stall, then longer, then a clear; shorter, longer, shorter; a clear, a new stall, a clear; a
+    // delayed stall moved earlier twice, then a clear; a stall ended early by a later one, then a longer one, then a
+    // clear or not; five commands. On the eleven queues of the sweep (spread arrivals and floods among them), folded
+    // from 2, 8 and 256 entries on: every message gets the outcome and the time, to the bit, of the queue that never
+    // folds. A pause that is over is taken out of the copy between two commands while folded messages wait for a
+    // later one (the 'stall ended early' sequences)
+    const std::vector<std::pair<std::string, std::vector<TimedCommand>>> sequences = {
+        {"a later stall, longer, clear", {{100.0, stall(10.0)}, {102.0, stall(5.0, 2.0)}, {103.5, stall(10.0)}, {106.0, kClearPattern}}},
+        {"shorter, longer, shorter", {{100.0, stall(10.0)}, {101.5, stall(1.0)}, {102.0, stall(8.0)}, {104.0, stall(0.5)}}},
+        {"clear, stall, clear", {{100.0, stall(10.0)}, {103.0, kClearPattern}, {104.0, stall(3.0)}, {105.5, kClearPattern}}},
+        {"a delayed stall moved earlier twice, clear", {{100.0, stall(10.0, 6.0)}, {101.0, stall(10.0, 4.0)}, {102.0, stall(10.0, 1.0)}, {108.0, kClearPattern}}},
+        {"ended early by a later one, longer", {{100.0, stall(10.0)}, {101.1, stall(12.0, 0.5)}, {102.6, stall(30.0)}}},
+        {"ended early by a later one, longer, clear", {{100.0, stall(10.0)}, {101.1, stall(12.0, 0.5)}, {102.6, stall(30.0)}, {104.05, kClearPattern}}},
+        {"five commands", {{100.0, stall(10.0)}, {101.0, stall(4.0, 0.5)}, {102.0, stall(6.0)}, {103.5, kClearPattern}, {104.0, stall(2.0)}}},
+    };
+    for (const auto& c : foldCases()) {
+        std::vector<Arrival> arrivals;
+        for (double t : poissonArrivals(c.rate, static_cast<size_t>(c.rate * 140 * 1.2), 21))
+            if (t < 140) arrivals.push_back({t + c.upstream, t});
+        for (const auto& [sequence, commands] : sequences)
+            for (size_t fold_first : {size_t(2), size_t(8), size_t(256)})
+                for (Owner owner : {Owner::OnTime, Owner::Late})
+                    foldsChangeNothing(c.description, arrivals, commands, c.name + ", " + sequence + ", folds from " + std::to_string(fold_first), false, owner,
+                                       fold_first);
+    }
+}
+
+TEST(QueueHolding, AStallEndedEarlyThenMovedTwiceMovesNoFoldedMessageIntoAStall) {
+    // A stall of 10 s at 100; at 101.1 a stall of 12 s from 101.6 (the first one ends then); at 102.6 a stall of 30 s;
+    // and a clear at 104.05 or not. 200 and 1000 messages a second, Poisson, on one server busy half the time and on
+    // three, arriving when sent or 0.35 s later, folded as the queue does (from 256 entries on): every message gets the
+    // time of the queue that never folds, to the bit, and none sent after 100 leaves while a stall is in force
+    const std::vector<std::pair<std::vector<TimedCommand>, std::vector<std::pair<double, double>>>> sequences = {
+        {{{100.0, stall(10.0)}, {101.1, stall(12.0, 0.5)}, {102.6, stall(30.0)}}, {{100.0, 101.1}, {101.6, 132.6}}},
+        {{{100.0, stall(10.0)}, {101.1, stall(12.0, 0.5)}, {102.6, stall(30.0)}, {104.05, kClearPattern}}, {{100.0, 101.1}, {101.6, 104.05}}},
+        {{{100.0, stall(10.0)}, {101.1, stall(5.0, 1.9)}, {104.0, kClearPattern}}, {{100.0, 101.1}, {103.0, 104.0}}},
+    };
+    for (double rate : {200.0, 1000.0}) {
+        for (size_t servers : {size_t(1), size_t(3)}) {
+            json link = {{"type", "queue"}, {"link_rate_bps", rate * 300 * 8 / 0.5}, {"message_size_bytes", 300}};
+            if (servers > 1) link["servers"] = servers;
+            for (double upstream : {0.0, 0.35}) {
+                std::vector<Arrival> arrivals;
+                for (double t : poissonArrivals(rate, static_cast<size_t>(rate * 140 * 1.3), 21))
+                    if (t >= 90 && t < 140) arrivals.push_back({t + upstream, t});
+                for (const auto& [commands, stalls] : sequences) {
+                    for (Owner owner : {Owner::OnTime, Owner::Late}) {
+                        const std::string name = std::to_string(rate) + "/s, " + std::to_string(servers) + " servers, " + std::to_string(upstream) +
+                                                 " s upstream, " + std::to_string(commands.size()) + " commands";
+                        const auto got = foldsChangeNothing(link, arrivals, commands, name, true, owner, QueueDelay::kFoldFirst);
+                        size_t in_a_stall = 0;
+                        for (size_t i = 0; i < got.size(); i++) {
+                            if (got[i].lost || arrivals[i].sent < 100.0) continue;
+                            for (const auto& [start, end] : stalls)
+                                if (got[i].time > start && got[i].time <= end) in_a_stall++;
+                        }
+                        EXPECT_EQ(in_a_stall, 0u) << name;
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

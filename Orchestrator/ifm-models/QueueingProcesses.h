@@ -732,15 +732,25 @@ class ServerPauses {
          */
         double after(double t, double work) const {
             if (!(work > 0)) return t;
-            for (const auto& w : windows_) {
-                if (w.end <= t) continue;
-                if (t < w.start) {
-                    if (t + work <= w.start) break;
-                    work -= w.start - t;
-                }
-                t = w.end;
-            }
+            for (const auto& w : windows_)
+                if (!goPast(w, t, work)) break;
             return t + work;
+        }
+
+        /**
+         * One window on the way of after(): 'work' seconds left from t, before w and the windows after it. Past w, t
+         * and 'work' are where after() stands for the next window; false when the work is done before w starts (it is
+         * then before every window after w). after(t, work) on the windows after some is after() on all of them from
+         * where goPast() left it on those, to the bit.
+         */
+        static bool goPast(const Window& w, double& t, double& work) {
+            if (w.end <= t) return true;
+            if (t < w.start) {
+                if (t + work <= w.start) return false;
+                work -= w.start - t;
+            }
+            t = w.end;
+            return true;
         }
 
         /** Simulation time of an instant of the clock of the servers; the start of a pause for the instant it stopped at. */

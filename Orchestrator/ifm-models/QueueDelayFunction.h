@@ -377,10 +377,11 @@ class QueueDelay: public DelayFunction {
                     h.pauses.endAt(now);
                     if (described_pause && described_pause->end > now) h.pauses.add(std::max(described_pause->start, now), described_pause->end);
                     replay(now);
-                    // A message folded into the copy (fold()) is not scheduled again: it starts and has the work it
-                    // had, and its work ends as a second pass would make it end, with the pauses as they are now
+                    // A message folded into the copy (fold()) is not scheduled again. Its work ends at the instant a
+                    // second pass gives it: from where it stands past the pauses the copy no longer has, the pauses
+                    // of the copy as the command leaves them (HeldMessage::from)
                     for (auto& m : h.held)
-                        if (m.log == kBeforeTheCopy && m.state == kWaiting) m.done = h.pauses.after(m.seen, m.decided);
+                        if (m.log == kBeforeTheCopy && m.state == kWaiting) m.done = h.pauses.after(m.from, m.decided);
                     h.next_release = nextReleaseOf(now);
                     if (!paused_) forgetPausesAndCopy();
                     else if (!waitsForAPause(now)) letTheCopyGo(now);
@@ -460,15 +461,17 @@ class QueueDelay: public DelayFunction {
             double arrival;
             double seen;
             double done;      // the end of its work, in simulation time, with the pauses as they are
-            double decided;   // kWaiting: its work in the clock of the servers; kDecided: the time it leaves the servers;
-                              // kGiven: its time_received
+            double decided;   // kWaiting: its work in the clock of the servers left from 'from'; kDecided: the time it
+                              // leaves the servers; kGiven: its time_received
+            double from;      // kWaiting: 'seen', or, once folded, where its work stands past the pauses fold() took
+                              // out of the copy: 'done' is h.pauses.after(from, decided) whatever the pauses after
             uint32_t log;     // its entry in the log of the copy; kBeforeTheCopy for one held before the copy was made
             bool spread;
             uint8_t state;    // kWaiting, kDecided, kGiven, kLostAgain
 
             template<class Archive>
             void serialize(Archive& ar) {
-                ar(arrival, seen, done, decided, log, spread, state);
+                ar(arrival, seen, done, decided, from, log, spread, state);
             }
         };
         // kWaiting: its time is read with the pauses at the release; kDecided: it leaves the servers at 'decided', as
@@ -1027,7 +1030,7 @@ class QueueDelay: public DelayFunction {
                 h.next_release = std::min(h.next_release, depends);
                 h.log[h.current].outcome = kHeld;
             }
-            h.held.push_back({arrival, seen, done, work, static_cast<uint32_t>(h.current), spread, kWaiting});
+            h.held.push_back({arrival, seen, done, work, seen, static_cast<uint32_t>(h.current), spread, kWaiting});
             last_held_ = true;
             return true;
         }
@@ -1157,7 +1160,7 @@ class QueueDelay: public DelayFunction {
             ReplayedMessage info(e);
             const bool lost = applyWithLoss(info);
             if (replay_ == kAsHeld && !last_held_)  // lost this time, or (not expected) given a time at once
-                h.held.push_back({e.arrival, e.arrival, e.arrival, info.time_received, static_cast<uint32_t>(i), false, lost ? kLostAgain : kGiven});
+                h.held.push_back({e.arrival, e.arrival, e.arrival, info.time_received, e.arrival, static_cast<uint32_t>(i), false, lost ? kLostAgain : kGiven});
             last_held_ = false;
         }
 
@@ -1241,6 +1244,7 @@ class QueueDelay: public DelayFunction {
                 h.counted = served_ + dropped_;
                 p_.simulate_until = kept;
             }
+            const ServerPauses of_the_copy = std::move(h.pauses);
             h.pauses = pauses_;
             for (size_t i = k; i < n; i++) scheduleAgain(i, simulate_until);
             endTheReplay(simulate_until);
@@ -1249,6 +1253,15 @@ class QueueDelay: public DelayFunction {
             if (check_folds_ && stateBytes() != before) fold_mismatches_++;
             for (auto& m : h.held)
                 if (m.log != kBeforeTheCopy) m.log = m.log < k ? kBeforeTheCopy : static_cast<uint32_t>(m.log - k);
+            // The run took out the first pauses of the copy, over before the messages to come (settlePauses()): the
+            // new copy does not have them. A folded message that waits needs them, as they were, for the end of its
+            // work, which a second pass computes over every pause from the instant it met the servers: it goes past
+            // them now, and only the pauses of the copy are left on its way (ServerPauses::goPast())
+            const auto& windows = of_the_copy.windows();
+            const size_t gone = windows.size() - h.pauses.windows().size();
+            for (auto& m : h.held)
+                if (m.log == kBeforeTheCopy && m.state == kWaiting && m.decided > 0)
+                    for (size_t j = 0; j < gone && ServerPauses::goPast(windows[j], m.from, m.decided); j++) {}
             // The tail of the log, with its commands numbered again
             std::vector<std::string> commands;
             h.latest = -std::numeric_limits<double>::infinity();

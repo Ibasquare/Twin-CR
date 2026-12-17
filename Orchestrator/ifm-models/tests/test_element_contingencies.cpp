@@ -16,6 +16,7 @@ co-simulation of power systems.
 #include "Information.h"
 #include "NetworkGraph.h"
 #include "Orchestrator.h"
+#include "QueueDelayFunction.h"
 #include "Tase2.h"
 
 #include <gtest/gtest.h>
@@ -29,6 +30,7 @@ co-simulation of power systems.
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <ostream>
 #include <sstream>
@@ -1718,4 +1720,63 @@ TEST_F(HeldMessages, WithAFewMessagesOnTheirWayAClearLetsWhatTheLinkHeldGoFromTh
     Orchestrator::get().run(1e6);
     EXPECT_TRUE(received().empty());
     EXPECT_EQ(held(link("ROUTER", "SCADA")), 0u);
+}
+
+TEST_F(HeldMessages, AStallEndedEarlyThenMovedTwiceGivesTheTimesOfALinkThatNeverFolds) {
+    // The link from the router to the SCADA serves a message in 0.5 ms. RTU_1 sends one message every millisecond
+    // from 99 to 106, which reach the router at once (the link busy half the time); RTU_2 sends one every 10 ms, which
+    // its link delays by 0.35 s. The link
+    // to the SCADA stalls for 10 s at 100; at 101.1 a stall of 12 s from 101.6 (the first one ends then); at 102.6 a
+    // stall of 30 s; a clear at 104.05. The link folds its log from 8 entries on, and from 256, as it does: every
+    // message is delivered at the time the same link gives it when it never folds, to the bit, and none sent after 100
+    // while a stall is in force
+    const auto run = [this](size_t fold_first) {
+        const size_t kept = ifm::QueueDelay::fold_first_;
+        ifm::QueueDelay::fold_first_ = fold_first;
+        const json fast = {{"type", "queue"}, {"link_rate_bps", 960000}, {"message_size_bytes", 60}};
+        json late = fast;
+        late["propagation_delay"] = 0.35;
+        command({{"delay_function", fast}});
+        command({{"delay_function", late}}, "RTU_2", "ROUTER");
+        command({{"delay_function", fast}}, "ROUTER", "SCADA");
+        const std::vector<std::pair<double, json>> commands = {
+            {100.0, stallFor(10.0)}, {101.1, stallFor(12.0, 0.5)}, {102.6, stallFor(30.0)}, {104.05, kClear}};
+        size_t next = 0;
+        std::map<std::string, double> times;
+        for (int step = 0; step < 7000; step++) {
+            const double t = 99.0005 + 0.001 * step;
+            for (; next < commands.size() && commands[next].first <= t; next++) {
+                at(commands[next].first);
+                command({{"delay_function", commands[next].second}}, "ROUTER", "SCADA");
+            }
+            at(t);
+            send("F" + std::to_string(step), 0.0);
+            if (step % 10 == 0)
+                Orchestrator::get().emit(
+                    MeasurementSent("S" + std::to_string(step), Value(0.0), now(), "SCADA", graph_->getPath("RTU_2", "SCADA"), "topic", std::nullopt));
+        }
+        at(200.0);
+        for (const auto& d : received()) times[d.id] = d.time_received;
+        EXPECT_EQ(held(link("ROUTER", "SCADA")), 0u);
+        ifm::QueueDelay::fold_first_ = kept;
+        return times;
+    };
+    const uint64_t folds = ifm::QueueDelay::folds_;
+    const auto never = run(1u << 30);
+    ASSERT_EQ(never.size(), 7700u);  // 7000 from RTU_1, 700 from RTU_2
+    for (size_t fold_first : {size_t(8), ifm::QueueDelay::kFoldFirst}) {
+        TearDown();
+        SetUp();
+        const auto got = run(fold_first);
+        ASSERT_EQ(got.size(), never.size()) << fold_first;
+        size_t apart = 0, in_a_stall = 0;
+        for (const auto& [id, time] : got) {
+            if (never.at(id) != time) apart++;
+            const int step = std::stoi(id.substr(1));
+            if (99.0005 + 0.001 * step > 100.0 && ((time > 100.0 && time <= 101.1) || (time > 101.6 && time <= 104.05))) in_a_stall++;
+        }
+        EXPECT_EQ(apart, 0u) << fold_first;
+        EXPECT_EQ(in_a_stall, 0u) << fold_first;
+    }
+    EXPECT_GT(ifm::QueueDelay::folds_, folds);
 }
