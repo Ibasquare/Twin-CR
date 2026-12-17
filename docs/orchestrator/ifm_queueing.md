@@ -124,8 +124,9 @@ While a contingency pattern acts on a queue, its description holds the values to
 under `_added` the parameters the pattern had to add in order to change them (a `propagation_delay`, a
 `service_rate_factor`), and under `_patterns` the patterns in force, each with its window and the parameters it sets.
 The pattern `clear` removes the three and leaves the description as it was before the first pattern. A parameter
-written by hand in an `update` is the queue's own from then on: it leaves `_nominal` and `_added`, so `clear` keeps it,
-and once no pattern is in force any more the update leaves nothing to give back.
+written by hand in an `update` is the queue's own from then on: it leaves `_nominal` and `_added`, so `clear` keeps it.
+An `update` sent once no pattern is in force any more also gives back, as `clear` would, the other parameters that the
+patterns had changed (they are then at their final values), and leaves nothing recorded.
 
 The state of the queue names the patterns in force, in the order in which they were sent, with the name that was
 sent:

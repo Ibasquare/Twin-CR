@@ -1214,6 +1214,30 @@ TEST(QueuePattern, WhatIsWrittenByHandIsTheQueuesOwnValueAtAClear) {
     EXPECT_EQ(later.description.value("pause", json()), json({{"start", 100.0}, {"end", 110.0}}));
 }
 
+TEST(QueuePattern, AnUpdateAfterThePatternsHaveEndedGivesBackWhatTheyChanged) {
+    // Patterns that have ended leave their parameters as time functions, at their final values: an update written by
+    // hand then gives back the queue's own values, as "clear" would, and the next pattern finds constants again
+    const json own = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}, {"background_load", 0.2}};
+    DescribedQueue q(own);
+    q.send(queuePattern("degraded_capacity", {{"factor", 0.5}, {"extra_delay", 0.1}, {"duration", 5}, {"recovery", 2}}), 10.0);
+    q.send(queuePattern("latency", {{"extra_delay", 0.2}, {"duration", 5}}), 11.0);
+    EXPECT_FALSE(q.description.at("link_rate_bps").is_number());
+    q.send({{"type", "queue"}, {"update", true}, {"background_load", 0.3}}, 20.0);
+    json expected = own;
+    expected["background_load"] = 0.3;
+    EXPECT_EQ(q.description, expected);
+    q.send(queuePattern("degraded_capacity", {{"factor", 0.5}, {"duration", 5}}), 30.0);
+    q.send(queuePattern("latency", {{"extra_delay", 0.2}, {"duration", 5}}), 31.0);
+    q.send(queuePattern("clear"), 32.0);
+    EXPECT_EQ(q.description, expected);
+    // An update while a pattern is in force leaves the parameters of that pattern to it
+    DescribedQueue r(own);
+    r.send(queuePattern("degraded_capacity", {{"factor", 0.5}, {"duration", 50}}), 10.0);
+    r.send({{"type", "queue"}, {"update", true}, {"background_load", 0.3}}, 20.0);
+    EXPECT_FALSE(r.description.at("link_rate_bps").is_number());
+    EXPECT_EQ(r.description.at("_nominal"), json({{"link_rate_bps", 64000}}));
+}
+
 TEST(QueuePattern, AStallIsRefusedWhileAPauseOfTheQueueIsToComeOrInProgress) {
     // The stall replaces the pause of the queue at the command: a pause of the queue that ends at 12 would be cut at
     // 10 by a stall sent then, even one that starts at 20

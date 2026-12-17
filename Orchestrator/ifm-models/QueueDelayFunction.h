@@ -346,8 +346,13 @@ class QueueDelay: public DelayFunction {
                     for (const auto& key : keys) nominal.erase(key);
                     for (const auto& key : merged.value("_added", nlohmann::json::array()))
                         if (std::find(keys.begin(), keys.end(), key.get<std::string>()) == keys.end()) added.push_back(key);
-                    // Once no pattern is in force, there is nothing left to give back
-                    if (in_force.empty()) nominal = nlohmann::json::object(), added = nlohmann::json::array();
+                    // Once no pattern is in force, the parameters the patterns changed are at their final values: they
+                    // are given back as "clear" would, and nothing is left recorded
+                    if (in_force.empty()) {
+                        for (const auto& [key, value] : nominal.items()) effective[key] = value;
+                        for (const auto& key : added) effective[key.get<std::string>()] = nullptr;
+                        nominal = nlohmann::json::object(), added = nlohmann::json::array();
+                    }
                     if (merged.contains("_nominal")) effective["_nominal"] = nominal.empty() ? nlohmann::json(nullptr) : nominal;
                     if (merged.contains("_added")) effective["_added"] = added.empty() ? nlohmann::json(nullptr) : added;
                 }

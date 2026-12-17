@@ -511,7 +511,7 @@ const json kArp1ToScada = {{"links", json::array({linkBetween("ARP_1", "SCADA")}
 }  // namespace
 
 TEST(ScenarioFile, TheCheckFollowsAClearAsTheModelDoes) {
-    // A pattern leaves parameters in the description of its queue, which a later update can be refused for; a
+    // A pattern in force sets parameters in the description of its queue, which a later update can be refused for; a
     // clear_network_contingencies takes them away. The check must give the verdict of the model in both cases.
     const json clear = {{"t_start", 40}, {"command", "clear_network_contingencies"}};
     struct Case {
@@ -519,7 +519,7 @@ TEST(ScenarioFile, TheCheckFollowsAClearAsTheModelDoes) {
         std::string refusal_without_the_clear;
     };
     const std::vector<Case> cases = {
-        {{{"type", "pattern"}, {"pattern", "ddos"}, {"duration", 20}}, {{"type", "queue"}, {"update", true}, {"servers", 2}}, "'background_load' needs a single server"},
+        {{{"type", "pattern"}, {"pattern", "ddos"}, {"duration", 100}}, {{"type", "queue"}, {"update", true}, {"servers", 2}}, "'background_load' needs a single server"},
         {{{"type", "pattern"}, {"pattern", "degraded_capacity"}, {"factor", 0.5}, {"duration", 20}}, {{"type", "queue"}, {"update", true}, {"max_queue_bytes", 20000}}, ""},
     };
     for (const auto& c : cases) {
