@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ClearNetworkContingenciesCommandRequest",
+  "description": "Command to end the contingency patterns of every node and link of the information flow model, must be published on topic 'GameMasterControl.<source>' or 'HMIControl.<source>'",
+  "allOf": [
+    { "$ref": "start_time.json" },
+    {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "const": "clear_network_contingencies"
+        }
+      },
+      "required": ["command"]
+    }
+  ]
+}

@@ -8,6 +8,7 @@
     { "$ref": "command_resume.json" },
     { "$ref": "command_fast_forward.json" },
     { "$ref": "command_change_network_characteristics.json" },
+    { "$ref": "command_clear_network_contingencies.json" },
     { "$ref": "command_get_simulation_name.json" },
     { "$ref": "command_add_dsl_subscription.json" },
     { "$ref": "command_add_dsl_subscription_from_iidm.json" },
