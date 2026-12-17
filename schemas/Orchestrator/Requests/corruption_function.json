@@ -248,7 +248,8 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "bias", "value": 5, "topics": ["substation_*"], "kinds": ["analogue"], "share": 0.5, "selection_seed": 1, "start": 1, "duration": 30, "relative_times": true, "credibility": "non_credible", "plausibility": {"abs_tolerance": 1}, "max_signals": 1000}]
     },
     {
       "title": "GainIntegrityFunction",
@@ -279,7 +280,8 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "gain", "factor": 1.2, "signals": ["NETWORK_*"], "duration": 30, "credibility": "credible", "plausibility": {"rel_tolerance": 0.5}}]
     },
     {
       "title": "DriftIntegrityFunction",
@@ -312,7 +314,8 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "drift", "rate": 0.1, "cap": 2, "kinds": ["analogue"], "start": 0, "duration": 60, "relative_times": true}]
     },
     {
       "title": "NoiseIntegrityFunction",
@@ -344,7 +347,8 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "noise", "stddev": 0.5, "topics": ["substation_1"], "duration": 30}]
     },
     {
       "title": "SpikesIntegrityFunction",
@@ -377,7 +381,8 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "spikes", "probability": 0.1, "magnitude": 10, "kinds": ["analogue"], "duration": 30}]
     },
     {
       "title": "ConstantIntegrityFunction",
@@ -408,7 +413,8 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "constant", "value": 0, "kinds": ["analogue", "status"], "duration": 30}]
     },
     {
       "title": "OutOfRangeIntegrityFunction",
@@ -463,7 +469,8 @@
           }
         }
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "out_of_range", "side": "high", "margin": 0.2, "kinds": ["analogue"], "duration": 30, "credibility": "non_credible", "plausibility": {"min": -1000, "max": 1000}}]
     },
     {
       "title": "FrozenIntegrityFunction",
@@ -493,7 +500,8 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "frozen", "kinds": ["analogue", "status"], "start": 1, "duration": 30, "relative_times": true, "credibility": "credible", "plausibility": {"max_rate": 1000}}]
     },
     {
       "title": "ReplayIntegrityFunction",
@@ -525,7 +533,8 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "replay", "record": 5, "max_samples": 64, "kinds": ["analogue"], "duration": 30}]
     },
     {
       "title": "WrongStateIntegrityFunction",
@@ -563,7 +572,8 @@
         {"$ref": "#/definitions/integrityNeedsACheck"},
         {"$ref": "#/definitions/integrityRealStates"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "wrong_state", "kinds": ["status"], "duration": 30}]
     },
     {
       "title": "InvalidStateIntegrityFunction",
@@ -600,7 +610,8 @@
         {"$ref": "#/definitions/integrityNeedsACheck"},
         {"$ref": "#/definitions/integrityRealStates"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "invalid_state", "value": 3, "kinds": ["status"], "duration": 30, "credibility": "non_credible", "plausibility": {"min": 0, "max": 1}}]
     },
     {
       "title": "QualityIntegrityFunction",
@@ -654,7 +665,8 @@
           }
         }
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "quality", "validity": "invalid", "kinds": ["analogue"], "duration": 30, "credibility": "non_credible", "plausibility": {"min": -1000, "max": 1000}}]
     },
     {
       "title": "FalsifiedValuesIntegrityContingency",
@@ -689,7 +701,8 @@
       "allOf": [
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "pattern", "pattern": "falsified_values", "bias": 10, "relative": false, "kinds": ["analogue"], "share": 0.5, "selection_seed": 2, "delay": 0.5, "duration": 10, "credibility": "non_credible", "plausibility": {"abs_tolerance": 1}, "max_signals": 1000}]
     },
     {
       "title": "FrozenValuesIntegrityContingency",
@@ -718,7 +731,8 @@
       "allOf": [
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "pattern", "pattern": "frozen_values", "kinds": ["analogue", "status"], "delay": 0.5, "duration": 10}]
     },
     {
       "title": "ReplayedValuesIntegrityContingency",
@@ -749,7 +763,8 @@
       "allOf": [
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "pattern", "pattern": "replayed_values", "record": 2, "max_samples": 16, "kinds": ["analogue"], "duration": 10}]
     },
     {
       "title": "SensorDriftIntegrityContingency",
@@ -781,7 +796,8 @@
       "allOf": [
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "pattern", "pattern": "sensor_drift", "rate": 0.5, "cap": 5, "kinds": ["analogue"], "duration": 10}]
     },
     {
       "title": "NoisyValuesIntegrityContingency",
@@ -812,7 +828,8 @@
       "allOf": [
         {"$ref": "#/definitions/integrityNeedsACheck"}
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "pattern", "pattern": "noisy_values", "stddev": 0.2, "relative": true, "kinds": ["analogue"], "duration": 10}]
     },
     {
       "title": "WrongStatesIntegrityContingency",
@@ -849,7 +866,8 @@
           "else": {"not": {"required": ["value"]}}
         }
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "pattern", "pattern": "wrong_states", "value": 5, "kinds": ["status"], "duration": 10, "credibility": "non_credible", "plausibility": {"min": 0, "max": 1}}]
     },
     {
       "title": "BadQualityIntegrityContingency",
@@ -935,7 +953,8 @@
           "then": false
         }
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "examples": [{"type": "plausibility_check", "plausibility": {"min": -10000, "max": 10000, "max_rate": 1000}, "action": "hold_last", "topics": ["substation_*"], "kinds": ["analogue", "status"], "share": 1, "selection_seed": 1, "max_signals": 1000}]
     }
   ]
 }
