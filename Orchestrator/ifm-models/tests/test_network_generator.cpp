@@ -521,10 +521,14 @@ void expectTheCountsOfTheReportToBeThoseOfTheQueues(const GeneratedNetwork& netw
     size_t steady = 0, simulated = 0;
     auto check = [&](const std::string& name, const json& entry) {
         if (!load.contains(name) || !entry.contains("_profile")) return;  // no declared traffic, or given in the input
-        const json& queue = entry.at("delay_function");
-        const bool in_steady_state = makeQueue(queue)->state(0.0).at("mode") == "steady_state";
-        EXPECT_EQ(queue.contains("offered_messages_per_second"), in_steady_state) << name << " " << queue.dump();
-        (in_steady_state ? steady : simulated)++;
+        // The queue of the element, and the queue of its backup: each counts
+        for (const json* functions : {&entry, entry.contains("backup") ? &entry.at("backup") : nullptr}) {
+            if (!functions) continue;
+            const json& queue = functions->at("delay_function");
+            const bool in_steady_state = makeQueue(queue)->state(0.0).at("mode") == "steady_state";
+            EXPECT_EQ(queue.contains("offered_messages_per_second"), in_steady_state) << name << " " << queue.dump();
+            (in_steady_state ? steady : simulated)++;
+        }
     };
     for (const auto& c : network.config.at("links_characteristics")) check(c.at("from").get<std::string>() + " -> " + c.at("to").get<std::string>(), c);
     for (const auto& c : network.config.at("nodes_characteristics")) check(c.at("node").get<std::string>(), c);
@@ -538,6 +542,10 @@ TEST(Generator, SteadyStateCountsAreThoseOfTheQueues) {
     expectTheCountsOfTheReportToBeThoseOfTheQueues(generateNetwork(withGenerator(treeGraph(2, 3), jacksonGenerator(true))));
     json typical = kTypicalHints;
     typical["traffic"] = {{"messages_per_second", {{"RTU", 20}}}, {"coupling_step", 1.0}, {"steady_state", true}};
+    expectTheCountsOfTheReportToBeThoseOfTheQueues(generateNetwork(withGenerator(treeGraph(2, 3), typical)));
+    // The queue of a backup counts as one more
+    typical["link_profiles"][0]["backup_type"] = "radio_narrowband";
+    typical["link_profiles"][0]["backup_switchover"] = 5;
     expectTheCountsOfTheReportToBeThoseOfTheQueues(generateNetwork(withGenerator(treeGraph(2, 3), typical)));
 }
 
@@ -735,6 +743,46 @@ TEST(Generator, ABackupIsRefusedWithoutItsSwitchoverOrWithAnUnknownProfile) {
     EXPECT_THROW(generateNetwork(withGenerator(treeGraph(1, 1), generator)), std::invalid_argument);
     generator["link_profiles"][0].erase("backup_type");
     EXPECT_THROW(generateNetwork(withGenerator(treeGraph(1, 1), generator)), std::invalid_argument);
+}
+
+TEST(Generator, ABackupHintOnALinkWithoutAProfileIsRefusedWithWhatToWrite) {
+    // No rule, hint or default gives the link a profile: the backup it asks for cannot be given
+    json generator = kTypicalHints;
+    generator.erase("link_profiles");
+    json graph = treeGraph(1, 1);
+    graph["links"][0]["backup_type"] = "satellite_vsat";
+    graph["links"][0]["backup_switchover"] = 2;
+    try {
+        generateNetwork(withGenerator(graph, generator));
+        ADD_FAILURE() << "accepted";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find("'link_type'"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("'default_link_profile'"), std::string::npos) << e.what();
+    }
+    // With a profile from the default, it has its backup
+    generator["default_link_profile"] = "wan_iec104";
+    const auto network = generateNetwork(withGenerator(graph, generator));
+    EXPECT_TRUE(entryOf(network.config, "S1_1", "ARP_1")->contains("backup"));
+}
+
+TEST(Generator, ALinkWithADirectionGivenByHandHasABackupOnlyIfTheHandWrittenOneHasOne) {
+    json generator = kTypicalHints;
+    generator["link_profiles"][0]["backup_type"] = "radio_narrowband";
+    generator["link_profiles"][0]["backup_switchover"] = 5;
+    const json by_hand = {{"from", "S1_1"}, {"to", "ARP_1"}, {"delay_function", {{"type", "fixed"}, {"delay", 0.1}}}};
+    json graph = treeGraph(1, 2);
+    graph["links_characteristics"] = {by_hand};
+    auto network = generateNetwork(withGenerator(graph, generator));
+    EXPECT_EQ(*entryOf(network.config, "S1_1", "ARP_1"), by_hand);
+    EXPECT_FALSE(entryOf(network.config, "ARP_1", "S1_1")->contains("backup"));  // not a one-way backup
+    EXPECT_TRUE(entryOf(network.config, "ARP_1", "S1_2")->contains("backup"));   // the other links have theirs
+    // The hand-written direction has a backup of its own: the generated direction has its backup too
+    json with_backup = by_hand;
+    with_backup["backup"] = {{"switchover", 1}, {"delay_function", {{"type", "fixed"}, {"delay", 0.6}}}};
+    graph["links_characteristics"] = {with_backup};
+    network = generateNetwork(withGenerator(graph, generator));
+    EXPECT_EQ(*entryOf(network.config, "S1_1", "ARP_1"), with_backup);
+    EXPECT_TRUE(entryOf(network.config, "ARP_1", "S1_1")->contains("backup"));
 }
 
 TEST(Generator, RefusesAGraphThatIsNotATreeOrHasNoSource) {

@@ -83,14 +83,17 @@ A link rule or a link hint may give the link a backup path
 The hint of a link that names a `backup_type` gives its backup; otherwise the rule that gives the link its profile
 does, and a link whose profile comes from its own hint or from the default profile has no backup from a rule. Both
 keys are needed: one without the other, a `backup_switchover` that is negative or not finite, or an unknown profile is
-refused. The backup is drawn from its profile with draws of its own, so it changes nothing in the draws of the link and
+refused. A backup hint on a link that gets no profile (no `link_type`, no rule, no `default_link_profile`) is refused
+too, with these three ways to give it one. The backup is drawn from its profile with draws of its own, so it changes nothing in the draws of the link and
 of the other elements. With `generator.traffic` it is sized for the traffic of the link by the same rules as the link
 (capacity, buffers, steady state), and the changes are listed under `adjusted_for_load` with ` (backup)` after the
 name of the element. The block is written on both directions of the link, under `backup`, and the backup profile is
 counted under `profiles` in the report. For each loaded direction, the report row of the link has a `backup` entry
 with its `profile`, `switchover`, and, when the backup's queue can be analysed, its `service_seconds`, `utilisation`
 and `mean_seconds` when it carries the traffic of the link; the summary gives the highest of these utilisations as
-`highest_backup_utilisation`. A link described in `links_characteristics` is left as given, without a backup.
+`highest_backup_utilisation`. A direction described in `links_characteristics` is left as given. The other direction
+of that link has a generated backup only if the direction given by hand has a `backup` of its own: a link has a
+backup both ways or not at all.
 
 ## Game Master contingency patterns
 
@@ -133,7 +136,8 @@ simulated, with arrivals spread over the step, only while a flood or a reduced c
 arrivals. Every pattern can still be sent to every element.
 
 The report gives `steady_state_elements` and `simulated_elements` in its summary, and lists under `left_as_given` the
-loaded elements described in the input, which the generator does not touch; the tool prints the three counts. Without
+loaded elements described in the input, which the generator does not touch; the tool prints the three counts. The two
+counts are of queues: the queue of a backup counts as one more, next to the queue of its link. Without
 the option, the generated file and the report are unchanged.
 
 ## Real-time gate

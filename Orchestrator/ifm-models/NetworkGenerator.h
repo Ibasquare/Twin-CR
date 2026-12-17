@@ -57,7 +57,8 @@ co-simulation of power systems.
  * that gives its profile does. The backup is drawn from its profile like the link (draws of its own), sized for the
  * traffic of the link as the link is, and written on both directions as {"backup": {"switchover", "delay_function",
  * "drop_function"}}; the report gives, for each loaded direction, the utilisation and the mean time of the backup when
- * it carries that traffic.
+ * it carries that traffic. A backup hint on a link that has no profile is refused. A link with a direction given in
+ * "links_characteristics" has a generated backup only if every direction given by hand has a "backup" of its own.
  *
  * A profile (NetworkProfiles.h) is a pair of ordinary function descriptions in which any value may be replaced by a
  * draw: {"draw": "uniform", "min": a, "max": b}, {"draw": "log_uniform", "min": a, "max": b} or
@@ -313,8 +314,12 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
     }
 
     // Elements that the configuration already describes are left alone
-    std::set<std::string> given_links, given_nodes;
-    for (const auto& c : input.value("links_characteristics", json::array())) given_links.insert(c.at("from").get<std::string>() + ">" + c.at("to").get<std::string>());
+    std::set<std::string> given_links, given_nodes, given_with_backup;
+    for (const auto& c : input.value("links_characteristics", json::array())) {
+        const std::string key = c.at("from").get<std::string>() + ">" + c.at("to").get<std::string>();
+        given_links.insert(key);
+        if (c.contains("backup") && !c.at("backup").is_null()) given_with_backup.insert(key);
+    }
     for (const auto& c : input.value("nodes_characteristics", json::array())) given_nodes.insert(c.at("node").get<std::string>());
 
     // The rule of 'link_profiles' that applies to a link (by its names first, then by its node types), or null
@@ -375,7 +380,13 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
     for (const auto& link : links) {
         const std::string profile = linkProfile(link);
         const json functions = profile.empty() ? json::object() : instantiate(profileNamed(profile), generator::linkKey(link.from, link.to));
-        const std::optional<Backup> backup = linkBackup(link);
+        if (profile.empty() && !link.backup.is_null())
+            throw std::invalid_argument("Link '" + link.from + "' -> '" + link.to + "': a backup needs a profile for the link: give the link a 'link_type', "
+                                        "a rule of 'link_profiles' or a 'default_link_profile'");
+        std::optional<Backup> backup = linkBackup(link);
+        // A direction given by hand without a backup: the other direction has none either (no one-way backup)
+        for (const auto& key : {link.from + ">" + link.to, link.to + ">" + link.from})
+            if (given_links.contains(key) && !given_with_backup.contains(key)) backup.reset();
         // Draws of its own, so that a backup changes nothing in the draws of the link
         const json backup_functions = backup ? instantiate(profileNamed(backup->profile), "backup:" + generator::linkKey(link.from, link.to)) : json(nullptr);
         for (const auto& [a, b] : {std::pair{link.from, link.to}, std::pair{link.to, link.from}}) {
