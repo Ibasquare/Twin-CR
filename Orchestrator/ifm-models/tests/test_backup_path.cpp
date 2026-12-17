@@ -1299,3 +1299,392 @@ TEST_F(BackupPaths, TheBackupDrawsFromStreamsOfItsOwn) {
     EXPECT_NE(on_backup.find('L'), std::string::npos);
     EXPECT_NE(on_primary, on_backup);
 }
+
+// --- Cases found by an independent review --------------------------------------------------------------------------------
+
+namespace {
+
+// A command from the SCADA to RTU_1, as the element ROUTER -> SCADA would receive it (the element does not look at the
+// direction of what it is given)
+ControlReceived controlAt(double t, double value = 10.0) {
+    return ControlReceived(ControlSent("BREAKER", Value(value), t, "RTU_1", {}, "topic", std::nullopt), t);
+}
+
+}  // namespace
+
+TEST_F(BackupPaths, TheBackupsDropFunctionKnowsACommandFromAMeasurement) {
+    // A selective loss of the commands on the backup: it loses the commands it carries, not the measurements
+    configure(0.0, backup(0, {{"drop_function", {{"type", "selective"}, {"kinds", {"control"}}}}}));
+    command({{"drop_function", failure()}});
+    at(1.0);
+    ASSERT_TRUE(backupState().at("carrying"));
+    ControlReceived control = controlAt(now());
+    EXPECT_TRUE(link().apply(control));
+    MeasurementReceived measurement(MeasurementSent("U", Value(400.0), now(), "SCADA", {}, "topic", std::nullopt), now());
+    EXPECT_FALSE(link().apply(measurement));
+}
+
+TEST_F(BackupPaths, TheCorruptionFunctionsOfTheElementApplyToTheCommandsTheBackupCarries) {
+    configure(0.0, backup(0), {{"corruption_functions", {{{"type", "bias"}, {"value", 1.0}, {"kinds", {"control"}}}}}});
+    ControlReceived on_primary = controlAt(now());
+    ASSERT_FALSE(link().apply(on_primary));
+    EXPECT_EQ(on_primary.value.to_double(), 11.0);
+    command({{"drop_function", failure()}});
+    at(1.0);
+    ControlReceived on_backup = controlAt(now());
+    ASSERT_FALSE(link().apply(on_backup));
+    EXPECT_NEAR(on_backup.time_received - now(), kBackupDelay, 1e-12);
+    EXPECT_EQ(on_backup.value.to_double(), 11.0);
+}
+
+TEST_F(BackupPaths, AMessageThatTheBackupsBufferCannotHoldIsLost) {
+    // A slow queue with room for one message: of three messages at the same instant, the last ones are lost
+    const json queue = {{"type", "queue"}, {"link_rate_bps", 480}, {"message_size_bytes", 60}, {"max_queue_messages", 1}};
+    configure(0.0, {{"switchover", 0}, {"delay_function", queue}});
+    command({{"drop_function", failure()}});
+    at(1.0);
+    std::vector<bool> lost;
+    for (int k = 0; k < 3; k++) {
+        MeasurementReceived m(MeasurementSent("M" + std::to_string(k), Value(1.0), now(), "SCADA", {}, "topic", std::nullopt), now());
+        lost.push_back(link().apply(m));
+    }
+    EXPECT_EQ(lost, (std::vector<bool>{false, true, true}));
+    EXPECT_EQ(backupState().at("delay_function").at("dropped"), 2);
+}
+
+TEST_F(BackupPaths, ADumpKeepsTheAvailabilityOfTheBackup) {
+    // The backup is down while it carries: after a restore, before any event, the element and its state still say so
+    configure(0.0, backup(0));
+    command({{"drop_function", failure()}});
+    at(1.0);
+    command({{"backup", {{"drop_function", failure()}}}});
+    ASSERT_FALSE(link().isAvailable());
+    restoreNow();
+    EXPECT_EQ(backupState().at("available"), false);
+    EXPECT_FALSE(link().isAvailable());
+}
+
+TEST_F(BackupPaths, ClearingTheNetworkGivesBackTheBackupAtOnceWhenOnlyTheBackupHadAPattern) {
+    // The primary is down by its own outage process (not a pattern: the clear leaves it down), the backup carries,
+    // then fails by a pattern. The clear of the network gives the backup back: the element is available at once and
+    // the path is interrogated then.
+    configure(0.0, backup(2), {{"drop_function", outages(10, 100)}});
+    at(20.0);
+    ASSERT_TRUE(link().isAvailable());
+    command({{"backup", {{"drop_function", failure()}}}});
+    ASSERT_FALSE(link().isAvailable());
+    interrogations_.clear();
+    at(30.0);
+    EXPECT_EQ(graph_->clearContingencies(), 1u);
+    EXPECT_TRUE(link().isAvailable());
+    at(30.5);
+    EXPECT_EQ(interrogations_, std::vector<double>{30.0});
+}
+
+TEST_F(BackupPaths, ClearingTheNetworkCountsAQueuePatternOfTheBackup) {
+    const json queue = {{"type", "queue"}, {"link_rate_bps", 1e9}, {"message_size_bytes", 60}};
+    configure(0.0, {{"switchover", 0}, {"delay_function", queue}});
+    command({{"backup", {{"delay_function", pattern("latency", {{"extra_delay", 0.25}})}}}});
+    EXPECT_EQ(graph_->clearContingencies(), 1u);
+    EXPECT_EQ(graph_->clearContingencies(), 0u);
+}
+
+// --- A second reference, written from the design text by an independent review ---------------------------------------
+//
+// Deterministic failure windows on both paths (and, in one mode, an outage process with constant durations under the
+// commands), random command sequences, optionally a dump restored at a random time. The path of every message and the
+// times of the general interrogations are compared with what the reference expects, as known at the clock of sending.
+
+namespace {
+
+struct OWin { double from, to; };
+
+struct OKnowledge {
+    std::vector<OWin> base;     // windows of the primary's own outage process (never cleared)
+    std::vector<OWin> primary;  // failure windows of the primary, as known
+    std::vector<OWin> backup;   // failure windows of the backup's drop function
+    bool has_backup = false;
+    double S = 0;
+    double created = -kInf;    // time the backup was (re)created
+};
+
+bool oracleIn(const std::vector<OWin>& w, double t) {
+    for (auto& x : w) if (t >= x.from && t < x.to) return true;
+    return false;
+}
+
+// maximal down intervals of the union
+std::vector<OWin> oracleUnion(std::vector<OWin> w) {
+    std::sort(w.begin(), w.end(), [](auto& a, auto& b) { return a.from < b.from; });
+    std::vector<OWin> u;
+    for (auto& x : w) {
+        if (!(x.to > x.from)) continue;
+        if (!u.empty() && x.from <= u.back().to) u.back().to = std::max(u.back().to, x.to);
+        else u.push_back(x);
+    }
+    return u;
+}
+
+// carrying interval as the design says, at clock c
+std::vector<OWin> allPrimary(const OKnowledge& k) { auto w = k.primary; w.insert(w.end(), k.base.begin(), k.base.end()); return w; }
+
+std::pair<double, double> interval(const OKnowledge& k, double c) {
+    if (!k.has_backup) return {kInf, kInf};
+    auto u = oracleUnion(allPrimary(k));
+    for (auto& x : u) {
+        if (c >= x.from && c < x.to) return {std::max(x.from, k.created) + k.S, x.to};
+    }
+    for (auto& x : u) if (x.from > c) return {x.from + k.S, kInf};
+    return {kInf, kInf};
+}
+
+void oracleTruncate(std::vector<OWin>& w, double c) {
+    std::vector<OWin> out;
+    for (auto x : w) {
+        if (x.from >= c) continue;
+        x.to = std::min(x.to, c);
+        out.push_back(x);
+    }
+    w = out;
+}
+
+struct OCmd {
+    double t;
+    int kind;  // 0 fail primary, 1 clear primary, 2 switchover / create, 3 backup null, 4 fail backup, 5 clear backup, 6 clear network
+    double a = 0, b = 0;  // duration (inf) and delay, or switchover
+};
+
+std::string describe(const OCmd& c) {
+    std::ostringstream os;
+    static const char* names[] = {"fail-primary", "clear-primary", "switchover", "backup-null", "fail-backup", "clear-backup", "clear-network"};
+    os << "t=" << c.t << " " << names[c.kind];
+    if (c.kind == 0 || c.kind == 4) os << " dur=" << c.a << " delay=" << c.b;
+    if (c.kind == 2) os << " S=" << c.a;
+    return os.str();
+}
+
+struct OCase {
+    double d = 0;          // upstream delay
+    bool initial_backup = true;
+    double S0 = 5;
+    std::vector<OCmd> cmds;
+    double dump_at = -1;   // restore a dump at this time (<0: none)
+    double base_first = -1, base_down = 0, base_up = 0;  // outage process of the primary (<0: none)
+};
+
+std::string describe(const OCase& c) {
+    std::ostringstream os;
+    os << "base=" << c.base_first << "/" << c.base_down << "/" << c.base_up << " upstream=" << c.d << " backup=" << c.initial_backup << " S0=" << c.S0 << " dump_at=" << c.dump_at << "\n";
+    for (auto& x : c.cmds) os << "   " << describe(x) << "\n";
+    return os.str();
+}
+
+json oracleFailure(double dur, double delay) {
+    json p = {{"type", "pattern"}, {"pattern", "failure"}};
+    if (std::isfinite(dur)) p["duration"] = dur;
+    if (delay > 0) p["delay"] = delay;
+    return p;
+}
+
+}  // namespace
+
+class OracleRun : public BackupPaths {
+    protected:
+        void TestBody() override {}
+    public:
+        void setUp() { SetUp(); }
+        void tearDown() { TearDown(); }
+        struct Result { std::string got, expected; std::vector<double> gi_got, gi_exp; std::string error; };
+
+        Result run(const OCase& c) {
+            fresh(kNetwork);
+            sent_.clear();
+            offset_ = 0;
+            json prim = json::object();
+            if (c.base_first >= 0) prim["drop_function"] = outages(c.base_first, c.base_down, c.base_up);
+            configure(c.d, c.initial_backup ? backup(c.S0) : json(), prim);
+            OKnowledge k;
+            if (c.base_first >= 0) for (double t = c.base_first; t < 300; t += c.base_down + c.base_up) k.base.push_back({t, t + c.base_down});
+            k.has_backup = c.initial_backup;
+            k.S = c.S0;
+            k.created = 0;
+            std::vector<std::pair<double, OKnowledge>> snaps{{0.0, k}};
+            std::multimap<double, std::function<void()>> actions;
+            Result r;
+            // apply commands to the reference (in order) and schedule them on the element
+            for (const auto& cmd : c.cmds) {
+                const double t = cmd.t;
+                switch (cmd.kind) {
+                    case 0:
+                        k.primary.push_back({t + cmd.b, t + cmd.b + cmd.a});
+                        actions.emplace(t, [this, cmd] { command({{"drop_function", oracleFailure(cmd.a, cmd.b)}}); });
+                        break;
+                    case 1:
+                        oracleTruncate(k.primary, t);
+                        actions.emplace(t, [this] { command({{"drop_function", kClear}}); });
+                        break;
+                    case 2:
+                        if (!k.has_backup) {
+                            k.has_backup = true;
+                            k.created = t;
+                            k.backup.clear();
+                            actions.emplace(t, [this, cmd] { command({{"backup", backup(cmd.a)}}); });
+                        } else {
+                            actions.emplace(t, [this, cmd] { command({{"backup", {{"switchover", cmd.a}}}}); });
+                        }
+                        k.S = cmd.a;
+                        break;
+                    case 3:
+                        k.has_backup = false;
+                        k.backup.clear();
+                        actions.emplace(t, [this] { command({{"backup", nullptr}}); });
+                        break;
+                    case 4:
+                        if (!k.has_backup) continue;
+                        k.backup.push_back({t + cmd.b, t + cmd.b + cmd.a});
+                        actions.emplace(t, [this, cmd] { command({{"backup", {{"drop_function", oracleFailure(cmd.a, cmd.b)}}}}); });
+                        break;
+                    case 5:
+                        if (!k.has_backup) continue;
+                        oracleTruncate(k.backup, t);
+                        actions.emplace(t, [this] { command({{"backup", {{"drop_function", kClear}}}}); });
+                        break;
+                    case 6:
+                        oracleTruncate(k.primary, t);
+                        oracleTruncate(k.backup, t);
+                        actions.emplace(t, [this] { graph_->clearContingencies(); });
+                        break;
+                }
+                snaps.push_back({t, k});
+            }
+            if (c.dump_at >= 0) actions.emplace(c.dump_at, [this] { restoreNow(); });
+            try {
+                r.got = paths(0, 80, 0.5, actions);
+            } catch (const std::exception& e) {
+                r.error = e.what();
+                return r;
+            }
+            r.gi_got = interrogations_;
+            const auto knowledgeAt = [&](double t) -> const OKnowledge& {
+                size_t i = 0;
+                for (size_t j = 0; j < snaps.size(); j++) if (snaps[j].first <= t) i = j;
+                return snaps[i].second;
+            };
+            for (int i = 0; i < 160; i++) {
+                const double sent = 0.5 * i, te = sent + c.d;
+                const OKnowledge& kk = knowledgeAt(sent);
+                auto [from, until] = interval(kk, sent);
+                char p;
+                if (te >= from && te < until) p = oracleIn(kk.backup, te) ? 'L' : 'B';
+                else p = oracleIn(allPrimary(kk), te) ? 'L' : 'P';
+                r.expected += p;
+            }
+            // availability at the clock and its rising edges
+            std::set<double> cand;
+            for (auto& [t, kk] : snaps) {
+                cand.insert(t);
+                for (auto& w : oracleUnion(allPrimary(kk))) { cand.insert(w.from); cand.insert(w.to); cand.insert(w.from + kk.S); cand.insert(std::max(w.from, kk.created) + kk.S); }
+                for (auto& w : kk.backup) { cand.insert(w.from); cand.insert(w.to); }
+                cand.insert(kk.created + kk.S);
+            }
+            bool avail = true;
+            for (double t : cand) {
+                if (!(t >= 0) || !std::isfinite(t) || t > 100.0) continue;
+                const OKnowledge& kk = knowledgeAt(t);
+                auto [from, until] = interval(kk, t);
+                bool up = !oracleIn(allPrimary(kk), t);
+                bool a = up || (kk.has_backup && t >= from && t < until && !oracleIn(kk.backup, t));
+                if (a && !avail) r.gi_exp.push_back(t);
+                avail = a;
+            }
+            return r;
+        }
+};
+
+namespace {
+
+OCase randomCase(std::mt19937_64& rng, bool with_dump, bool with_process, bool always_backup) {
+    std::uniform_real_distribution<double> u(0, 1);
+    OCase c;
+    const double ds[] = {0, 0, 0.3, 2.7, 6.1, 11.3};
+    c.d = ds[rng() % 6];
+    c.initial_backup = always_backup ? true : u(rng) < 0.8;
+    c.S0 = u(rng) < 0.25 ? 0.0 : 8 * u(rng);
+    int n = 3 + rng() % 4;
+    for (int i = 0; i < n; i++) {
+        OCmd cmd;
+        cmd.t = 0.123 + 60 * u(rng);
+        const double r = u(rng);
+        cmd.kind = r < 0.35 ? 0 : r < 0.5 ? 1 : r < 0.6 ? 2 : r < 0.67 ? 3 : r < 0.8 ? 4 : r < 0.9 ? 5 : 6;
+        if (cmd.kind == 3 && always_backup) cmd.kind = 6;
+        if (cmd.kind == 0 || cmd.kind == 4) {
+            cmd.a = u(rng) < 0.25 ? kInf : 0.5 + 25 * u(rng);
+            cmd.b = u(rng) < 0.5 ? 0.0 : 10 * u(rng);
+        }
+        if (cmd.kind == 2) cmd.a = u(rng) < 0.25 ? 0.0 : 8 * u(rng);
+        c.cmds.push_back(cmd);
+    }
+    std::sort(c.cmds.begin(), c.cmds.end(), [](auto& a, auto& b) { return a.t < b.t; });
+    if (with_dump) c.dump_at = 0.077 + 70 * u(rng);
+    if (with_process && u(rng) < 0.7) { c.base_first = 0.31 + 30 * u(rng); c.base_down = 0.4 + 12 * u(rng); c.base_up = 0.4 + 15 * u(rng); }
+    return c;
+}
+
+bool bad(const OracleRun::Result& r) {
+    return !r.error.empty() || r.got != r.expected || r.gi_got.size() != r.gi_exp.size() ||
+           !std::equal(r.gi_got.begin(), r.gi_got.end(), r.gi_exp.begin(), [](double a, double b) { return std::abs(a - b) < 1e-9; });
+}
+
+std::string show(const OracleRun::Result& r) {
+    std::ostringstream os;
+    if (!r.error.empty()) os << "error: " << r.error << "\n";
+    os << "got      " << r.got << "\nexpected " << r.expected << "\n";
+    size_t i = 0;
+    while (i < r.got.size() && i < r.expected.size() && r.got[i] == r.expected[i]) i++;
+    if (i < r.got.size()) os << "first difference: message " << i << " sent at " << 0.5 * i << "\n";
+    os << "GI got:"; for (double t : r.gi_got) os << " " << t;
+    os << "\nGI exp:"; for (double t : r.gi_exp) os << " " << t;
+    os << "\n";
+    return os.str();
+}
+
+}  // namespace
+
+namespace {
+
+/** Runs 'cases' random cases from 'seed' (or IFM_BACKUP_ORACLE_SEED when set); returns the number that disagree. */
+int oracleSweep(uint64_t seed, int cases, bool with_dump, bool with_process, bool always_backup) {
+    if (const char* env = std::getenv("IFM_BACKUP_ORACLE_SEED")) seed = std::strtoull(env, nullptr, 10);
+    std::mt19937_64 rng(seed);
+    OracleRun o;
+    o.setUp();
+    int failures = 0;
+    for (int i = 0; i < cases; i++) {
+        OCase c = randomCase(rng, with_dump, with_process, always_backup);
+        if (!bad(o.run(c))) continue;
+        if (failures++ > 0) continue;
+        // The first disagreement, made as small as it fails: commands dropped one at a time
+        bool shrunk = true;
+        while (shrunk) {
+            shrunk = false;
+            for (size_t j = 0; j < c.cmds.size(); j++) {
+                OCase smaller = c;
+                smaller.cmds.erase(smaller.cmds.begin() + static_cast<std::ptrdiff_t>(j));
+                if (bad(o.run(smaller))) { c = smaller; shrunk = true; break; }
+            }
+        }
+        ADD_FAILURE() << "case " << i << " of seed " << seed << ":\n" << describe(c) << show(o.run(c));
+    }
+    o.tearDown();
+    return failures;
+}
+
+}  // namespace
+
+TEST(BackupPathOracle, DeterministicWindows) { EXPECT_EQ(oracleSweep(1, 300, false, false, false), 0); }
+
+TEST(BackupPathOracle, DeterministicWindowsWithADump) { EXPECT_EQ(oracleSweep(11, 200, true, false, false), 0); }
+
+TEST(BackupPathOracle, AnOutageProcessUnderTheCommands) { EXPECT_EQ(oracleSweep(31, 200, false, true, true), 0); }
+
+TEST(BackupPathOracle, AnOutageProcessUnderTheCommandsWithADump) { EXPECT_EQ(oracleSweep(41, 200, true, true, true), 0); }
