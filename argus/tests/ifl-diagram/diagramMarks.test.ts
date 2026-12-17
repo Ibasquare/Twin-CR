@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applyMarks,
   diagramElements,
+  MARK_STYLES,
   readDiagramMarks,
   stateRequests,
   type DiagramElements,
@@ -192,5 +193,44 @@ describe("marks on the diagram", () => {
     const svg = diagram();
     applyMarks(svg, { nodes: new Map([["substation_1", "contingency"]]), links: new Map() });
     expect(svg.querySelector('[data-node="substation_1"]')!.getAttribute("data-ifm-mark")).toBe("contingency");
+  });
+});
+
+describe("mark of an element whose backup path carries", () => {
+  const REROUTED = {
+    available: true,
+    drop_function: { pattern: "router_failure", from: 90, to: 120 },
+    backup: { carrying: true, available: true, switchover: 5, carries_from: 95, carries_until: 120 },
+  };
+
+  it("is read from the state of the network", async () => {
+    const reply: NetworkStateReply = {
+      time: TIME,
+      nodes: [{ node: "ARP_1", state: QUIET }],
+      links: [{ link: { from: "ARP_1", to: "SCADA" }, state: REROUTED }, { link: { from: "SCADA", to: "ARP_1" }, state: QUIET }],
+    };
+    const svg = diagram();
+    await readDiagramMarks(svg, async () => reply, { bothDirections: true });
+    expect(svg.querySelector('line[data-from="ARP_1"]')!.getAttribute("data-ifm-mark")).toBe("rerouted");
+  });
+
+  it("gives way to 'out' and wins over 'contingency' on a line drawn for both directions", () => {
+    const svg = diagram();
+    applyMarks(svg, {
+      nodes: new Map(),
+      links: new Map([
+        ["ARP_1\u0000SCADA", "rerouted"], ["SCADA\u0000ARP_1", "contingency"],
+        ["ARP_2\u0000SCADA", "rerouted"], ["SCADA\u0000ARP_2", "out"],
+      ]),
+    });
+    expect(svg.querySelector('line[data-from="ARP_1"]')!.getAttribute("data-ifm-mark")).toBe("rerouted");
+    expect(svg.querySelector('line[data-from="ARP_2"]')!.getAttribute("data-ifm-mark")).toBe("out");
+  });
+
+  it("is drawn unlike the other marks, and named in the legend", () => {
+    const dashes = Object.values(MARK_STYLES).map((style) => style.dash);
+    expect(Object.keys(MARK_STYLES).sort()).toEqual(["contingency", "out", "rerouted"]);
+    expect(new Set(dashes).size).toBe(3);
+    expect(MARK_STYLES.rerouted.legend).toBe("carried by the backup path");
   });
 });

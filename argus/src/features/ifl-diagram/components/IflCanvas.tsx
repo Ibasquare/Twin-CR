@@ -10,6 +10,7 @@ import {
   Component,
   createEffect,
   createSignal,
+  For,
   onCleanup,
   onMount,
   Show,
@@ -22,7 +23,7 @@ import { ReceivedPanel } from "./ReceivedPanel";
 import { useAppMode } from "@/hooks/useAppMode";
 import { Mode } from "@/services/app-mode";
 import { backendPost } from "@/services/backend";
-import { applyMarks, readDiagramMarks, type MarksResult, type NetworkStateReply } from "../model/diagramMarks";
+import { applyMarks, MARK_COLOUR, MARK_STYLES, readDiagramMarks, type MarksResult, type NetworkStateReply } from "../model/diagramMarks";
 import { startPolling, type Polling } from "../model/statePolling";
 import {
   applySizes,
@@ -201,8 +202,9 @@ export const IflCanvas: Component = () => {
         .ifl-diagram svg.ifl-detail-mid line:not(.ifl-leaf-link) { stroke-width: 1.5px; stroke-opacity: 0.75; }
         .ifl-diagram svg.ifl-detail-far line:not(.ifl-leaf-link) { stroke-width: 1.2px; stroke-opacity: 0.55; }
         .ifl-diagram text { fill: gray; }
-        .ifl-diagram [data-ifm-mark] { stroke: #d946ef !important; stroke-width: 3px !important; stroke-opacity: 1 !important; vector-effect: non-scaling-stroke; }
-        .ifl-diagram [data-ifm-mark="out"] { stroke-dasharray: 6 4; }
+        .ifl-diagram [data-ifm-mark] { stroke: ${MARK_COLOUR} !important; stroke-width: 3px !important; stroke-opacity: 1 !important; vector-effect: non-scaling-stroke; }
+        .ifl-diagram [data-ifm-mark="out"] { stroke-dasharray: ${MARK_STYLES.out.dash}; }
+        .ifl-diagram [data-ifm-mark="rerouted"] { stroke-dasharray: ${MARK_STYLES.rerouted.dash}; stroke-linecap: round; }
       `}</style>
 
       <div class="flex flex-1 overflow-hidden relative">
@@ -249,10 +251,20 @@ export const IflCanvas: Component = () => {
                 >
                   <Show when={read().marked > 0}>
                     <div class="flex items-center gap-2">
-                      <svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#d946ef" stroke-width="3" /></svg>
-                      <span>contingency in force</span>
-                      <svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#d946ef" stroke-width="3" stroke-dasharray="6 4" /></svg>
-                      <span>out of service</span>
+                      <For each={Object.values(MARK_STYLES)}>
+                        {(style) => (
+                          <>
+                            <svg width="26" height="6">
+                              <line
+                                x1="1" y1="3" x2="25" y2="3" stroke={MARK_COLOUR} stroke-width="3"
+                                stroke-dasharray={style.dash ?? undefined}
+                                stroke-linecap={style.dots ? "round" : undefined}
+                              />
+                            </svg>
+                            <span>{style.legend}</span>
+                          </>
+                        )}
+                      </For>
                     </div>
                   </Show>
                   <Show when={read().asked < read().total}>

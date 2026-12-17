@@ -9,8 +9,8 @@ co-simulation of power systems.
 import { markOf, type ElementState, type Mark } from "./elementState";
 
 /**
- * Marks of the diagram: the nodes and links that are out of service or under a contingency, read from the
- * orchestrator with `get_network_state` for the elements on screen.
+ * Marks of the diagram: the nodes and links that are out of service, carried by their backup path or under a
+ * contingency, read from the orchestrator with `get_network_state` for the elements on screen.
  */
 
 export interface LinkName {
@@ -51,6 +51,17 @@ export interface MarksResult {
   /** False once the orchestrator refused the opposite direction of a drawn link: only drawn directions are asked. */
   bothDirections: boolean;
 }
+
+/**
+ * How each mark is drawn: one colour, a line style of its own, and its words in the legend. A dotted line for an
+ * element carried by its backup path, dashes for one out of service.
+ */
+export const MARK_COLOUR = "#d946ef";
+export const MARK_STYLES: Record<Exclude<Mark, "none">, { dash: string | null; dots?: boolean; legend: string }> = {
+  contingency: { dash: null, legend: "contingency in force" },
+  rerouted: { dash: "1 5", dots: true, legend: "carried by the backup path" },
+  out: { dash: "6 4", legend: "out of service" },
+};
 
 /** The orchestrator takes 500 elements per command; four commands cover what a screen can show legibly. */
 export const DEFAULT_LIMITS: RequestLimits = { perRequest: 500, maxRequests: 4 };
@@ -132,8 +143,10 @@ function marksOf(replies: NetworkStateReply[]): DiagramMarks {
   return marks;
 }
 
+const STRENGTH: Mark[] = ["out", "rerouted", "contingency"];
+
 const stronger = (a: Mark | undefined, b: Mark | undefined): Mark =>
-  a === "out" || b === "out" ? "out" : a === "contingency" || b === "contingency" ? "contingency" : "none";
+  STRENGTH.find((mark) => a === mark || b === mark) ?? "none";
 
 /**
  * Write the marks on the diagram, and remove those that no longer hold; `null` removes them all. Elements hidden

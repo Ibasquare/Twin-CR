@@ -22,6 +22,11 @@ export interface ElementState {
   integrity_contingencies?: Json[];
   /** Messages that the element keeps until the end of a stall of its queue is known; absent when there are none. */
   held_messages?: number;
+  /**
+   * The backup path, only on an element that has one: whether it carries the messages and whether its own loss lets
+   * them through, at the time of the reply; when it carries (`carries_from`, `carries_until`), when known.
+   */
+  backup?: Json;
 }
 
 export interface ElementStateReply {
@@ -42,7 +47,7 @@ export interface Contingency {
   endsIn: number | null;
 }
 
-export type Mark = "none" | "contingency" | "out";
+export type Mark = "none" | "contingency" | "rerouted" | "out";
 
 export interface StateLine {
   label: string;
@@ -145,9 +150,13 @@ export function contingenciesOf(state: ElementState, time: number): Contingency[
   return found;
 }
 
-/** How the diagram shows the element: out of service, under a contingency in force, or as usual. */
+/**
+ * How the diagram shows the element: out of service, carried by its backup path, under a contingency in force, or as
+ * usual. A backup that carries says more than the failure of the primary that made it carry.
+ */
 export function markOf(state: ElementState, time: number): Mark {
   if (state.available === false) return "out";
+  if (isObject(state.backup) && state.backup.carrying === true) return "rerouted";
   return contingenciesOf(state, time).some((c) => c.inForce) ? "contingency" : "none";
 }
 
@@ -193,6 +202,28 @@ export function heldLine(state: ElementState): StateLine | null {
   if (held === null || held <= 0) return null;
   const count = held.toLocaleString("en-US");
   return { label: "Held", value: `${count} message${held === 1 ? "" : "s"} held`, alert: true };
+}
+
+/**
+ * The backup path of the element: carrying, with the end of it when known, or idle, with the time left before it
+ * carries during a switchover; an alert when its own loss stops the messages. Null on an element without one.
+ */
+export function backupLine(state: ElementState, time: number): StateLine | null {
+  const backup = state.backup;
+  if (!isObject(backup)) return null;
+  let value: string;
+  if (backup.carrying === true) {
+    const until = numberOf(backup.carries_until);
+    value = until === null ? "carrying, no end" : `carrying, ends in ${formatDuration(until - time)}`;
+  } else {
+    // A start within one switchover from now is that of an outage of the primary already under way
+    const from = numberOf(backup.carries_from);
+    const switchover = numberOf(backup.switchover);
+    const soon = from !== null && switchover !== null && from > time && from - time <= switchover;
+    value = soon ? `idle, carries in ${formatDuration(from! - time)}` : "idle";
+  }
+  if (backup.available === false) return { label: "Backup path", value: `${value}, backup unavailable`, alert: true };
+  return { label: "Backup path", value };
 }
 
 function lossLine(process: Json, time: number): StateLine {
@@ -255,7 +286,7 @@ function plausibilityCheckLine(entry: Json): StateLine | null {
   return { label: "Plausibility check", value: which === "" ? value : `${which}: ${value}` };
 }
 
-/** The lines of the state section of a card, in reading order: status, contingencies, queue, loss, integrity. */
+/** The lines of the state section of a card, in reading order: status, contingencies, backup path, queue, loss, integrity. */
 export function stateLines(reply: ElementStateReply): StateLine[] {
   const { state, time } = reply;
   const lines: StateLine[] = [
@@ -270,6 +301,8 @@ export function stateLines(reply: ElementStateReply): StateLine[] {
   for (const c of contingencies.filter((entry) => !entry.inForce)) {
     lines.push({ label: "Scheduled", value: contingencyText(c) });
   }
+  const backup = backupLine(state, time);
+  if (backup) lines.push(backup);
   if (isObject(state.delay_function)) lines.push(...queueLines(state.delay_function, time));
   const held = heldLine(state);
   if (held) lines.push(held);

@@ -8,6 +8,7 @@ co-simulation of power systems.
 
 import { describe, expect, it } from "vitest";
 import {
+  backupLine,
   contingenciesOf,
   formatDuration,
   heldLine,
@@ -417,5 +418,59 @@ describe("messages held for the end of a stall", () => {
     const labels = stateLines({ time: TIME, state: { ...STALLED_LINK, held_messages: 168 } }).map((l) => l.label);
     expect(labels.indexOf("Held")).toBe(labels.indexOf("Backlog") + 1);
     expect(labels.filter((l) => l === "Held")).toHaveLength(1);
+  });
+});
+
+describe("backup path of an element", () => {
+  // As the state names it: the primary under a failure, the backup carrying until the primary is back
+  const backup = { carrying: true, available: true, switchover: 5, carries_from: TIME - 5, carries_until: TIME + 20, delay_function: { servers: 1, served: 120, dropped: 0, mode: "simulated" }, drop_function: {} };
+  const REROUTED: ElementState = {
+    available: true,
+    drop_function: { base: { state: "up", next_transition: 1e9, availability: 0.9999 }, pattern: "failure", from: TIME - 10, to: TIME + 20 },
+    backup,
+  };
+
+  it("says that the backup carries, and until when when that is known", () => {
+    expect(backupLine(REROUTED, TIME)).toEqual({ label: "Backup path", value: "carrying, ends in 20 s" });
+    const noEnd = { ...backup, carries_until: undefined };
+    expect(backupLine({ available: true, backup: noEnd }, TIME)).toEqual({ label: "Backup path", value: "carrying, no end" });
+  });
+
+  it("says that the backup is idle, and when it takes over during a switchover", () => {
+    const idle = { ...backup, carrying: false, carries_from: undefined, carries_until: undefined };
+    expect(backupLine({ available: true, backup: idle }, TIME)).toEqual({ label: "Backup path", value: "idle" });
+    // The next outage of the primary is known far ahead: not a switchover
+    expect(backupLine({ available: true, backup: { ...idle, carries_from: TIME + 86400 } }, TIME)).toEqual({ label: "Backup path", value: "idle" });
+    expect(backupLine({ available: false, backup: { ...idle, carries_from: TIME + 3.2, carries_until: TIME + 30 } }, TIME))
+      .toEqual({ label: "Backup path", value: "idle, carries in 3.2 s" });
+  });
+
+  it("says that the backup is unavailable, as an alert", () => {
+    expect(backupLine({ available: false, backup: { ...backup, available: false } }, TIME))
+      .toEqual({ label: "Backup path", value: "carrying, ends in 20 s, backup unavailable", alert: true });
+    expect(backupLine({ available: true, backup: { ...backup, carrying: false, available: false, carries_from: undefined } }, TIME))
+      .toEqual({ label: "Backup path", value: "idle, backup unavailable", alert: true });
+  });
+
+  it("has no line on an element without a backup", () => {
+    expect(backupLine(QUIET_LINK, TIME)).toBeNull();
+    expect(backupLine(STALLED_LINK, TIME)).toBeNull();
+  });
+
+  it("comes once, after the contingencies and before the queue, in the state section", () => {
+    const labels = stateLines({ time: TIME, state: { ...REROUTED, delay_function: STALLED_LINK.delay_function } }).map((l) => l.label);
+    expect(labels.filter((l) => l === "Backup path")).toHaveLength(1);
+    expect(labels.indexOf("Backup path")).toBe(labels.lastIndexOf("In force") + 1);
+    expect(labels.indexOf("Queue")).toBe(labels.indexOf("Backup path") + 1);
+    expect(stateLines({ time: TIME, state: STALLED_LINK }).map((l) => l.label)).not.toContain("Backup path");
+  });
+
+  it("marks the element 'rerouted' on the diagram while the backup carries, and 'out' when nothing carries", () => {
+    expect(markOf(REROUTED, TIME)).toBe("rerouted");
+    expect(markOf({ available: true, backup }, TIME)).toBe("rerouted");
+    expect(markOf({ ...REROUTED, available: false, backup: { ...backup, available: false } }, TIME)).toBe("out");
+    // During the switchover the failure is a contingency in force; an idle backup changes nothing
+    expect(markOf({ ...REROUTED, backup: { ...backup, carrying: false } }, TIME)).toBe("contingency");
+    expect(markOf({ available: true, backup: { ...backup, carrying: false } }, TIME)).toBe("none");
   });
 });
