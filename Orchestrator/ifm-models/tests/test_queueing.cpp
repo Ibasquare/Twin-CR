@@ -4375,6 +4375,33 @@ TEST(QueueHolding, AStallEndedEarlyThenMovedTwiceMovesNoFoldedMessageIntoAStall)
     }
 }
 
+TEST(QueueHolding, WithSpreadArrivalsAFoldedMessageMovesFromTheInstantItMetTheServers) {
+    // With 'coupling_step' a message meets the servers at an instant of its step, before its arrival. A stall of 10 s
+    // at 100 is ended at 102 by a stall of 12 s that starts at 102.5 (then made longer, then cleared, or not): a
+    // message that met the servers before the first stall and arrived in it is folded, waits, and has its work done
+    // between the two stalls. Its work is counted from the instant it met the servers, not from its arrival: every
+    // message gets the time of the queue that never folds, to the bit
+    const std::vector<std::vector<TimedCommand>> sequences = {
+        {{100.0, stall(10.0)}, {102.0, stall(12.0, 0.5)}},
+        {{100.0, stall(10.0)}, {102.0, stall(12.0, 0.5)}, {103.0, stall(30.0)}, {104.05, kClearPattern}},
+    };
+    for (double step : {0.5, 1.0}) {
+        for (double rate : {200.0, 500.0}) {
+            const json link = {{"type", "queue"}, {"link_rate_bps", rate * 300 * 8 / 0.5}, {"message_size_bytes", 300}, {"coupling_step", step}};
+            std::vector<Arrival> arrivals;
+            for (double t : poissonArrivals(rate, static_cast<size_t>(rate * 140 * 1.3), 21))
+                if (t >= 90 && t < 140) arrivals.push_back({t, t});
+            for (const auto& commands : sequences)
+                for (size_t fold_first : {size_t(2), QueueDelay::kFoldFirst})
+                    for (Owner owner : {Owner::OnTime, Owner::Late})
+                        foldsChangeNothing(link, arrivals, commands,
+                                           "step " + std::to_string(step) + ", " + std::to_string(rate) + "/s, " + std::to_string(commands.size()) +
+                                               " commands, folds from " + std::to_string(fold_first),
+                                           true, owner, fold_first);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The steady state after a contingency, with spread arrivals: the element is in its steady state again only once
 // the schedule holds no work where its next message will stand, which with spread arrivals is behind its arrival
