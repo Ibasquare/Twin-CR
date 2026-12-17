@@ -3813,6 +3813,23 @@ TEST(QueueHolding, AHeldMessageThatALongerStallPutsBeyondTheBufferIsLost) {
     }
 }
 
+TEST(QueueHolding, AMessageLostWhenScheduledAgainStaysLostWhenScheduledOnceMore) {
+    // As above with 50 messages, then the stall is cleared at 11.8: the queue schedules again what it saw since the
+    // stall began. The 50 now reach an idle queue at 15; M, lost under the longer stall, stays lost
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 0.5}};
+    std::vector<Arrival> arrivals;
+    for (int i = 0; i < 50; i++) arrivals.push_back({15.0, 10.5});
+    arrivals.push_back({20.3, 11.0});
+    arrivals.push_back({40.0, 12.0});
+    arrivals.push_back({41.0, 41.0});
+    const auto got = runQueue(link, 1, {{10.0, stall(10.0)}, {11.5, stall(15.0)}, {11.8, kClearPattern}}, arrivals, Owner::OnTime);
+    for (int i = 0; i < 50; i++) {
+        EXPECT_FALSE(got[i].lost) << i;
+        EXPECT_NEAR(got[i].time, 15.0 + 0.01 * (i + 1), 1e-9) << i;
+    }
+    EXPECT_TRUE(got[50].lost);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The steady state after a contingency, with spread arrivals: the element is in its steady state again only once
 // the schedule holds no work where its next message will stand, which with spread arrivals is behind its arrival

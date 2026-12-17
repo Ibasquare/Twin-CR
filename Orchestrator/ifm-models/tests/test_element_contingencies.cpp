@@ -1404,6 +1404,33 @@ TEST_F(HeldMessages, AMessageLetGoLeavesNoEarlierThanItReachesTheElement) {
     expectSame(received(), {{"M", 2.0, 17.0}});
 }
 
+TEST_F(HeldMessages, AHeldMessageThatALongerStallLosesIsDeliveredNowhere) {
+    // RTU_1 -> ROUTER takes 0.8 s; ROUTER -> SCADA (10 ms per message, a buffer of 0.505 s) is stalled from 10 to 20.
+    // H0..H49, sent at 14.2, reach it at 15 and are held. M, sent at 19.5, reaches it at 20.3, after the stall, but
+    // waits behind the 50, which leave from 20.01: it is held too. At 19.7 the stall is made to end at 26.5: M meets
+    // the 50 at once, 0.51 s of work with its own, more than the buffer. It is lost, and the element drops it
+    command({{"delay_function", {{"type", "fixed"}, {"delay", 0.8}}}});
+    command({{"delay_function", kQueue}}, "ROUTER", "SCADA");
+    at(10.0);
+    command({{"delay_function", stallFor(10.0)}}, "ROUTER", "SCADA");
+    at(14.2);
+    for (int i = 0; i < 50; i++) send("H" + std::to_string(i), i);
+    at(19.5);
+    send("M", 100.0);
+    EXPECT_EQ(held(link("ROUTER", "SCADA")), 51u);
+    at(19.7);
+    command({{"delay_function", stallFor(6.8)}}, "ROUTER", "SCADA");
+    at(40.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 50u);
+    for (size_t i = 0; i < got.size(); i++) {
+        EXPECT_EQ(got[i].id, "H" + std::to_string(i));
+        EXPECT_NEAR(got[i].time_received, 26.5 + 0.01 * static_cast<double>(i + 1), 1e-9) << i;
+    }
+    EXPECT_EQ(held(link("ROUTER", "SCADA")), 0u);
+    nothingLeftArmed();
+}
+
 TEST_F(HeldBehind, AClearMovesAMessageThatWaitsBehindHeldWorkAfterTheEnd) {
     // N is held although it reaches the queue after the stall: its time depends on it. Cleared at 15, the held work is
     // done at 17 and N, which reaches the queue at 21, leaves at 21.01 as from an idle queue
