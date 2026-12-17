@@ -42,8 +42,7 @@ InformationFlowModel::InformationFlowModel(ClickHouseLogger& logger, double time
     loadPlugins();  // Plugin-defined functions must be registered before the dump is deserialised
     auto string_buf = logger_.loadDump("InformationFlowModel", time);
     std::istringstream ss(string_buf);
-    ser20::BinaryInputArchive ar(ss);
-    ar(*this);
+    ifm::readDump(ss, *this);
 
     initSubscriptions();
 }

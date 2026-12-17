@@ -1708,3 +1708,30 @@ TEST(BackupPathCopies, ACopyInsideACopyLeavesTheFlagAsItFoundIt) {
     }
     EXPECT_FALSE(ifm::copying_in_memory);
 }
+
+// A dump this version cannot read (cut short, or of something else) stops with a plain message, then the archive's own
+TEST_F(BackupPaths, ADumpThatCannotBeReadStopsWithAPlainMessage) {
+    configure(0.0, backup(5));
+    const std::string whole = dump();
+    std::ostringstream foreign_data(std::ios::binary);
+    {
+        ser20::BinaryOutputArchive ar(foreign_data);
+        ar(std::string("not a network"), 3.0);
+    }
+    for (const std::string& data : {whole.substr(0, whole.size() / 2), foreign_data.str()}) {
+        NetworkGraph graph;
+        std::istringstream in(data, std::ios::binary);
+        try {
+            ifm::readDump(in, graph);
+            ADD_FAILURE() << "a dump of " << data.size() << " bytes was read";
+        } catch (const std::runtime_error& e) {
+            const std::string message = e.what();
+            EXPECT_EQ(message.find("the dump could not be read by this version of the model; dumps are read only by the version that wrote them ("), 0u) << message;
+            EXPECT_GT(message.size(), 140u) << message;  // the archive's own text follows
+        }
+    }
+    // A whole dump is read as before
+    NetworkGraph graph;
+    std::istringstream in(whole, std::ios::binary);
+    ifm::readDump(in, graph);
+}

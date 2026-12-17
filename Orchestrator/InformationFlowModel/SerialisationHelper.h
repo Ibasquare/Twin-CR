@@ -27,6 +27,27 @@ co-simulation of power systems.
 #include <ser20/types/utility.hpp>  // for std::pair
 #include <random>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+
+namespace ifm {
+
+/**
+ * Reads 'object' from the binary dump 'in'. A dump this version of the model cannot read (written by another version,
+ * cut short, or of something else) stops with a plain message, followed by the archive's own text.
+ */
+template <class Object>
+void readDump(std::istream& in, Object& object) {
+    try {
+        ser20::BinaryInputArchive archive(in);
+        archive(object);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(std::string("the dump could not be read by this version of the model; dumps are read only by the version that wrote them (") +
+                                 e.what() + ")");
+    }
+}
+
+}  // namespace ifm
 
 #define CHECK_SERIALIZABLE(Type) static_assert(::ser20::traits::detail::count_output_serializers<Type, ::ser20::BinaryOutputArchive> == 1, #Type " is missing output serialization for BinaryOutputArchive")
 
