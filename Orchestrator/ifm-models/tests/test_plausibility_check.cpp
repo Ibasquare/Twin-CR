@@ -366,6 +366,25 @@ TEST(PlausibilityCheckFunction, ALongListOfIdentifiersIsLookedUpByHash) {
     EXPECT_FALSE(pass(*f, "SUB_13_P_value", 50.0, 0.0).invalid);
 }
 
+TEST(PlausibilityCheckFunction, MoreThanEightIdentifiersWithoutAStarAreLookedUpByHash) {
+    // The rule the check shares with the integrity functions: up to eight identifiers are compared as text, more are
+    // hashed (the identifier of each message is then hashed, a range only included)
+    const auto hashesOf = [](int n) {
+        json ids = json::array();
+        for (int k = 0; k < n; k++) ids.push_back("SUB_" + std::to_string(k) + "_U_value");
+        auto patterns = ifm::integrity::patternsOf(json{{"signals", ids}}, "signals", "identifiers", "test");
+        std::vector<uint64_t> hashes;
+        uint64_t lengths = 0;
+        ifm::integrity::hashLongList(patterns, hashes, lengths);
+        return hashes.size();
+    };
+    EXPECT_EQ(hashesOf(8), 0u);
+    EXPECT_EQ(hashesOf(9), 9u);
+    auto f = make(check({{"max", 10}}, {{"signals", json::array({"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"})}}));
+    EXPECT_TRUE(pass(*f, "A9", 50.0, 0.0).invalid);
+    EXPECT_FALSE(pass(*f, "A10", 50.0, 0.0).invalid);
+}
+
 TEST(PlausibilityCheckFunction, ACommandIsJudgedWhenItsKindIsSelected) {
     // A set-point out of the range is counted, flagged when it carries quality information; an order (a boolean)
     // is judged as a state
@@ -681,9 +700,24 @@ TEST(WhatACheckDetects, ACredibleFalsificationWithARangeOnlyIsNeverRejectedByThe
     }
 }
 
+TEST(WhatACheckDetects, ACredibleFalsificationIsRejectedByTheRangeWhereTheTrueValueLeavesIt) {
+    // The true value between 85 and 115, the range of P and of the check 90 to 110: values are rejected by the range,
+    // as the true values are without falsification
+    const json range = {{"min", 90.0}, {"max", 110.0}};
+    json falsifier = withWindow({{"type", "bias"}, {"value", 8.0}});
+    falsifier["credibility"] = "credible";
+    falsifier["plausibility"] = {{"min", 90.0}, {"max", 110.0}, {"abs_tolerance", 6.0}};
+    const Verdicts v = falsifyThenCheck(falsifier, check(range), 1, 3.0);
+    EXPECT_GT(v.rejected, 0);
+    EXPECT_EQ(v.rejected_by_rate, 0);
+    const Verdicts unfalsified = falsifyThenCheck({{"type", "bias"}, {"value", 8.0}, {"start", 1e9}}, check(range), 1, 3.0);
+    EXPECT_GT(unfalsified.rejected, 0);
+}
+
 TEST(WhatACheckDetects, ACredibleFalsificationWithARateIsRejectedOnlyWhereItMovesBackTowardsTheTrueValue) {
-    // Property, over effects and seeds, the true value moving no faster than the rate, the messages arriving in order
-    // at the times at which they left the falsifier (no delay between the two elements): the check rejects nothing by
+    // Property, over effects, seeds and the speed of the true value (no faster than the rate divided by the factor of
+    // the gain, 1.07), the messages arriving in order at the times at which they left the falsifier (no delay between
+    // the two elements): the check rejects nothing by
     // its range. Where the previous value of the signal was accepted, a value the check rejects is one that the
     // falsifier let jump back towards the true value (the exception of the rate test that the receiver does not have);
     // after a rejection the check judges against an older value than the falsifier does, and more values can follow
@@ -694,15 +728,17 @@ TEST(WhatACheckDetects, ACredibleFalsificationWithARateIsRejectedOnlyWhereItMove
     for (const json& effect : credibleEffects()) {
         for (const bool with_tolerance : {false, true}) {
             for (uint64_t seed = 1; seed <= 12; seed++) {
-                json falsifier = withWindow(effect, false);
-                falsifier["credibility"] = "credible";
-                falsifier["plausibility"] = {{"min", 80.0}, {"max", 120.0}, {"max_rate", rate}};
-                if (with_tolerance) falsifier["plausibility"]["abs_tolerance"] = 6.0;
-                const Verdicts v = falsifyThenCheck(falsifier, receiver, seed, 0.8 * rate, kNoDelay);
-                EXPECT_EQ(v.rejected_other, 0) << falsifier.dump() << " seed " << seed;
-                EXPECT_EQ(v.towards_truth, v.rejected_after_accepted) << falsifier.dump() << " seed " << seed;
-                rejected_per_effect[effect.dump()] += v.rejected;
-                following_per_effect[effect.dump()] += v.rejected - v.rejected_after_accepted;
+                for (const double speed : {0.4 * rate, 0.8 * rate, 0.93 * rate}) {
+                    json falsifier = withWindow(effect, false);
+                    falsifier["credibility"] = "credible";
+                    falsifier["plausibility"] = {{"min", 80.0}, {"max", 120.0}, {"max_rate", rate}};
+                    if (with_tolerance) falsifier["plausibility"]["abs_tolerance"] = 6.0;
+                    const Verdicts v = falsifyThenCheck(falsifier, receiver, seed, speed, kNoDelay);
+                    EXPECT_EQ(v.rejected_other, 0) << falsifier.dump() << " seed " << seed << " speed " << speed;
+                    EXPECT_EQ(v.towards_truth, v.rejected_after_accepted) << falsifier.dump() << " seed " << seed << " speed " << speed;
+                    rejected_per_effect[effect.dump()] += v.rejected;
+                    following_per_effect[effect.dump()] += v.rejected - v.rejected_after_accepted;
+                }
             }
         }
     }
@@ -743,18 +779,64 @@ TEST(WhatACheckDetects, ACredibleFalsificationCanBeRejectedWhenTheDelayBetweenTh
     EXPECT_GT(jitter.rejected, 0);
 }
 
-TEST(WhatACheckDetects, AConstantDelayBetweenTheTwoElementsRejectsNothingMore) {
-    // Property, over delays and speeds of the true value: a credible drift asked to go faster than the rate moves at
-    // the rate exactly; a check with the same rate, on an element that the values reach after a constant delay,
-    // accepts them all (the delays tested: 1 ms to 7.77 s)
-    const json falsifier = withWindow({{"type", "drift"}, {"rate", 5.0}, {"cap", 9.0}, {"credibility", "credible"},
-                                       {"plausibility", {{"max_rate", 1.0}}}}, false);
-    for (double d : {0.0, 0.001, 0.0333, 0.05, 0.07, 0.1, 0.123, 0.3, 7.77}) {
-        for (double speed : {0.0, 0.3, 0.9}) {
-            const Verdicts v = falsifyThenCheck(falsifier, check({{"max_rate", 1.0}}), 5, speed, [d](int) { return d; });
-            EXPECT_EQ(v.rejected, 0) << "delay " << d << " speed " << speed;
-            EXPECT_GT(v.changed, 0);
+TEST(WhatACheckDetects, AConstantDelayBetweenTheTwoElementsRejectsNothingMoreUpToTheRoundingOfTheTimes) {
+    // Property, over the effects that move away from the true value, delays and speeds of the true value no faster than
+    // the rate divided by the factor of the gain: a check with the same rate, on an element that the values reach after
+    // a constant delay, accepts them all (the delays tested: 1 ms to 7.77 s). The drift is asked to go faster than the
+    // rate: it moves at the rate exactly.
+    const std::vector<json> effects = {
+        {{"type", "bias"}, {"value", 8.0}},   {{"type", "bias"}, {"value", -0.05}, {"relative", true}},
+        {{"type", "gain"}, {"factor", 1.07}}, {{"type", "drift"}, {"rate", 5.0}, {"cap", 9.0}},
+        {{"type", "frozen"}},
+    };
+    const auto credible = [](json effect) {
+        json f = withWindow(std::move(effect), false);
+        f["credibility"] = "credible";
+        f["plausibility"] = {{"max_rate", 1.0}};
+        return f;
+    };
+    const std::vector<double> delays = {0.0, 0.25, 0.5, 2.0, 0.001, 0.0333, 0.05, 0.07, 0.1, 0.123, 0.3, 7.77};
+    for (const json& effect : effects) {
+        for (double d : delays) {
+            for (double speed : {0.0, 0.3, 0.9}) {
+                const Verdicts v = falsifyThenCheck(credible(effect), check({{"max_rate", 1.0}}), 5, speed, [d](int) { return d; });
+                EXPECT_EQ(v.rejected, 0) << effect.dump() << " delay " << d << " speed " << speed;
+                if (speed > 0) {
+                    EXPECT_GT(v.changed, 0) << effect.dump();
+                }
+            }
         }
+    }
+    // A credible constant far from the true value moves towards it at the rate exactly: after a delay that the sum
+    // with the times does not keep exactly, the time between two values seen by the check can be a rounding below
+    // the one seen by the falsifier, and values are rejected (here after 1 ms, 33.3 ms, 50 ms, 123 ms, 0.3 s, 7.77 s);
+    // after a delay of 0, 0.25, 0.5 or 2 s, none.
+    for (double d : delays) {
+        const Verdicts v = falsifyThenCheck(credible({{"type", "constant"}, {"value", 50.0}}), check({{"max_rate", 1.0}}), 5, 0.3, [d](int) { return d; });
+        const bool rounded = d == 0.001 || d == 0.0333 || d == 0.05 || d == 0.123 || d == 0.3 || d == 7.77;
+        EXPECT_EQ(v.rejected > 0, rounded) << "delay " << d << ": " << v.rejected << " rejected";
+        EXPECT_EQ(v.rejected_other, 0);
+    }
+}
+
+TEST(WhatACheckDetects, ACredibleGainOrRelativeBiasStepsByItsFactorTimesTheTrueStep) {
+    // A gain of 1.07 (or a relative bias of +0.07) makes each step of the true value 1.07 times larger: with the true
+    // value moving at 0.97 times the rate, the falsified values move faster than the rate and the check rejects some;
+    // at 0.9 / 1.07 times the rate, none.
+    const double rate = 2.0;
+    const json receiver = check({{"min", 80.0}, {"max", 130.0}, {"max_rate", rate}});
+    for (const json& effect : {json{{"type", "gain"}, {"factor", 1.07}}, json{{"type", "bias"}, {"value", 0.07}, {"relative", true}}}) {
+        json falsifier = withWindow(effect, false);
+        falsifier["credibility"] = "credible";
+        falsifier["plausibility"] = {{"min", 80.0}, {"max", 130.0}, {"max_rate", rate}};
+        const Verdicts fast = falsifyThenCheck(falsifier, receiver, 1, 0.97 * rate, kNoDelay);
+        EXPECT_GT(fast.rejected_by_rate, 0) << effect.dump();
+        EXPECT_EQ(fast.rejected_other, 0) << effect.dump();
+        const Verdicts slow = falsifyThenCheck(falsifier, receiver, 1, 0.9 * rate / 1.07, kNoDelay);
+        EXPECT_EQ(slow.rejected, 0) << effect.dump();
+        EXPECT_GT(slow.changed, 0) << effect.dump();
+        // Without the falsification, the true values at 0.97 times the rate pass
+        EXPECT_EQ(falsifyThenCheck({{"type", "gain"}, {"factor", 1.07}, {"start", 1e9}}, receiver, 1, 0.97 * rate, kNoDelay).rejected, 0);
     }
 }
 
@@ -802,6 +884,59 @@ TEST(WhatACheckDetects, ANonCredibleFalsificationByItsRangeIsAlwaysRejectedByThe
     const Verdicts v = falsifyThenCheck(withWindow({{"type", "out_of_range"}, {"plausibility", range}}), check(range), 1, 1.0);
     EXPECT_EQ(v.rejected, v.changed);
     EXPECT_EQ(v.rejected_other, v.rejected);
+}
+
+TEST(WhatACheckDetects, ANonCredibleFalsificationWithARangeAndAToleranceIsRejectedByTheRangeOnlyWhereItLeavesIt) {
+    // P has a range and a tolerance: the value is moved by twice the tolerance, which can stay in the range. Property,
+    // over effects and the speed of the true value: a value changed is rejected by the range exactly when it is out of
+    // the range. At speed 1 (the true value between 95 and 105) nothing leaves the range: nothing is rejected.
+    const json range = {{"min", 80.0}, {"max", 120.0}};
+    for (const json& effect : {json{{"type", "bias"}, {"value", 1.0}}, json{{"type", "noise"}, {"stddev", 1.0}}}) {
+        for (double speed : {1.0, 3.6}) {
+            json config = withWindow(effect);
+            config["credibility"] = "non_credible";
+            config["plausibility"] = {{"min", 80.0}, {"max", 120.0}, {"abs_tolerance", 3.0}};
+            auto falsifier = make(config, 3);
+            auto receiver = make(check(range), 4);
+            int changed = 0, out = 0, rejected = 0;
+            for (int i = 0; i < 400; i++) {
+                const double t = 0.5 * i;
+                const double x = trueValue(t, speed);
+                auto m = measurement("U", x, t);
+                falsifier->apply(m);
+                const double delivered = m.value.to_double();
+                receiver->apply(m);
+                const bool is_rejected = m.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID;
+                changed += delivered != x;
+                out += delivered < 80.0 || delivered > 120.0;
+                rejected += is_rejected;
+                EXPECT_EQ(is_rejected, delivered < 80.0 || delivered > 120.0) << effect.dump() << " at " << t;
+            }
+            EXPECT_GT(changed, 0);
+            EXPECT_EQ(rejected, out);
+            if (speed == 1.0) EXPECT_EQ(rejected, 0) << effect.dump();
+            else EXPECT_GT(rejected, 0) << effect.dump();
+        }
+    }
+}
+
+TEST(WhatACheckDetects, ANonCredibleNoiseByItsDeviationKeepsBeingRejectedByARate) {
+    // Unlike a bias, whose distance to the true value is constant, a non-credible noise jumps from one side of the true
+    // value to the other: a check with a rate keeps rejecting values long after the first jump
+    for (const char* action : {"flag", "hold_last"}) {
+        auto falsifier = make({{"type", "noise"}, {"stddev", 0.5}, {"start", 10.0}, {"duration", 150.0}, {"credibility", "non_credible"},
+                               {"plausibility", {{"abs_tolerance", 2.0}}}}, 1);
+        auto receiver = make(check({{"max_rate", 1.0}}, {{"action", action}}), 2);
+        int late = 0;
+        for (int i = 0; i < 400; i++) {
+            const double t = 0.5 * i;
+            auto m = measurement("U", 100.0, t);
+            falsifier->apply(m);
+            receiver->apply(m);
+            late += m.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID && t > 30.0 && t < 160.0;
+        }
+        EXPECT_GT(late, 20) << action;
+    }
 }
 
 TEST(WhatACheckDetects, ANonCredibleFalsificationByItsDeviationIsRejectedWhereTheRateSeesTheJump) {

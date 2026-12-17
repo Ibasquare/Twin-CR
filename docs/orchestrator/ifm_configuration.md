@@ -390,20 +390,27 @@ the falsifying function, and the check is given the range and the rate of P.
 
 | Falsification | Check | What is rejected | Criterion |
 |---|---|---|---|
-| `"credible"` `bias`, `gain`, `drift`, `constant`, `frozen`, `noise`, `spikes`, `replay` | the range of P | nothing | |
-| `"credible"` `bias`, `gain`, `drift`, `constant`, `frozen`; the true value moving no faster than the rate; the values seen in the order and at the times they left the falsifier, or all after the same constant delay | the range and the rate of P | nothing | |
-| `"credible"` `noise`, `spikes`, `replay`, same conditions | the range and the rate of P | the values that the falsifier let jump back towards the true value by more than the rate allows (its check forgives a step towards the true value, the receiver's does not), then values that follow them, since the check judges them against an older value than the falsifier did | rate |
+| `"credible"` `bias`, `gain`, `drift`, `constant`, `frozen`, `noise`, `spikes`, `replay`, the true value itself in the range | the range of P | nothing | |
+| `"credible"`, the true value leaving the range | the range of P | values rejected, as the true values are without falsification | range |
+| `"credible"` `bias`, `gain`, `drift`, `constant`, `frozen`; the true value moving no faster than the rate, and no faster than the rate divided by the factor for a `gain` above 1 or by 1 + the bias for a relative `bias` above 0; the values seen in the order and at the times they left the falsifier | the range and the rate of P | nothing | |
+| the same with `bias`, `gain`, `drift`, `frozen`, all the values seen after the same constant delay | the range and the rate of P | nothing | |
+| the same with `constant`, all the values seen after the same constant delay | the range and the rate of P | a `constant` far from the true value moves towards it at the rate exactly: after a delay whose sum with the times is rounded, the time between two values can be a rounding below the one the falsifier saw, and values can be rejected (after 1 ms, 50 ms or 0.3 s in the tests; not after 0.25 s, 0.5 s or 2 s) | rate |
+| `"credible"` `gain` above 1 or relative `bias` above 0, the true value moving no faster than the rate but faster than the rate divided by the factor | the rate of P | the falsified step is the factor times the true step: values can be rejected where it exceeds the rate | rate |
+| `"credible"` `noise`, `spikes`, `replay`, the true value moving no faster than the rate, the values seen at the times they left the falsifier | the range and the rate of P | the values that the falsifier let jump back towards the true value by more than the rate allows (its check forgives a step towards the true value, the receiver's does not), then values that follow them, since the check judges them against an older value than the falsifier did | rate |
 | `"credible"`, the true value moving faster than the rate | the rate of P | values rejected, as the true values are without falsification | rate |
 | `"credible"`, a delay between the two elements that varies from message to message | the rate of P | values can be rejected: the falsifier kept the rate on the times at which the values left it, the check sees them closer together | rate |
 | the end of a falsification whose last accepted value is away from the true value | a rate | the return to the true value is one step: rejected until the time since the last accepted value allows it | rate |
-| `"non_credible"` with a range in P | the range of P | every value changed | range |
+| `"non_credible"` with a range and no tolerance in P | the range of P | every value changed | range |
+| `"non_credible"` with a range and a tolerance in P | the range of P | the value is moved by twice the tolerance: only the values that this takes out of the range | range |
 | `"non_credible"` by its distance to the true value only (P has a tolerance and no range), the values staying in the range | a range | nothing | |
-| the same | a rate | the jump at the first falsified value when it is more than the rate × the time since the last accepted value; then, with `"flag"` as with `"hold_last"`, the values until the time since that last accepted value allows the distance to it; from then on the falsified values are accepted, and the return to the true value at the end is rejected in the same way | rate |
+| the same, a `bias` (a constant distance) | a rate | the jump at the first falsified value when it is more than the rate × the time since the last accepted value; then, with `"flag"` as with `"hold_last"`, the values until the time since that last accepted value allows the distance to it; from then on the falsified values are accepted, and the return to the true value at the end is rejected in the same way | rate |
+| the same, a distance that changes from value to value (`noise`) | a rate | the jump, then values all along the falsification: those whose step from the reference exceeds the rate | rate |
 | `out_of_range`, `invalid_state` | the range of P | always | range |
 | `quality` with `"invalid"` | any | always | quality |
 | a value that is not a finite number | any | always | finite |
 | `wrong_state`, a `frozen` state | the range of the valid positions | nothing: a wrong but valid state passes | |
 | no falsification | a rate | the genuine steps faster than the rate, and the values that follow them as above | rate |
+| two values of a signal with the same time | a rate | the second one when it differs from the reference at all | rate |
 
 Example of the jump: the true value is 100, sent every 0.5 s; from t = 10 a `"non_credible"` falsification with a
 tolerance of 2 delivers 104; a check with a rate of 1 per second rejects the values from t = 10 to t = 13 (with
@@ -430,8 +437,9 @@ part of a dump.
 
 Cost. A message that is not selected costs the test of its kind, then of its topic and its identifier, in that order;
 a check with `kinds` that do not include the message costs nothing more than the call. A check with a range only
-hashes nothing (unless it has a `share`); with a rate or `"hold_last"` each judged message looks up its signal by a
-hash of its identifier.
+hashes the identifier of a message only when it has a `share` or a list of more than eight identifiers without `*`
+(looked up by hash); with a rate (on a value that is not a state) or `"hold_last"` each judged message looks up its
+signal by a hash of its identifier.
 
 On the 4Bus example, where the messages carry no TASE.2 data, a check can count only (`"flag"` and `"hold_last"`
 cannot flag; `"hold_last"` still replaces the value), and its `kinds` must be `analogue` with the identifiers of the
@@ -443,7 +451,8 @@ of the voltages of the four buses on the node `SCADA`, with the range 200 to 235
 Corruption functions are looked up by their `type` in the same registry as delay and drop functions
 (`IFM_REGISTER_CORRUPTION_FUNCTION` in `Orchestrator/InformationFlowModel/FunctionRegistry.h`); the integrity
 functions are in `Orchestrator/ifm-models/IntegrityFunctions.h`, the integrity contingencies in
-`Orchestrator/ifm-models/IntegrityPatterns.h` and the plausibility check in `Orchestrator/ifm-models/PlausibilityCheck.h`.
+`Orchestrator/ifm-models/IntegrityPatterns.h` and the plausibility check in `Orchestrator/ifm-models/PlausibilityCheck.h`
+and `PlausibilityCheck.cpp`.
 
 ## 6. Time functions and relative times
 
@@ -795,6 +804,7 @@ function.
 | a drop pattern | `pattern`, `from`, `to` (absent for a pattern without an end) and, under `base`, the state of the function it is laid over; for `selective_loss`, under `overlay`, the state of its `selective` function |
 | `combined` | `functions`: the state of each of its functions |
 | an integrity function | section 5.2 |
+| `plausibility_check` | section 5.2 |
 
 `get_network_state` returns the states of several elements in one reply, so that a client that shows a network asks
 once per refresh. `nodes` and `links` are written as in `change_network_characteristics`; one of the two is enough.
@@ -974,4 +984,4 @@ Examples, in `docs/orchestrator/examples/4Bus/`:
 | `cyber_config_stochastic.json`, `scenarios_stochastic.json` | random delays with FIFO, bursty loss, outages and ramps as scenario commands |
 | `cyber_config_queueing.json`, `scenarios_queueing.json` | link queues and a flood |
 | `cyber_config_generator.json`, `scenarios_patterns.json` | a generated network and patterns |
-| `cyber_config.json`, `scenarios_integrity.json` | integrity functions on named signals: a credible drift of a voltage, a stuck breaker state, a wrong breaker state, a non-credible gain, then their removal; an integrity contingency laid over the noise of a link, then its `clear` |
+| `cyber_config.json`, `scenarios_integrity.json` | integrity functions on named signals: a credible drift of a voltage, a stuck breaker state, a wrong breaker state, a non-credible gain, then their removal; an integrity contingency laid over the noise of a link, then its `clear`; a `plausibility_check` of the voltages on the node `SCADA` that counts the values of the non-credible gain and not those of the credible drift |
