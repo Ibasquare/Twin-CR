@@ -236,6 +236,26 @@ int main() {
             std::printf("%-44s %8.1f M msg/s   (%5.1f ns/msg, checksum %.3g)\n", "Element: queue stalled, released at the clear", n / seconds / 1e6,
                         seconds / n * 1e9, delivered);
         }
+        // A backup path: idle (the primary is up), then carrying (the primary has failed; same queue on both paths)
+        const nlohmann::json queue = {{"type", "queue"}, {"link_rate_bps", 100e6}, {"message_size_bytes", 60}, {"propagation_delay", 0.01}};
+        const auto element_with = [&](const char* name, bool with_queue, const nlohmann::json& backup, bool failed) {
+            NetworkGraph graph(dir / "cyber_config.json", "SCADA", std::nullopt, 1);
+            CommunicationLink& link = graph.getLinkOrThrow("SUBSTATION_12", "SCADA");
+            if (with_queue) link.setDelayFunction(queue);
+            if (!backup.is_null()) link.setBackup(backup);
+            if (failed) link.setDropFunction({{"type", "pattern"}, {"pattern", "failure"}});
+            MeasurementReceived m(MeasurementSent("SUBSTATION_12_BAY_1_P_value", Value(100.0), 0.0, "SCADA", graph.getPath("SUBSTATION_12", "SCADA"), "substation_12", tm), 0.0);
+            // Messages from the clock on (the run above has moved it): the failure has begun for all of them
+            const double now = Orchestrator::get().getCurrentTime();
+            bench(name, [&](double t) { m.time_received = now + t; return link.apply(m) ? 1.0 : m.time_received - now - t; });
+        };
+        const nlohmann::json same_queue = {{"switchover", 0}, {"delay_function", queue}};
+        element_with("Element: no function, no backup", false, nullptr, false);
+        element_with("Element: no function, idle backup", false, same_queue, false);
+        element_with("Element: queue, no backup", true, nullptr, false);
+        element_with("Element: queue, idle backup", true, same_queue, false);
+        element_with("Element: queue, carried by the backup", true, same_queue, true);
+        element_with("Element: queue, failed, no backup", true, nullptr, true);
         std::filesystem::remove_all(dir);
     }
 
