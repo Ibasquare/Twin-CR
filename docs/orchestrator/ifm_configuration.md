@@ -620,7 +620,9 @@ that the stall, made longer, puts beyond the buffer is lost then. The queue keep
 131 072 entries at most (4 MB), whatever the length of the stall. When, at a fold of that log, more than 65 536 of
 its entries are behind a message that has not reached the element yet (sent but not arrived), the queue gives up;
 as a rule of thumb, the entries behind are the messages the element receives per second times the longest delay
-upstream of it (1000 messages per second with 60 s upstream stay under it). On a give-up, the messages held then
+upstream of it (1000 messages per second with 60 s upstream stay under it). Set `history_window` above that
+longest delay: a message that arrives further behind the latest arrival meets the queue after it dropped the stall,
+and may leave inside it; the log is then not folded either, and the queue gives up at 131 072 entries. On a give-up, the messages held then
 keep the delivery times that the end of the stall as it was then gives them: a later `clear` or command does not
 move them, and the state of the queue counts it as `held_given_for_good`. A message held after the give-up moves
 again. On a queue in steady state
