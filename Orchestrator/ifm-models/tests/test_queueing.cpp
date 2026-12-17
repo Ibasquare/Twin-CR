@@ -3037,3 +3037,36 @@ TEST(SteadyStateQueue, WithSpreadArrivalsItWaitsForWhatAFloodLeftBeforeItsClosed
         EXPECT_LT(mean.steady, 1.3 * mean.simulated) << "upstream " << upstream;
     }
 }
+
+TEST(SteadyStateQueue, WithSpreadArrivalsAndSendTimesWithoutInformationItGoesBackToItsClosedForm) {
+    // A caller whose send times carry no information (all 0 here): the stream of the element places nothing, each
+    // message stands on its own within the step that ends at its arrival. After a stall the element is in its steady
+    // state again once what the stall held has left, as the same element without spread arrivals is; traffic that
+    // goes on does not keep it simulated.
+    const json stall = {{"type", "pattern"}, {"pattern", "stall"}, {"duration", 4.0}};
+    for (bool spread : {false, true}) {
+        json description = spreadBusLink(true);
+        if (!spread) description.erase("coupling_step");
+        auto q = makeQueue(description, 3);
+        double sum = 0.0;
+        size_t messages = 0;
+        bool commanded = false;
+        for (double arrival : poissonArrivals(54, 54 * 260, 31)) {
+            if (arrival >= 240.0) break;
+            if (!commanded && arrival >= 100.0) {
+                sendCommand(*q, description, stall, 100.0);
+                commanded = true;
+            }
+            TestInfo info(arrival, 0.0);
+            if (q->applyWithLoss(info) || arrival < 180.0) continue;
+            sum += info.time_received - arrival;
+            messages++;
+        }
+        EXPECT_EQ(q->state(239.0).at("mode"), "steady_state") << (spread ? "spread arrivals" : "no spread arrivals");
+        EXPECT_EQ(q->historySize(), 0u) << (spread ? "spread arrivals" : "no spread arrivals");
+        ASSERT_GT(messages, 2000u);
+        // One server at a constant 4.2 ms and 54 messages per second: the M/D/1 wait, the service and the propagation
+        const double utilisation = 54 * 300 * 8 / 570000.0, service = 300 * 8 / 570000.0;
+        EXPECT_NEAR(sum / static_cast<double>(messages), service + utilisation * service / (2 * (1 - utilisation)) + 0.002, 0.0005);
+    }
+}

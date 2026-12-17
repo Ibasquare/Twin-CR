@@ -827,7 +827,8 @@ class QueueDelay: public DelayFunction {
          * ahead of it. The servers are therefore read where the stream would place the message, with the mean of the
          * time it draws and without moving it: after its last instant, or from the start of the step that ends when
          * the message is sent if the stream starts again there. A message that the stream would not place stands
-         * within the step that ends at its arrival: the servers are read at the start of that step.
+         * on its own within the step that ends at its arrival, in no order with the others: the servers and the
+         * backlog are read at its arrival, as without spread arrivals.
          */
         [[gnu::noinline, gnu::cold]] bool drainedWithSpreadArrivals(double arrival, double sent) {
             const double step = p_.coupling_step;
@@ -839,7 +840,7 @@ class QueueDelay: public DelayFunction {
                 const double behind = std::max(sent - (1.0 + kStreamBehind) * step, pruned_until_);
                 if (rate > 0 && !(stream >= behind && stream <= sent + step) && sent - step >= pruned_until_) stream = sent - step;
             }
-            double stands = arrival - step, met = arrival - step;
+            double stands = arrival, met = arrival;
             if (rate > 0) {
                 const double next = stream + 1.0 / rate;
                 if (next <= step_start + step && next >= pruned_until_) {
