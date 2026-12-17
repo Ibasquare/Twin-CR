@@ -1281,3 +1281,21 @@ TEST_F(BackupPaths, AGeneratedBackupLoadsAndCarries) {
     EXPECT_EQ(backupState().at("carries_from"), 2.5);
     EXPECT_TRUE(link().isAvailable());
 }
+
+// The backup draws from streams of its own: the same random loss on both paths, with the same messages, loses other
+// messages on the backup than on the primary
+TEST_F(BackupPaths, TheBackupDrawsFromStreamsOfItsOwn) {
+    const json loss = {{"type", "random"}, {"value", 0.5}};
+    const auto lost = [&](bool failed) {
+        fresh(kNetwork);
+        configure(0.0, backup(0, {{"drop_function", loss}}), {{"drop_function", loss}});
+        if (failed) command({{"drop_function", failure()}});
+        std::string got = paths(1, 33, 0.5);
+        for (char& c : got) c = c == 'L' ? 'L' : 'D';
+        return got;
+    };
+    const std::string on_primary = lost(false), on_backup = lost(true);
+    EXPECT_NE(on_primary.find('L'), std::string::npos);
+    EXPECT_NE(on_backup.find('L'), std::string::npos);
+    EXPECT_NE(on_primary, on_backup);
+}
