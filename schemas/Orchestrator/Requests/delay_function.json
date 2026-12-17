@@ -1,44 +1,88 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "DelayFunction",
-  "type": "object",
   "description": "Delay function applied to links or nodes",
+  "type": "object",
   "oneOf": [
     {
       "title": "FixedDelayFunction",
       "type": "object",
-      "description": "Apply a constant delay",
+      "description": "Apply a fixed delay",
       "properties": {
         "type": {
           "type": "string",
           "const": "fixed"
         },
         "delay": {
-          "type": "number",
-          "description": "Fixed delay in seconds"
+          "$ref": "time_function.json"
+        },
+        "fifo": {
+          "type": "boolean",
+          "description": "Whether a message is never delivered before the previous one that crossed the same element",
+          "default": false
+        },
+        "relative_times": {
+          "type": "boolean",
+          "description": "Whether the times of the function are relative to its activation, instead of simulation times",
+          "default": false
         }
       },
-      "required": ["type", "delay"]
+      "required": [
+        "type",
+        "delay"
+      ]
     },
     {
-      "title": "GaussianDelayFunction",
+      "title": "RandomDelayFunction",
+      "description": "Apply a random delay",
+      "allOf": [
+        {
+          "$ref": "random_distribution.json"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fifo": {
+              "type": "boolean",
+              "description": "Whether a message is never delivered before the previous one that crossed the same element",
+              "default": false
+            },
+            "relative_times": {
+              "type": "boolean",
+              "description": "Whether the times of the function are relative to its activation, instead of simulation times",
+              "default": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "DistributionDelayFunction",
       "type": "object",
-      "description": "Apply a delay following a gaussian distribution",
+      "description": "Apply a delay that follows a distribution, given separately",
       "properties": {
         "type": {
           "type": "string",
-          "const": "gauss"
+          "const": "distribution"
         },
-        "mean": {
-          "type": "number",
-          "description": "Mean of the Gaussian distribution"
+        "distribution": {
+          "$ref": "duration.json"
         },
-        "stddev": {
-          "type": "number",
-          "description": "Standard deviation of the Gaussian distribution"
+        "fifo": {
+          "type": "boolean",
+          "description": "Whether a message is never delivered before the previous one that crossed the same element",
+          "default": false
+        },
+        "relative_times": {
+          "type": "boolean",
+          "description": "Whether the times of the function are relative to its activation, instead of simulation times",
+          "default": false
         }
       },
-      "required": ["type", "mean", "stddev"]
+      "required": [
+        "type",
+        "distribution"
+      ]
     }
   ]
 }

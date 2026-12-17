@@ -16,7 +16,6 @@
         "value": {
           "oneOf": [
             { "type": "boolean" },
-            { "type": "integer" },
             { "type": "number" }
           ],
           "description": "Control value"

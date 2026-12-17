@@ -125,7 +125,7 @@ class ArrayEditor(tk.Frame):
         values = []
         for form in self.items:
             v = form.get_value()
-            if v:
+            if v is not None:
                 values.append(v)
         return values
 
@@ -351,10 +351,13 @@ class SchemaForm(tk.Frame):
                 selector, forms = widget
                 form = forms[selector.current()]
                 if form is not None:
-                    result.update(form.get_value())
+                    value = form.get_value()
+                    if not isinstance(value, dict):  # Alternative that is not an object, e.g. a number
+                        return value
+                    result.update(value)
             elif isinstance(widget, SchemaForm):
                 value = widget.get_value()
-                if value:  # Only include if non-empty dict
+                if value is not None and value != {}:  # Only include if filled in
                     result[name] = value
             elif isinstance(widget, ttk.Checkbutton):
                 result[name] = widget.instate(['selected'])  # Return True if box is selected

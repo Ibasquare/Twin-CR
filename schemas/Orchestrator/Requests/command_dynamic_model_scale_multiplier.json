@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DynamicModelScaleMultiplierRequest",
+  "description": "Scale the multiplier of a Dynawo Updatable of a purely dynamic model (equivalent of scale_multiplier)",
+  "allOf": [
+    {
+      "$ref": "start_time.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "const": "dynamic_model_scale_multiplier"
+        },
+        "dynamic_model": {
+          "type": "string",
+          "description": "ID of the dynamic model, without associated IIDM element (\"model\" in the Game Master inputs file)"
+        },
+        "attribute": {
+          "type": "string",
+          "description": "Kind of the input of the dynamic model (\"kind\" in the Game Master inputs file)"
+        },
+        "multiplier_increase": {
+          "type": "number",
+          "description": "Signed relative change applied to the current multiplier (e.g. -0.05 to decrease it by 5% of its current value)"
+        }
+      },
+      "required": [
+        "command",
+        "dynamic_model",
+        "attribute",
+        "multiplier_increase"
+      ]
+    }
+  ]
+}

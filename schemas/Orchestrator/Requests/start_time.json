@@ -6,7 +6,8 @@
     {
       "title": "Immediate",
       "description": "Execute the command immediately",
-      "type": "object"
+      "type": "object",
+      "not": { "anyOf": [{ "required": ["t_start"] }, { "required": ["t_start_from_now"] }] }
     },
     {
       "title": "AbsoluteTime",

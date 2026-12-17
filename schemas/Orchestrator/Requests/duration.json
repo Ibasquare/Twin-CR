@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Duration",
+  "description": "A duration in seconds, fixed or random",
+  "oneOf": [
+    {
+      "title": "Constant",
+      "type": "number",
+      "description": "Fixed duration"
+    },
+    {
+      "title": "Fixed",
+      "type": "object",
+      "description": "Fixed duration, that can depend on the simulation time",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "fixed"
+        },
+        "value": {
+          "$ref": "time_function.json"
+        }
+      },
+      "required": [
+        "type",
+        "value"
+      ]
+    },
+    {
+      "$ref": "random_distribution.json"
+    }
+  ]
+}

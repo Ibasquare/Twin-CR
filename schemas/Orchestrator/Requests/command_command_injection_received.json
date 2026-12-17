@@ -19,8 +19,9 @@
           "type": "number",
           "description": "Value of the command to send"
         },
-        "source": {
-          "$ref": "node.json"
+        "topic": {
+          "type": "string",
+          "description": "Topic of the command"
         },
         "destination": {
           "$ref": "node.json"
@@ -30,7 +31,7 @@
         "command",
         "command_id",
         "value",
-        "source",
+        "topic",
         "destination"
       ]
     }

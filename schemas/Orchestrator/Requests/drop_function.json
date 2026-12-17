@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "DropFunction",
-  "type": "object",
   "description": "Drop function applied to links or nodes",
+  "type": "object",
   "oneOf": [
     {
       "title": "FixedDropFunction",
@@ -19,24 +19,125 @@
           "description": "true = always drop, false = never drop"
         }
       },
-      "required": ["type", "value"]
+      "required": [
+        "type",
+        "value"
+      ]
     },
     {
       "title": "RandomDropFunction",
       "type": "object",
-      "description": "Drops randomly with a given probability",
+      "description": "Drops randomly with a given probability (0.0-1.0)",
       "properties": {
         "type": {
           "type": "string",
-          "const": "random",
-          "description": "Drop probability"
+          "const": "random"
         },
         "value": {
-          "type": "number",
-          "description": "Probability of dropping the message (0.0-1.0)"
+          "$ref": "time_function.json"
+        },
+        "relative_times": {
+          "type": "boolean",
+          "description": "Whether the times of the function are relative to its activation, instead of simulation times",
+          "default": false
         }
       },
-      "required": ["type", "value"]
+      "required": [
+        "type",
+        "value"
+      ]
+    },
+    {
+      "title": "GilbertElliottDropFunction",
+      "type": "object",
+      "description": "Losses in bursts: random alternation of good and bad periods",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "gilbert_elliott"
+        },
+        "mean_good_duration": {
+          "type": "number",
+          "description": "Mean duration of the good periods (s)"
+        },
+        "mean_bad_duration": {
+          "type": "number",
+          "description": "Mean duration of the bad periods (s)"
+        },
+        "p_loss_good": {
+          "$ref": "time_function.json"
+        },
+        "p_loss_bad": {
+          "$ref": "time_function.json"
+        },
+        "start_bad": {
+          "type": "boolean",
+          "description": "Whether to start with a bad period",
+          "default": false
+        },
+        "relative_times": {
+          "type": "boolean",
+          "description": "Whether the times of the function are relative to its activation, instead of simulation times",
+          "default": false
+        }
+      },
+      "required": [
+        "type",
+        "mean_good_duration",
+        "mean_bad_duration"
+      ]
+    },
+    {
+      "title": "OutageRepairDropFunction",
+      "type": "object",
+      "description": "Outages: random alternation of up periods, and down periods in which everything is dropped and the element is unavailable",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "outage_repair"
+        },
+        "up_duration": {
+          "$ref": "duration.json"
+        },
+        "down_duration": {
+          "$ref": "duration.json"
+        },
+        "start_up": {
+          "type": "boolean",
+          "description": "Whether to start with an up period",
+          "default": true
+        },
+        "first_transition_at": {
+          "type": "number",
+          "description": "Time of the first transition (s), random if not given. Must not be in the past"
+        },
+        "relative_times": {
+          "type": "boolean",
+          "description": "Whether the times of the function are relative to its activation, instead of simulation times",
+          "default": false
+        }
+      },
+      "required": [
+        "type",
+        "up_duration",
+        "down_duration"
+      ],
+      "examples": [
+        {
+          "type": "outage_repair",
+          "relative_times": true,
+          "first_transition_at": 0.5,
+          "up_duration": {
+            "type": "exponential",
+            "mean": 5
+          },
+          "down_duration": {
+            "type": "lognormal",
+            "mean": 1,
+            "stddev": 0.5
+          }
+        }
+      ]
     }
   ]
 }

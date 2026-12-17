@@ -1,0 +1,192 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RandomDistribution",
+  "description": "Random distribution of a non-negative duration, in seconds. Mean and standard deviation are those of the duration itself, \"shift\" (default: 0) is added to it",
+  "type": "object",
+  "oneOf": [
+    {
+      "title": "Gaussian",
+      "type": "object",
+      "description": "Gaussian distribution, clamped to \"min\" (default: 0)",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "gauss"
+        },
+        "mean": {
+          "$ref": "time_function.json"
+        },
+        "stddev": {
+          "$ref": "time_function.json"
+        },
+        "min": {
+          "$ref": "time_function.json"
+        }
+      },
+      "required": [
+        "type",
+        "mean",
+        "stddev"
+      ]
+    },
+    {
+      "title": "Lognormal",
+      "type": "object",
+      "description": "Lognormal distribution",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "lognormal"
+        },
+        "mean": {
+          "$ref": "time_function.json"
+        },
+        "stddev": {
+          "$ref": "time_function.json"
+        },
+        "shift": {
+          "$ref": "time_function.json"
+        }
+      },
+      "required": [
+        "type",
+        "mean",
+        "stddev"
+      ]
+    },
+    {
+      "title": "Gamma",
+      "type": "object",
+      "description": "Gamma distribution",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "gamma"
+        },
+        "mean": {
+          "$ref": "time_function.json"
+        },
+        "stddev": {
+          "$ref": "time_function.json"
+        },
+        "shift": {
+          "$ref": "time_function.json"
+        }
+      },
+      "required": [
+        "type",
+        "mean",
+        "stddev"
+      ]
+    },
+    {
+      "title": "Exponential",
+      "type": "object",
+      "description": "Exponential distribution",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "exponential"
+        },
+        "mean": {
+          "$ref": "time_function.json"
+        },
+        "shift": {
+          "$ref": "time_function.json"
+        }
+      },
+      "required": [
+        "type",
+        "mean"
+      ]
+    },
+    {
+      "title": "Uniform",
+      "type": "object",
+      "description": "Uniform distribution",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "uniform"
+        },
+        "min": {
+          "$ref": "time_function.json"
+        },
+        "max": {
+          "$ref": "time_function.json"
+        }
+      },
+      "required": [
+        "type",
+        "min",
+        "max"
+      ]
+    },
+    {
+      "title": "Pareto",
+      "type": "object",
+      "description": "Pareto distribution (heavy tail, the mean is finite for alpha > 1)",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "pareto"
+        },
+        "scale": {
+          "$ref": "time_function.json"
+        },
+        "alpha": {
+          "$ref": "time_function.json"
+        },
+        "shift": {
+          "$ref": "time_function.json"
+        }
+      },
+      "required": [
+        "type",
+        "scale",
+        "alpha"
+      ],
+      "examples": [
+        {
+          "type": "pareto",
+          "scale": 0.05,
+          "alpha": 2.5,
+          "shift": 0.0
+        }
+      ]
+    },
+    {
+      "title": "Weibull",
+      "type": "object",
+      "description": "Weibull distribution",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "weibull"
+        },
+        "scale": {
+          "$ref": "time_function.json"
+        },
+        "shape": {
+          "$ref": "time_function.json"
+        },
+        "shift": {
+          "$ref": "time_function.json"
+        }
+      },
+      "required": [
+        "type",
+        "scale",
+        "shape"
+      ],
+      "examples": [
+        {
+          "type": "weibull",
+          "scale": 0.1,
+          "shape": 1.5,
+          "shift": 0.0
+        }
+      ]
+    }
+  ]
+}

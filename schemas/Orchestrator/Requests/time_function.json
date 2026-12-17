@@ -1,0 +1,234 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TimeFunction",
+  "description": "Parameter of a delay or drop function: a constant, or a function of the simulation time (see docs/orchestrator/ifm_stochastic_processes.md)",
+  "oneOf": [
+    {
+      "title": "Constant",
+      "type": "number",
+      "description": "Constant value"
+    },
+    {
+      "title": "Step",
+      "type": "object",
+      "description": "Changes from a value to another at a given time",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "step"
+        },
+        "time": {
+          "type": "number",
+          "description": "Time of the step (s)"
+        },
+        "before": {
+          "type": "number",
+          "description": "Value before the step"
+        },
+        "after": {
+          "type": "number",
+          "description": "Value after the step"
+        }
+      },
+      "required": [
+        "type",
+        "time",
+        "before",
+        "after"
+      ]
+    },
+    {
+      "title": "Ramp",
+      "type": "object",
+      "description": "Linear ramp, constant before its start and after its end",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ramp"
+        },
+        "start": {
+          "type": "number",
+          "description": "Start of the ramp (s)",
+          "examples": [
+            10
+          ]
+        },
+        "end": {
+          "type": "number",
+          "description": "End of the ramp (s), must be after its start",
+          "examples": [
+            20
+          ]
+        },
+        "from": {
+          "type": "number",
+          "description": "Value at the start"
+        },
+        "to": {
+          "type": "number",
+          "description": "Value at the end"
+        }
+      },
+      "required": [
+        "type",
+        "start",
+        "end",
+        "from",
+        "to"
+      ]
+    },
+    {
+      "title": "Linear",
+      "type": "object",
+      "description": "Piecewise linear function, constant before the first point and after the last one",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "linear"
+        },
+        "times": {
+          "type": "array",
+          "description": "Times of the points (s), increasing",
+          "items": {
+            "type": "number"
+          },
+          "examples": [
+            [
+              0,
+              60,
+              120
+            ]
+          ]
+        },
+        "values": {
+          "type": "array",
+          "description": "Values of the points",
+          "items": {
+            "type": "number"
+          },
+          "examples": [
+            [
+              0.1,
+              0.5,
+              0.1
+            ]
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "times",
+        "values"
+      ]
+    },
+    {
+      "title": "Hold",
+      "type": "object",
+      "description": "Piecewise constant function",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "hold"
+        },
+        "times": {
+          "type": "array",
+          "description": "Times of the changes (s), increasing",
+          "items": {
+            "type": "number"
+          },
+          "examples": [
+            [
+              60,
+              120
+            ]
+          ]
+        },
+        "values": {
+          "type": "array",
+          "description": "Values between the changes: one more than the times",
+          "items": {
+            "type": "number"
+          },
+          "examples": [
+            [
+              0.1,
+              0.5,
+              0.1
+            ]
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "times",
+        "values"
+      ]
+    },
+    {
+      "title": "Periodic",
+      "type": "object",
+      "description": "Linear or hold function repeated periodically",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "periodic"
+        },
+        "period": {
+          "type": "number",
+          "description": "Period (s)",
+          "examples": [
+            60
+          ]
+        },
+        "phase": {
+          "type": "number",
+          "description": "Start time of the first period (s)",
+          "default": 0
+        },
+        "interpolation": {
+          "type": "string",
+          "enum": [
+            "linear",
+            "hold"
+          ],
+          "description": "Function to repeat",
+          "default": "linear"
+        },
+        "times": {
+          "type": "array",
+          "description": "Times of the points or changes within the period (s), increasing",
+          "items": {
+            "type": "number"
+          },
+          "examples": [
+            [
+              0,
+              30,
+              60
+            ]
+          ]
+        },
+        "values": {
+          "type": "array",
+          "description": "Values, as in the linear or hold function",
+          "items": {
+            "type": "number"
+          },
+          "examples": [
+            [
+              0.1,
+              0.5,
+              0.1
+            ]
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "period",
+        "times",
+        "values"
+      ]
+    }
+  ]
+}
