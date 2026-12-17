@@ -45,8 +45,8 @@ DYNAMIC_MODEL = {"model": "PL1", "model_lib": "DynamicModel", "kind": "state", "
                  "factor": 1, "simulator": "dynawo"}
 # Used by many parameters: all their alternatives are only tried for the first one
 TRIED_ONCE = {"time_function.json", "random_distribution.json", "duration.json"}
-# The delay functions of type "pattern" are only valid on an element that has a "queue": this link is given one before the other
-# commands, and the generated ones do not replace it
+# The delay functions of type "pattern", and the updates of a "queue", are only valid on an element that has a queue: this
+# link is given one before the other commands, and the generated ones do not replace it
 QUEUE_LINK = {"from": "substation_1", "to": "ARP_1"}
 # Their order matters: sent by command_rounds()
 CLOCK_COMMANDS = {"pause", "resume", "fast_forward", "stop"}
@@ -122,6 +122,10 @@ def delay_type(command: dict) -> str | None:
     return command.get("delay_function", {}).get("type")
 
 
+def needs_queue(command: dict) -> bool:
+    return delay_type(command) == "pattern" or command.get("delay_function", {}).get("update", False)
+
+
 def generate_commands(schema: str) -> list[dict]:
     commands = instances({"$ref": schema}, {}, set())
     handled = set(re.findall(r'\{"(\w+)", Command::\w+\}', SCENARIO_HANDLER.read_text()))
@@ -130,7 +134,7 @@ def generate_commands(schema: str) -> list[dict]:
     if missing := handled - {command.get("command") for command in commands}:
         raise SystemExit(f"Commands of {SCENARIO_HANDLER} without a schema in {SCHEMAS}/command.json: {missing}")
     for command in commands:
-        if delay_type(command) == "pattern":
+        if needs_queue(command):
             command["links"] = [QUEUE_LINK]
             command["nodes"] = []
     return [command for command in commands if command.get("command") not in CLOCK_COMMANDS]
@@ -216,7 +220,7 @@ async def run(stack: NativeStack, config: Path, duration: float) -> Counter:
             return json.loads(reply.data)
 
         queue = next((command["delay_function"] for command in generate_commands("game_master_control.json")
-                      if delay_type(command) == "queue"), None)
+                      if delay_type(command) == "queue" and not needs_queue(command)), None)
         if queue:
             reply = await game_master_command(command="change_network_characteristics", links=[QUEUE_LINK], delay_function=queue)
             if reply["status"] != "OK":
