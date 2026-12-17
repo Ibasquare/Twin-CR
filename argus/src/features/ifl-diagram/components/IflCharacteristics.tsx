@@ -10,12 +10,14 @@ import { Component, createEffect, createSignal, For, on, onMount, Show } from "s
 import { FunctionEditor } from "./FunctionEditor";
 import { ContingencySection } from "./ContingencySection";
 import { ElementStateSection } from "./ElementStateSection";
-import { changesCharacteristics } from "../model/contingencyRequest";
+import { changesCharacteristics, type DirectionInfo } from "../model/contingencyRequest";
 import { PickInfo } from "../types";
 import { backendGet, backendPost } from "@/services/backend";
 import { useIflContext } from "../hooks/useIflContext";
 import {
+  backupOf,
   characteristicsSaveBody,
+  type BackupPath,
   type CharacteristicsState,
 } from "../model/characteristicsEdit";
 
@@ -27,6 +29,8 @@ interface Characteristics {
   delay_function?: Record<string, unknown>;
   drop_function?: Record<string, unknown>;
   corruption_functions?: Record<string, unknown>[];
+  /** Only on an element with a backup path. */
+  backup?: Record<string, unknown> | null;
 }
 
 interface Props {
@@ -41,6 +45,47 @@ function nonEmpty(value?: Record<string, unknown> | null): Record<string, unknow
 function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
+
+/** The backup block of the raw characteristics, as the contingency requests take it; null on an element without one. */
+function rawBackup(data: Characteristics): Record<string, unknown> | null {
+  const backup = data.backup;
+  return typeof backup === "object" && backup !== null && !Array.isArray(backup) ? backup : null;
+}
+
+/** What one direction of a link has that a contingency request depends on. */
+function directionOf(data: Characteristics): DirectionInfo {
+  return { hasQueue: data.delay_function?.type === "queue", backup: rawBackup(data) };
+}
+
+/** The backup path of the element, read-only: the card shows it as it shows the functions it cannot edit. */
+const BackupSection: Component<{ backup: BackupPath }> = (props) => {
+  const functions = () => [
+    { label: "Delay function", value: props.backup.delay_function },
+    { label: "Drop function", value: props.backup.drop_function },
+  ].filter((entry) => entry.value !== null);
+  return (
+    <div class="space-y-2" data-testid="ifl-backup-path">
+      <span class="text-xs text-text-muted">Backup path</span>
+      <div class="flex items-center gap-2 pl-2">
+        <span class="w-1/3 text-xs text-text-muted">Switchover</span>
+        <span class="w-2/3 text-xs font-medium">{props.backup.switchover === null ? "—" : `${props.backup.switchover} s`}</span>
+      </div>
+      <For each={functions()}>
+        {(entry) => (
+          <div class="space-y-1 pl-2">
+            <div class="flex items-center gap-2">
+              <span class="w-1/3 text-xs text-text-muted">{entry.label}</span>
+              <span class="w-2/3 text-xs font-medium break-all">{String(entry.value!.type ?? "—")}</span>
+            </div>
+            <pre class="text-[10px] leading-snug font-mono whitespace-pre-wrap break-all bg-bg border border-border rounded px-2 py-1 max-h-28 overflow-auto">
+              {JSON.stringify(entry.value, null, 1)}
+            </pre>
+          </div>
+        )}
+      </For>
+    </div>
+  );
+};
 
 const emptyState = (): CharacteristicsState => ({
   delay_function: null,
@@ -151,6 +196,8 @@ export const IflCharacteristics: Component<Props> = (props) => {
   const [delayValid, setDelayValid] = createSignal(true);
   const [dropValid, setDropValid] = createSignal(true);
   const [corruptionValid, setCorruptionValid] = createSignal<boolean[]>([]);
+  const [backup, setBackup] = createSignal<Record<string, unknown> | null>(null);
+  const [reverse, setReverse] = createSignal<DirectionInfo | null>(null);
 
   const getUrl = () => {
     const sel = props.selected;
@@ -164,6 +211,13 @@ export const IflCharacteristics: Component<Props> = (props) => {
     if (sel.elementType === "node")
       return `/set-node-characteristics?node=${encodeURIComponent(sel.nodeId)}&requester=${REQUESTER}`;
     return `/set-link-characteristics?from=${encodeURIComponent(sel.from)}&to=${encodeURIComponent(sel.to)}&requester=${REQUESTER}`;
+  };
+
+  /** The characteristics of the same link in the opposite direction; null for a node. */
+  const reverseGetUrl = () => {
+    const sel = props.selected;
+    if (sel.elementType === "node") return null;
+    return `/get-link-characteristics?from=${encodeURIComponent(sel.to)}&to=${encodeURIComponent(sel.from)}&requester=${REQUESTER}`;
   };
 
   /** The same link in the opposite direction; null for a node. */
@@ -200,7 +254,20 @@ export const IflCharacteristics: Component<Props> = (props) => {
     setDelayValid(true);
     setDropValid(true);
     setCorruptionValid(corruption.map(() => true));
+    setBackup(rawBackup(data));
     setRevision((value) => value + 1);
+  }
+
+  // A contingency on both directions of a link sends each one what it has: its queue, its backup path. When the
+  // opposite direction cannot be read, the contingency section takes it as this one.
+  async function loadReverse() {
+    const url = reverseGetUrl();
+    if (!url) return;
+    try {
+      setReverse(directionOf(await backendGet<Characteristics>(url)));
+    } catch {
+      setReverse(null);
+    }
   }
 
   async function load() {
@@ -216,7 +283,7 @@ export const IflCharacteristics: Component<Props> = (props) => {
     }
   }
 
-  onMount(() => { void load(); });
+  onMount(() => { void load(); void loadReverse(); });
 
   async function save() {
     const current = edited();
@@ -236,19 +303,24 @@ export const IflCharacteristics: Component<Props> = (props) => {
 
   // The orchestrator answers a live command once it is validated and applies it at its next simulation event:
   // the element is read again until the change shows, for a few seconds at most.
-  async function applyContingency(body: Record<string, unknown>, bothDirections: boolean) {
+  async function applyContingency(body: Record<string, unknown>, reverseBody: Record<string, unknown> | null) {
     const before = lastRead;
     await backendPost(setUrl(), body);
-    const reverse = bothDirections ? reverseSetUrl() : null;
-    if (reverse) {
-      try {
-        await backendPost(reverse, body);
-      } catch (cause) {
-        throw new Error(`Applied in this direction only. ${errorMessage(cause)}`);
+    const reverseUrl = reverseBody ? reverseSetUrl() : null;
+    try {
+      if (reverseUrl && reverseBody) {
+        try {
+          await backendPost(reverseUrl, reverseBody);
+        } catch (cause) {
+          throw new Error(`Applied in this direction only. ${errorMessage(cause)}`);
+        }
       }
+      // An integrity contingency leaves the characteristics as they are: there is no change to wait for
+      if (changesCharacteristics(body)) await reloadUntilChanged(before);
+    } finally {
+      // Read once this direction shows its change: the opposite one, sent just after it, has had the same time
+      if (reverseUrl) void loadReverse();
     }
-    // An integrity contingency leaves the characteristics as they are: there is no change to wait for
-    if (changesCharacteristics(body)) await reloadUntilChanged(before);
   }
 
   async function reloadUntilChanged(before: string) {
@@ -264,6 +336,7 @@ export const IflCharacteristics: Component<Props> = (props) => {
   // Every contingency of the network was cleared from the menu bar: the element shown may have changed
   createEffect(on(ctx.contingenciesCleared, () => {
     reloadUntilChanged(lastRead).catch((cause) => setError(`Failed to fetch characteristics: ${errorMessage(cause)}`));
+    void loadReverse();
   }, { defer: true }));
 
   return (
@@ -295,6 +368,10 @@ export const IflCharacteristics: Component<Props> = (props) => {
           )}
         </Show>
 
+        <Show when={backupOf({ backup: backup() })}>
+          {(path) => <BackupSection backup={path()} />}
+        </Show>
+
         <Show when={!props.readOnly}>
           <button
             class="w-full text-xs bg-links text-white rounded px-3 py-1.5 hover:opacity-90 disabled:opacity-50"
@@ -306,6 +383,8 @@ export const IflCharacteristics: Component<Props> = (props) => {
           <ContingencySection
             elementKind={props.selected.elementType}
             hasQueue={loaded().delay_function?.type === "queue"}
+            backup={backup()}
+            reverse={reverse()}
             post={applyContingency}
           />
         </Show>

@@ -8,6 +8,7 @@ co-simulation of power systems.
 
 import { describe, expect, it } from "vitest";
 import {
+  backupOf,
   characteristicsSaveBody,
   functionEditorMode,
   type CharacteristicsState,
@@ -80,5 +81,30 @@ describe("characteristicsSaveBody", () => {
       delay_function: {},
       drop_function: {},
     });
+  });
+});
+
+describe("backupOf", () => {
+  const backupQueue = { type: "queue", link_rate_bps: 128000, message_size_bytes: 300, propagation_delay: 0.28 };
+  const backupLoss = { type: "gilbert_elliott", p_gb: 0.001, p_bg: 0.1 };
+
+  it("is the backup path read back with the characteristics: its switchover and its functions", () => {
+    expect(backupOf({ delay_function: queue, backup: { switchover: 5, delay_function: backupQueue, drop_function: backupLoss } }))
+      .toEqual({ switchover: 5, delay_function: backupQueue, drop_function: backupLoss });
+  });
+
+  it("leaves out a function the backup does not have", () => {
+    expect(backupOf({ backup: { switchover: 0 } })).toEqual({ switchover: 0, delay_function: null, drop_function: null });
+    expect(backupOf({ backup: { switchover: 2, drop_function: {} } })).toEqual({ switchover: 2, delay_function: null, drop_function: null });
+  });
+
+  it("is null on an element without a backup", () => {
+    expect(backupOf({ delay_function: queue, drop_function: pattern })).toBeNull();
+    expect(backupOf({ backup: null })).toBeNull();
+    expect(backupOf({ backup: "none" })).toBeNull();
+  });
+
+  it("keeps a switchover that is not a number out of the card", () => {
+    expect(backupOf({ backup: { delay_function: backupQueue } })).toEqual({ switchover: null, delay_function: backupQueue, drop_function: null });
   });
 });

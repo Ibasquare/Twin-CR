@@ -8,7 +8,12 @@ co-simulation of power systems.
 
 import { Component, createEffect, createSignal, For, Match, on, Show, Switch } from "solid-js";
 import { useIflContext } from "../hooks/useIflContext";
-import { buildContingencyRequest } from "../model/contingencyRequest";
+import {
+  buildDirectionRequests,
+  contingencyForm,
+  variantOf,
+  type DirectionInfo,
+} from "../model/contingencyRequest";
 import {
   catalog,
   contingenciesFor,
@@ -20,8 +25,12 @@ import {
 interface Props {
   elementKind: ElementKind;
   hasQueue: boolean;
-  /** Sends the body to the element, and to the opposite link as well when `bothDirections` is set. */
-  post: (body: Record<string, unknown>, bothDirections: boolean) => Promise<void>;
+  /** The backup path of the element as its characteristics give it back; null when it has none. */
+  backup: Record<string, unknown> | null;
+  /** What the opposite direction of a link has; null for a node, or when it could not be read (taken as this one). */
+  reverse: DirectionInfo | null;
+  /** Sends the body to the element, and `reverseBody` to the opposite direction of the link when there is one. */
+  post: (body: Record<string, unknown>, reverseBody: Record<string, unknown> | null) => Promise<void>;
 }
 
 function fieldLabel(name: string): string {
@@ -55,17 +64,23 @@ export const ContingencySection: Component<Props> = (props) => {
   const patterns = () => contingenciesFor(props.elementKind);
   const selected = () => patterns().find((pattern) => pattern.id === patternId());
 
+  const both = () => props.elementKind === "edge" && bothDirections();
+  const here = (): DirectionInfo => ({ hasQueue: props.hasQueue, backup: props.backup });
+  // Each direction of a link is sent what it has; an opposite direction that could not be read is taken as this one
+  const opposite = (): DirectionInfo | null => (both() ? props.reverse ?? here() : null);
+  const form = () => contingencyForm(patternId(), opposite() ? [here(), opposite()!] : [here()]);
+
   const draft = () => {
     const id = patternId();
     if (!id) return null;
-    return buildContingencyRequest({
+    return buildDirectionRequests({
       patternId: id,
       elementKind: props.elementKind,
-      hasQueue: props.hasQueue,
+      ...here(),
       values: values(),
       delay: delay(),
       duration: duration(),
-    });
+    }, opposite());
   };
 
   const fieldError = (name: string) => {
@@ -99,9 +114,8 @@ export const ContingencySection: Component<Props> = (props) => {
     setPosting(true);
     setFailure(null);
     try {
-      const both = props.elementKind === "edge" && bothDirections();
-      await props.post(result.body, both);
-      setConfirmation(both ? `${result.confirmation}, both directions` : result.confirmation);
+      await props.post(result.body, result.reverseBody);
+      setConfirmation(result.reverseBody ? `${result.confirmation}, both directions` : result.confirmation);
     } catch (error) {
       setConfirmation(null);
       setFailure(error instanceof Error && error.message ? error.message : String(error));
@@ -127,7 +141,7 @@ export const ContingencySection: Component<Props> = (props) => {
           <option value="">(none)</option>
           <For each={patterns()}>
             {(pattern) => {
-              const blocked = () => !!pattern.requiresQueue && !props.hasQueue;
+              const blocked = () => !!variantOf(pattern, props.backup).requiresQueue && !props.hasQueue;
               return (
                 <option value={pattern.id} disabled={blocked()}>
                   {blocked() ? `${pattern.label} (${catalog.queueHint})` : pattern.label}
@@ -144,8 +158,11 @@ export const ContingencySection: Component<Props> = (props) => {
       <Show when={selected()}>
         {(pattern) => (
           <>
-            <p class="text-xs text-text-muted">{pattern().help}</p>
-            <For each={pattern().parameters}>
+            <p class="text-xs text-text-muted">{form()?.help ?? pattern().help}</p>
+            <Show when={form()?.note}>
+              {(note) => <p class="text-xs text-text-muted">{note()}</p>}
+            </Show>
+            <For each={form()?.parameters ?? []}>
               {(param) => (
                 <div class="flex items-center gap-2 pl-2">
                   <span class="w-1/3 text-xs text-text-muted">{param.label ?? fieldLabel(param.name)}</span>

@@ -8,7 +8,11 @@ co-simulation of power systems.
 
 import { Cause, Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
-import { buildContingencyRequest } from "@/features/ifl-diagram/model/contingencyRequest";
+import {
+  buildContingencyRequest,
+  buildDirectionRequests,
+  contingencyForm,
+} from "@/features/ifl-diagram/model/contingencyRequest";
 import { catalog } from "@/features/ifl-diagram/types/contingencyPatterns";
 import { failureText } from "@/services/backend/failureText";
 import { HttpError, parseGmError, replyErrorMessage } from "@/services/game-master/error";
@@ -446,6 +450,137 @@ describe("buildContingencyRequest", () => {
   });
 });
 
+describe("contingencies on an element with a backup path", () => {
+  // The backup path as the characteristics of the element give it back
+  const backup = { switchover: 5, delay_function: { type: "queue", link_rate_bps: 128000 }, drop_function: { type: "fixed", value: false } };
+  const backupWithoutLoss = { switchover: 5 };
+  const failure = (pattern: string, timing: Record<string, number> = {}) => ({ type: "pattern", pattern, ...timing });
+
+  it("sends a rerouted outage as a failure of the primary alone, with its start and duration, queue or not", () => {
+    for (const hasQueue of [true, false]) {
+      expect(buildContingencyRequest({
+        patternId: "router_outage_rerouted", elementKind: "edge", hasQueue, backup,
+        values: { switchover: "8", extra_delay: "0.3", factor: "0.5" }, delay: "2", duration: "60",
+      })).toEqual({
+        ok: true,
+        body: { drop_function: failure("router_failure", { delay: 2, duration: 60 }) },
+        confirmation: "Applied: Router outage (traffic rerouted), 60 s",
+      });
+    }
+    // Until cleared, and the fields the backup makes useless are not checked
+    expect(buildContingencyRequest({
+      patternId: "router_outage_rerouted", elementKind: "edge", hasQueue: false, backup: backupWithoutLoss,
+      values: { switchover: "x", factor: "2" },
+    })).toEqual({ ok: true, body: { drop_function: failure("router_failure") }, confirmation: "Applied: Router outage (traffic rerouted)" });
+  });
+
+  it("sends an outage without a backup path as the same failure on the primary and on the backup, in one command", () => {
+    const sent = failure("router_failure", { delay: 5, duration: 30 });
+    expect(buildContingencyRequest({
+      patternId: "router_outage", elementKind: "edge", hasQueue: true, backup, delay: 5, duration: "30",
+    })).toEqual({
+      ok: true,
+      body: { drop_function: sent, backup: { drop_function: sent } },
+      confirmation: "Applied: Router outage (no backup path), 30 s",
+    });
+  });
+
+  it("does the same for the two outages of a node", () => {
+    expect(buildContingencyRequest({ patternId: "node_outage_backup", elementKind: "node", hasQueue: false, backup, duration: 20 }))
+      .toEqual({ ok: true, body: { drop_function: failure("node_failure", { duration: 20 }) }, confirmation: "Applied: Node outage (backup takes over), 20 s" });
+    expect(buildContingencyRequest({ patternId: "node_outage", elementKind: "node", hasQueue: false, backup }))
+      .toEqual({
+        ok: true,
+        body: { drop_function: failure("node_failure"), backup: { drop_function: failure("node_failure") } },
+        confirmation: "Applied: Node outage (no backup)",
+      });
+  });
+
+  it("builds on an element without a backup the requests of an element that never had one", () => {
+    for (const patternId of ["router_outage_rerouted", "router_outage", "clear"]) {
+      const input = { patternId, elementKind: "edge" as const, hasQueue: true, values: { factor: "0.5" }, duration: 30 };
+      const plain = buildContingencyRequest(input);
+      expect(buildContingencyRequest({ ...input, backup: null })).toEqual(plain);
+      expect(buildContingencyRequest({ ...input, backup: undefined })).toEqual(plain);
+    }
+  });
+
+  it("clears the loss of the backup too, when the backup has one", () => {
+    const cleared = { type: "pattern", pattern: "clear" };
+    expect(buildContingencyRequest({ patternId: "clear", elementKind: "edge", hasQueue: true, backup })).toEqual({
+      ok: true,
+      confirmation: "Applied: Clear contingencies",
+      body: { drop_function: cleared, delay_function: cleared, corruption_functions: [cleared], backup: { drop_function: cleared } },
+    });
+    expect(buildContingencyRequest({ patternId: "clear", elementKind: "node", hasQueue: false, backup: backupWithoutLoss })).toEqual({
+      ok: true,
+      confirmation: "Applied: Clear contingencies",
+      body: { drop_function: cleared, corruption_functions: [cleared] },
+    });
+  });
+
+  it("builds the request of each direction of a link from what that direction has", () => {
+    const both = buildDirectionRequests(
+      { patternId: "router_outage_rerouted", elementKind: "edge", hasQueue: true, backup, duration: 60 },
+      { hasQueue: true, backup: null },
+    );
+    expect(both).toEqual({
+      ok: true,
+      body: { drop_function: failure("router_failure", { duration: 60 }) },
+      reverseBody: {
+        drop_function: failure("router_failure", { duration: 5 }),
+        delay_function: { type: "pattern", pattern: "latency", extra_delay: 0.05, duration: 60 },
+      },
+      confirmation: "Applied: Router outage (traffic rerouted), 60 s",
+    });
+
+    const reversed = buildDirectionRequests(
+      { patternId: "router_outage", elementKind: "edge", hasQueue: false, backup: null },
+      { hasQueue: false, backup },
+    );
+    expect(reversed).toEqual({
+      ok: true,
+      body: { drop_function: failure("router_failure") },
+      reverseBody: { drop_function: failure("router_failure"), backup: { drop_function: failure("router_failure") } },
+      confirmation: "Applied: Router outage (no backup path)",
+    });
+
+    const oneWay = buildDirectionRequests({ patternId: "router_outage", elementKind: "edge", hasQueue: false, backup }, null);
+    expect(oneWay.ok && oneWay.reverseBody).toBeNull();
+  });
+
+  it("says what the opposite direction lacks", () => {
+    expect(buildDirectionRequests(
+      { patternId: "router_outage_rerouted", elementKind: "edge", hasQueue: false, backup },
+      { hasQueue: false, backup: null },
+    )).toEqual({ ok: false, errors: { pattern: "Opposite direction: needs a queue on this element" } });
+
+    expect(buildDirectionRequests(
+      { patternId: "router_outage_rerouted", elementKind: "edge", hasQueue: false, backup, values: { switchover: "30" }, duration: 20 },
+      { hasQueue: true, backup: null },
+    )).toEqual({ ok: false, errors: { switchover: "Must not exceed the duration" } });
+  });
+
+  it("asks only for the fields that one of the directions uses", () => {
+    const names = (form: ReturnType<typeof contingencyForm>) => form?.parameters.map((spec) => spec.name);
+    const withBackup = contingencyForm("router_outage_rerouted", [{ hasQueue: true, backup }]);
+    expect(names(withBackup)).toEqual([]);
+    expect(withBackup?.help).toContain("backup path");
+    expect(withBackup?.note).toBeNull();
+
+    const without = contingencyForm("router_outage_rerouted", [{ hasQueue: true, backup: null }]);
+    expect(names(without)).toEqual(["switchover", "extra_delay", "factor", "recovery"]);
+    expect(without?.help).toBe(catalog.patterns.find((p) => p.id === "router_outage_rerouted")!.help);
+
+    const mixed = contingencyForm("router_outage_rerouted", [{ hasQueue: true, backup }, { hasQueue: true, backup: null }]);
+    expect(names(mixed)).toEqual(["switchover", "extra_delay", "factor", "recovery"]);
+    expect(mixed?.note).toBe("One direction has a backup path and the other has not: each is sent what it has.");
+
+    expect(contingencyForm("router_outage_rerouted", [{ hasQueue: true, backup }, { hasQueue: false, backup }])?.note).toBeNull();
+    expect(contingencyForm("unknown", [{ hasQueue: true, backup }])).toBeNull();
+  });
+});
+
 describe("catalog of contingencies", () => {
   it("gives every entry a distinct id, a help line and the kinds of element it applies to", () => {
     const ids = catalog.patterns.map((pattern) => pattern.id);
@@ -462,6 +597,19 @@ describe("catalog of contingencies", () => {
       }
     }
     expect(ids).toEqual(expect.arrayContaining(["pulsed_flood", "stall", "periodic_outage"]));
+  });
+
+  it("gives the form on an element with a backup path only fields of the contingency, and no delay pattern", () => {
+    const withBackup = catalog.patterns.filter((pattern) => pattern.withBackup);
+    expect(withBackup.map((pattern) => pattern.id).sort()).toEqual(["clear", "node_outage", "node_outage_backup", "router_outage", "router_outage_rerouted"]);
+    for (const pattern of withBackup) {
+      const variant = pattern.withBackup!;
+      for (const name of variant.parameters ?? []) expect(pattern.parameters.map((spec) => spec.name)).toContain(name);
+      for (const fn of variant.functions) {
+        if (pattern.id !== "clear") expect(fn.functionKey).toBe("drop_function");
+        for (const name of fn.parameters ?? []) expect(variant.parameters ?? []).toContain(name);
+      }
+    }
   });
 });
 

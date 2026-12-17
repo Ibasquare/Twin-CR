@@ -57,6 +57,24 @@ export interface ContingencyFunctionSpec {
   durationFrom?: string;
   /** The pattern is sent only when this parameter has the value (`equals`) or another one (`differsFrom`). */
   onlyWhen?: { parameter: string; equals?: number; differsFrom?: number };
+  /** The pattern is sent to the backup path of the element, under `"backup"`, not to its primary path. */
+  onBackup?: boolean;
+  /** The pattern is sent only when the backup path of the element has this function. */
+  onlyWhenBackupHas?: "delay_function" | "drop_function";
+}
+
+/**
+ * What a contingency becomes on an element with a backup path: a failure of the primary path is then a rerouted
+ * outage, which the element models itself, so the form asks for less.
+ */
+export interface BackupVariantSpec {
+  /** One line shown under the selector, in place of the contingency's. */
+  help?: string;
+  /** Names of the fields kept; all of them when absent. */
+  parameters?: string[];
+  functions: ContingencyFunctionSpec[];
+  /** Whether the element must have a queue; false when absent. */
+  requiresQueue?: boolean;
 }
 
 export interface ContingencyPatternSpec {
@@ -80,6 +98,8 @@ export interface ContingencyPatternSpec {
   parameters: ContingencyParamSpec[];
   /** Names of the sets of fields, shared between contingencies, that follow its own. */
   parameterSets?: string[];
+  /** What it becomes on an element with a backup path; the same as without when absent. */
+  withBackup?: BackupVariantSpec;
 }
 
 export interface ContingencyCatalog {

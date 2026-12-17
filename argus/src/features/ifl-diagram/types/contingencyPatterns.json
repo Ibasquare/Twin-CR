@@ -65,7 +65,14 @@
                     "parameters": ["factor", "extra_delay", "recovery"],
                     "onlyWhen": { "parameter": "factor", "differsFrom": 1 }
                 }
-            ]
+            ],
+            "withBackup": {
+                "help": "A router or a line under this link is down: messages are lost during the switchover, then take the backup path of the link until the primary path is back.",
+                "parameters": [],
+                "functions": [
+                    { "functionKey": "drop_function", "pattern": "router_failure" }
+                ]
+            }
         },
         {
             "id": "router_outage",
@@ -75,7 +82,14 @@
             "functionKey": "drop_function",
             "elementKinds": ["edge"],
             "bothDirections": true,
-            "parameters": []
+            "parameters": [],
+            "withBackup": {
+                "help": "A router or a line under this link is down, and its backup path as well: every message is lost.",
+                "functions": [
+                    { "functionKey": "drop_function", "pattern": "router_failure" },
+                    { "functionKey": "drop_function", "pattern": "router_failure", "onBackup": true }
+                ]
+            }
         },
         {
             "id": "node_outage",
@@ -84,7 +98,14 @@
             "pattern": "node_failure",
             "functionKey": "drop_function",
             "elementKinds": ["node"],
-            "parameters": []
+            "parameters": [],
+            "withBackup": {
+                "help": "This node is down, and its backup path as well: every message through it is lost.",
+                "functions": [
+                    { "functionKey": "drop_function", "pattern": "node_failure" },
+                    { "functionKey": "drop_function", "pattern": "node_failure", "onBackup": true }
+                ]
+            }
         },
         {
             "id": "node_outage_backup",
@@ -100,7 +121,14 @@
             "functions": [
                 { "functionKey": "drop_function", "pattern": "node_failure", "durationFrom": "switchover" },
                 { "functionKey": "delay_function", "pattern": "latency", "parameters": ["extra_delay", "recovery"] }
-            ]
+            ],
+            "withBackup": {
+                "help": "This node is down: messages are lost during the switchover, then take the backup path of the node until the primary path is back.",
+                "parameters": [],
+                "functions": [
+                    { "functionKey": "drop_function", "pattern": "node_failure" }
+                ]
+            }
         },
         {
             "id": "flapping",
@@ -356,7 +384,14 @@
             "functions": [
                 { "functionKey": "drop_function", "pattern": "clear" },
                 { "functionKey": "corruption_functions", "pattern": "clear" }
-            ]
+            ],
+            "withBackup": {
+                "functions": [
+                    { "functionKey": "drop_function", "pattern": "clear" },
+                    { "functionKey": "corruption_functions", "pattern": "clear" },
+                    { "functionKey": "drop_function", "pattern": "clear", "onBackup": true, "onlyWhenBackupHas": "drop_function" }
+                ]
+            }
         }
     ],
     "bothDirectionsLabel": "Both directions"

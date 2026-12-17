@@ -77,3 +77,26 @@ export function characteristicsSaveBody(
   }
   return body;
 }
+
+/** The backup path of an element, as its characteristics give it back. Not edited from the card: Save never sends it. */
+export interface BackupPath {
+  /** Seconds during which messages are lost before the backup carries them; null when not a number. */
+  switchover: number | null;
+  delay_function: Record<string, unknown> | null;
+  drop_function: Record<string, unknown> | null;
+}
+
+function described(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length > 0
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** The backup path in the characteristics of an element; null on an element without one. */
+export function backupOf(characteristics: Record<string, unknown>): BackupPath | null {
+  const backup = characteristics.backup;
+  if (typeof backup !== "object" || backup === null || Array.isArray(backup)) return null;
+  const block = backup as Record<string, unknown>;
+  const switchover = typeof block.switchover === "number" && Number.isFinite(block.switchover) ? block.switchover : null;
+  return { switchover, delay_function: described(block.delay_function), drop_function: described(block.drop_function) };
+}

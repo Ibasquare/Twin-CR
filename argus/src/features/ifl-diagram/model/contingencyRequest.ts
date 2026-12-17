@@ -15,10 +15,18 @@ import {
   type NumberBound,
 } from "../types/contingencyPatterns";
 
-export interface ContingencyRequestInput {
+type Json = Record<string, unknown>;
+
+/** What the request for one element, or one direction of a link, depends on. */
+export interface DirectionInfo {
+  hasQueue: boolean;
+  /** The backup path as the characteristics of the element give it back; absent or null when it has none. */
+  backup?: Json | null;
+}
+
+export interface ContingencyRequestInput extends DirectionInfo {
   patternId: string;
   elementKind: ElementKind;
-  hasQueue: boolean;
   /** Raw field values. A missing key uses the default from the catalog. */
   values?: Record<string, unknown>;
   delay?: unknown;
@@ -28,6 +36,56 @@ export interface ContingencyRequestInput {
 export type ContingencyRequestResult =
   | { ok: true; body: Record<string, unknown>; confirmation: string }
   | { ok: false; errors: Record<string, string> };
+
+export type DirectionRequestsResult =
+  | { ok: true; body: Record<string, unknown>; reverseBody: Record<string, unknown> | null; confirmation: string }
+  | { ok: false; errors: Record<string, string> };
+
+export interface ContingencyForm {
+  help: string;
+  /** The fields that at least one of the elements the request goes to uses, in the order of the catalog. */
+  parameters: ContingencyParamSpec[];
+  /** Said when the two directions of a link are not sent the same contingency. */
+  note: string | null;
+}
+
+const MIXED_DIRECTIONS = "One direction has a backup path and the other has not: each is sent what it has.";
+
+function isObject(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasFunction(backup: Json, key: string): boolean {
+  const fn = backup[key];
+  return isObject(fn) && Object.keys(fn).length > 0;
+}
+
+/** The contingency as it applies to an element with the given backup path, or without one. */
+export function variantOf(pattern: ContingencyPatternSpec, backup: Json | null | undefined): ContingencyPatternSpec {
+  const variant = pattern.withBackup;
+  if (!variant || !isObject(backup)) return pattern;
+  const kept = variant.parameters;
+  return {
+    ...pattern,
+    help: variant.help ?? pattern.help,
+    pattern: undefined,
+    functionKey: undefined,
+    functions: variant.functions.filter((fn) => !fn.onlyWhenBackupHas || hasFunction(backup, fn.onlyWhenBackupHas)),
+    parameters: kept === undefined ? pattern.parameters : pattern.parameters.filter((spec) => kept.includes(spec.name)),
+    requiresQueue: variant.requiresQueue ?? false,
+  };
+}
+
+/** What the form of a contingency asks for, when it is sent to these elements (one, or both directions of a link). */
+export function contingencyForm(patternId: string, directions: DirectionInfo[]): ContingencyForm | null {
+  const pattern = catalog.patterns.find((item) => item.id === patternId);
+  if (!pattern || directions.length === 0) return null;
+  const variants = directions.map((direction) => variantOf(pattern, direction.backup));
+  const used = (spec: ContingencyParamSpec) => variants.some((variant) => variant.parameters.some((item) => item.name === spec.name));
+  const withBackup = directions.map((direction) => isObject(direction.backup));
+  const mixed = pattern.withBackup !== undefined && withBackup.some(Boolean) && !withBackup.every(Boolean);
+  return { help: variants[0].help, parameters: pattern.parameters.filter(used), note: mixed ? MIXED_DIRECTIONS : null };
+}
 
 interface ResolvedNumber {
   omit: boolean;
@@ -141,8 +199,9 @@ function confirmationOf(label: string, duration: number | undefined): string {
 
 /** Build the set-characteristics body for one contingency, or the field errors. */
 export function buildContingencyRequest(input: ContingencyRequestInput): ContingencyRequestResult {
-  const pattern: ContingencyPatternSpec | undefined = catalog.patterns.find((item) => item.id === input.patternId);
-  if (!pattern) return { ok: false, errors: { pattern: "Unknown contingency" } };
+  const found: ContingencyPatternSpec | undefined = catalog.patterns.find((item) => item.id === input.patternId);
+  if (!found) return { ok: false, errors: { pattern: "Unknown contingency" } };
+  const pattern = variantOf(found, input.backup);
   if (!pattern.elementKinds.includes(input.elementKind)) {
     return { ok: false, errors: { pattern: "Not available for this element" } };
   }
@@ -198,6 +257,11 @@ export function buildContingencyRequest(input: ContingencyRequestInput): Conting
     if (delay && !delay.omit && delay.value !== undefined) fn.delay = delay.value;
     const own = spec.durationFrom ? numberOf(spec.durationFrom) : sentDuration;
     if (own !== undefined) fn.duration = own;
+    if (spec.onBackup) {
+      // The same keys as on the primary path, inside the backup path of the element
+      body.backup = { ...(body.backup as Json | undefined), [spec.functionKey]: fn };
+      continue;
+    }
     if (spec.functionKey === "corruption_functions") {
       // An entry of the list: laid over the corruption functions of the element, which the list leaves as they are
       body.corruption_functions = [...((body.corruption_functions as unknown[] | undefined) ?? []), fn];
@@ -207,4 +271,22 @@ export function buildContingencyRequest(input: ContingencyRequestInput): Conting
     if (pattern.alsoDelayWhenQueue && input.hasQueue) body.delay_function = { ...fn };
   }
   return { ok: true, body, confirmation: confirmationOf(pattern.label, sentDuration) };
+}
+
+/**
+ * The request of an element and, for the opposite direction of a link, that of the opposite direction, each built
+ * from what its direction has (queue, backup path) with the same fields. `reverse` null: one direction only.
+ */
+export function buildDirectionRequests(input: ContingencyRequestInput, reverse: DirectionInfo | null): DirectionRequestsResult {
+  const forward = buildContingencyRequest(input);
+  const opposite = reverse ? buildContingencyRequest({ ...input, hasQueue: reverse.hasQueue, backup: reverse.backup }) : null;
+  const errors: Record<string, string> = forward.ok ? {} : { ...forward.errors };
+  if (opposite && !opposite.ok) {
+    for (const [name, message] of Object.entries(opposite.errors)) {
+      if (name in errors) continue;
+      errors[name] = name === "pattern" ? `Opposite direction: ${message}` : message;
+    }
+  }
+  if (!forward.ok || (opposite && !opposite.ok)) return { ok: false, errors };
+  return { ok: true, body: forward.body, reverseBody: opposite?.ok ? opposite.body : null, confirmation: forward.confirmation };
 }
