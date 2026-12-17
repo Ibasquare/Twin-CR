@@ -10,7 +10,7 @@ import { Component, createEffect, createSignal, For, on, onMount, Show } from "s
 import { FunctionEditor } from "./FunctionEditor";
 import { ContingencySection } from "./ContingencySection";
 import { ElementStateSection } from "./ElementStateSection";
-import { changesCharacteristics, type DirectionInfo } from "../model/contingencyRequest";
+import { changesCharacteristics, type DirectionInfo, type DirectionRead } from "../model/contingencyRequest";
 import { PickInfo } from "../types";
 import { backendGet, backendPost } from "@/services/backend";
 import { useIflContext } from "../hooks/useIflContext";
@@ -258,8 +258,8 @@ export const IflCharacteristics: Component<Props> = (props) => {
     setRevision((value) => value + 1);
   }
 
-  // A contingency on both directions of a link sends each one what it has: its queue, its backup path. When the
-  // opposite direction cannot be read, the contingency section takes it as this one.
+  // What the opposite direction of a link has, for the form of a contingency; the requests themselves are built from
+  // the reading made at the time of Apply (readDirections).
   async function loadReverse() {
     const url = reverseGetUrl();
     if (!url) return;
@@ -301,10 +301,34 @@ export const IflCharacteristics: Component<Props> = (props) => {
     }
   }
 
+  // The characteristics as they are when the contingency is applied; the change to wait for is from this reading.
+  let readAtAction: string | null = null;
+
+  async function readDirection(url: string): Promise<{ read: DirectionRead; raw: string | null }> {
+    try {
+      const data = await backendGet<Characteristics>(url);
+      return { read: { ok: true, has: directionOf(data) }, raw: JSON.stringify(data) };
+    } catch (cause) {
+      return { read: { ok: false, reason: errorMessage(cause) }, raw: null };
+    }
+  }
+
+  // Read just before Apply what each direction the command goes to has: a backup removed, added or failed since the
+  // card opened changes what the orchestrator accepts.
+  async function readDirections(bothDirections: boolean): Promise<{ here: DirectionRead; reverse: DirectionRead | null }> {
+    const reverseUrl = bothDirections ? reverseGetUrl() : null;
+    const [here, reverse] = await Promise.all([readDirection(getUrl()), reverseUrl ? readDirection(reverseUrl) : Promise.resolve(null)]);
+    readAtAction = here.raw;
+    // The form follows what the opposite direction has now
+    if (reverse?.read.ok) setReverse(reverse.read.has);
+    return { here: here.read, reverse: reverse?.read ?? null };
+  }
+
   // The orchestrator answers a live command once it is validated and applies it at its next simulation event:
   // the element is read again until the change shows, for a few seconds at most.
   async function applyContingency(body: Record<string, unknown>, reverseBody: Record<string, unknown> | null) {
-    const before = lastRead;
+    const before = readAtAction ?? lastRead;
+    readAtAction = null;
     await backendPost(setUrl(), body);
     const reverseUrl = reverseBody ? reverseSetUrl() : null;
     try {
@@ -385,6 +409,7 @@ export const IflCharacteristics: Component<Props> = (props) => {
             hasQueue={loaded().delay_function?.type === "queue"}
             backup={backup()}
             reverse={reverse()}
+            readDirections={readDirections}
             post={applyContingency}
           />
         </Show>

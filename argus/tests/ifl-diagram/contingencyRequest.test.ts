@@ -12,6 +12,8 @@ import {
   buildContingencyRequest,
   buildDirectionRequests,
   contingencyForm,
+  requestsAtAction,
+  type DirectionRead,
 } from "@/features/ifl-diagram/model/contingencyRequest";
 import { catalog } from "@/features/ifl-diagram/types/contingencyPatterns";
 import { failureText } from "@/services/backend/failureText";
@@ -505,14 +507,23 @@ describe("contingencies on an element with a backup path", () => {
     }
   });
 
-  it("clears the loss of the backup too, when the backup has one", () => {
+  it("clears the loss of the backup too, whatever the backup had when last read", () => {
     const cleared = { type: "pattern", pattern: "clear" };
     expect(buildContingencyRequest({ patternId: "clear", elementKind: "edge", hasQueue: true, backup })).toEqual({
       ok: true,
       confirmation: "Applied: Clear contingencies",
       body: { drop_function: cleared, delay_function: cleared, corruption_functions: [cleared], backup: { drop_function: cleared } },
     });
-    expect(buildContingencyRequest({ patternId: "clear", elementKind: "node", hasQueue: false, backup: backupWithoutLoss })).toEqual({
+    // A failure laid on a backup without a loss of its own since the last reading is cleared as well
+    for (const had of [backupWithoutLoss, { switchover: 5, drop_function: {} }]) {
+      expect(buildContingencyRequest({ patternId: "clear", elementKind: "node", hasQueue: false, backup: had })).toEqual({
+        ok: true,
+        confirmation: "Applied: Clear contingencies",
+        body: { drop_function: cleared, corruption_functions: [cleared], backup: { drop_function: cleared } },
+      });
+    }
+    // No backup: no backup key, which the orchestrator would refuse with the whole command
+    expect(buildContingencyRequest({ patternId: "clear", elementKind: "node", hasQueue: false, backup: null })).toEqual({
       ok: true,
       confirmation: "Applied: Clear contingencies",
       body: { drop_function: cleared, corruption_functions: [cleared] },
@@ -578,6 +589,116 @@ describe("contingencies on an element with a backup path", () => {
 
     expect(contingencyForm("router_outage_rerouted", [{ hasQueue: true, backup }, { hasQueue: false, backup }])?.note).toBeNull();
     expect(contingencyForm("unknown", [{ hasQueue: true, backup }])).toBeNull();
+  });
+});
+
+describe("requests built from what each direction has at the time of the action", () => {
+  const backup = { switchover: 5 };
+  const cleared = { type: "pattern", pattern: "clear" };
+  const failure = (pattern: string, timing: Record<string, number> = {}) => ({ type: "pattern", pattern, ...timing });
+  const read = (hasQueue: boolean, withBackup: Record<string, unknown> | null): DirectionRead => ({ ok: true, has: { hasQueue, backup: withBackup } });
+  const unread: DirectionRead = { ok: false, reason: "HTTP 500: no such link" };
+
+  it("sends no backup key to an element whose backup was removed since the card opened", () => {
+    // The card opened on an element with a backup; it has none any more
+    for (const patternId of ["clear", "router_outage"]) {
+      const result = requestsAtAction({ patternId, elementKind: "edge" }, read(false, null), null);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.body).not.toHaveProperty("backup");
+    }
+    const node = requestsAtAction({ patternId: "node_outage", elementKind: "node" }, read(false, null), null);
+    expect(node).toEqual({ ok: true, body: { drop_function: failure("node_failure") }, reverseBody: null, confirmation: "Applied: Node outage (no backup)", note: null });
+  });
+
+  it("sends the backup clear to an element whose backup appeared since the card opened", () => {
+    expect(requestsAtAction({ patternId: "clear", elementKind: "node" }, read(false, backup), null)).toEqual({
+      ok: true,
+      body: { drop_function: cleared, corruption_functions: [cleared], backup: { drop_function: cleared } },
+      reverseBody: null,
+      confirmation: "Applied: Clear contingencies",
+      note: null,
+    });
+  });
+
+  it("builds each direction of a link from its own fresh reading", () => {
+    // This direction has no backup, the opposite one has: the opposite one's backup gets the failure and the clear
+    expect(requestsAtAction({ patternId: "router_outage", elementKind: "edge", duration: 20 }, read(false, null), read(false, backup))).toEqual({
+      ok: true,
+      body: { drop_function: failure("router_failure", { duration: 20 }) },
+      reverseBody: { drop_function: failure("router_failure", { duration: 20 }), backup: { drop_function: failure("router_failure", { duration: 20 }) } },
+      confirmation: "Applied: Router outage (no backup path), 20 s, both directions",
+      note: null,
+    });
+    expect(requestsAtAction({ patternId: "clear", elementKind: "edge" }, read(false, null), read(false, backup))).toEqual({
+      ok: true,
+      body: { drop_function: cleared, corruption_functions: [cleared] },
+      reverseBody: { drop_function: cleared, corruption_functions: [cleared], backup: { drop_function: cleared } },
+      confirmation: "Applied: Clear contingencies, both directions",
+      note: null,
+    });
+    // The mirror case: the opposite direction has none, so it is sent no backup key
+    const mirror = requestsAtAction({ patternId: "clear", elementKind: "edge" }, read(false, backup), read(false, null));
+    expect(mirror.ok && mirror.reverseBody).toEqual({ drop_function: cleared, corruption_functions: [cleared] });
+  });
+
+  it("sends nothing to an opposite direction it could not read, and says so", () => {
+    expect(requestsAtAction({ patternId: "clear", elementKind: "edge" }, read(false, backup), unread)).toEqual({
+      ok: true,
+      body: { drop_function: cleared, corruption_functions: [cleared], backup: { drop_function: cleared } },
+      reverseBody: null,
+      confirmation: "Applied: Clear contingencies",
+      note: "Applied in this direction only. The opposite direction could not be read: HTTP 500: no such link",
+    });
+  });
+
+  it("sends nothing at all when this element could not be read", () => {
+    expect(requestsAtAction({ patternId: "clear", elementKind: "edge" }, unread, read(false, null))).toEqual({
+      ok: false,
+      message: "Not applied. This element could not be read: HTTP 500: no such link",
+    });
+    expect(requestsAtAction({ patternId: "node_outage", elementKind: "node" }, unread, null)).toEqual({
+      ok: false,
+      message: "Not applied. This element could not be read: HTTP 500: no such link",
+    });
+  });
+
+  it("sends nothing when what a direction has now does not allow the contingency, and says why", () => {
+    expect(requestsAtAction({ patternId: "ddos", elementKind: "edge" }, read(true, null), read(false, null))).toEqual({
+      ok: false,
+      message: "Not applied. Opposite direction: needs a queue on this element",
+    });
+    expect(requestsAtAction({ patternId: "ddos", elementKind: "edge" }, read(false, null), null)).toEqual({
+      ok: false,
+      message: "Not applied. Needs a queue on this element",
+    });
+  });
+});
+
+describe("both directions of a link without a backup path", () => {
+  // The opposite direction is sent what it has: when the two directions differ, this is not the body of this one
+  it("blocks a queue contingency when the opposite direction has no queue", () => {
+    for (const patternId of ["ddos", "stall", "router_outage_rerouted"]) {
+      const result = buildDirectionRequests({ patternId, elementKind: "edge", hasQueue: true, backup: null, duration: 10 }, { hasQueue: false, backup: null });
+      expect(result).toEqual({ ok: false, errors: { pattern: "Opposite direction: needs a queue on this element" } });
+    }
+  });
+
+  it("clears the delay of the opposite direction exactly when it has a queue", () => {
+    const cleared = { type: "pattern", pattern: "clear" };
+    const toQueue = buildDirectionRequests({ patternId: "clear", elementKind: "edge", hasQueue: false, backup: null }, { hasQueue: true, backup: null });
+    expect(toQueue).toEqual({
+      ok: true,
+      body: { drop_function: cleared, corruption_functions: [cleared] },
+      reverseBody: { drop_function: cleared, delay_function: cleared, corruption_functions: [cleared] },
+      confirmation: "Applied: Clear contingencies",
+    });
+    const toPlain = buildDirectionRequests({ patternId: "clear", elementKind: "edge", hasQueue: true, backup: null }, { hasQueue: false, backup: null });
+    expect(toPlain).toEqual({
+      ok: true,
+      body: { drop_function: cleared, delay_function: cleared, corruption_functions: [cleared] },
+      reverseBody: { drop_function: cleared, corruption_functions: [cleared] },
+      confirmation: "Applied: Clear contingencies",
+    });
   });
 });
 

@@ -55,11 +55,6 @@ function isObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasFunction(backup: Json, key: string): boolean {
-  const fn = backup[key];
-  return isObject(fn) && Object.keys(fn).length > 0;
-}
-
 /** The contingency as it applies to an element with the given backup path, or without one. */
 export function variantOf(pattern: ContingencyPatternSpec, backup: Json | null | undefined): ContingencyPatternSpec {
   const variant = pattern.withBackup;
@@ -70,7 +65,7 @@ export function variantOf(pattern: ContingencyPatternSpec, backup: Json | null |
     help: variant.help ?? pattern.help,
     pattern: undefined,
     functionKey: undefined,
-    functions: variant.functions.filter((fn) => !fn.onlyWhenBackupHas || hasFunction(backup, fn.onlyWhenBackupHas)),
+    functions: variant.functions,
     parameters: kept === undefined ? pattern.parameters : pattern.parameters.filter((spec) => kept.includes(spec.name)),
     requiresQueue: variant.requiresQueue ?? false,
   };
@@ -289,4 +284,46 @@ export function buildDirectionRequests(input: ContingencyRequestInput, reverse: 
   }
   if (!forward.ok || (opposite && !opposite.ok)) return { ok: false, errors };
   return { ok: true, body: forward.body, reverseBody: opposite?.ok ? opposite.body : null, confirmation: forward.confirmation };
+}
+
+/** What the card read of one direction just before sending: what it has, or why it could not be read. */
+export type DirectionRead = { ok: true; has: DirectionInfo } | { ok: false; reason: string };
+
+export type ActionRequests =
+  | { ok: true; body: Json; reverseBody: Json | null; confirmation: string; note: string | null }
+  | { ok: false; message: string };
+
+function errorsText(errors: Record<string, string>): string {
+  const labelOf = (name: string) =>
+    catalog.patterns.flatMap((pattern) => pattern.parameters).find((spec) => spec.name === name)?.label ??
+    (name === "delay" ? catalog.timing.delay.label : name === "duration" ? catalog.timing.duration.label : name);
+  return Object.entries(errors)
+    .map(([name, message]) => (name === "pattern" ? message.charAt(0).toUpperCase() + message.slice(1) : `${labelOf(name)}: ${message}`))
+    .join("; ");
+}
+
+/**
+ * The requests of Apply, built from what each direction the command goes to has when the card reads it just before
+ * sending, not from what it had when the card opened: a backup removed or added since, or a failure laid on it,
+ * changes what the orchestrator accepts. A direction that could not be read is sent nothing: this element, and the
+ * command is not sent at all; the opposite direction of a link, and this direction alone is sent, with a note.
+ * `reverse` null: one direction only.
+ */
+export function requestsAtAction(
+  input: Omit<ContingencyRequestInput, "hasQueue" | "backup">,
+  here: DirectionRead,
+  reverse: DirectionRead | null,
+): ActionRequests {
+  if (!here.ok) return { ok: false, message: `Not applied. This element could not be read: ${here.reason}` };
+  const opposite = reverse?.ok ? reverse.has : null;
+  const result = buildDirectionRequests({ ...input, ...here.has }, opposite);
+  if (!result.ok) return { ok: false, message: `Not applied. ${errorsText(result.errors)}` };
+  const note = reverse && !reverse.ok ? `Applied in this direction only. The opposite direction could not be read: ${reverse.reason}` : null;
+  return {
+    ok: true,
+    body: result.body,
+    reverseBody: result.reverseBody,
+    confirmation: result.reverseBody ? `${result.confirmation}, both directions` : result.confirmation,
+    note,
+  };
 }

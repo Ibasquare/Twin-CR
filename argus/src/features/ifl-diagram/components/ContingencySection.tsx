@@ -11,8 +11,10 @@ import { useIflContext } from "../hooks/useIflContext";
 import {
   buildDirectionRequests,
   contingencyForm,
+  requestsAtAction,
   variantOf,
   type DirectionInfo,
+  type DirectionRead,
 } from "../model/contingencyRequest";
 import {
   catalog,
@@ -27,8 +29,13 @@ interface Props {
   hasQueue: boolean;
   /** The backup path of the element as its characteristics give it back; null when it has none. */
   backup: Record<string, unknown> | null;
-  /** What the opposite direction of a link has; null for a node, or when it could not be read (taken as this one). */
+  /**
+   * What the opposite direction of a link had when the card read it; null for a node, or when it could not be read
+   * (the form then takes it as this one). Only the form depends on it: Apply reads both directions again.
+   */
   reverse: DirectionInfo | null;
+  /** Reads, at the time of Apply, what this element has and, when asked, the opposite direction of the link. */
+  readDirections: (bothDirections: boolean) => Promise<{ here: DirectionRead; reverse: DirectionRead | null }>;
   /** Sends the body to the element, and `reverseBody` to the opposite direction of the link when there is one. */
   post: (body: Record<string, unknown>, reverseBody: Record<string, unknown> | null) => Promise<void>;
 }
@@ -66,7 +73,8 @@ export const ContingencySection: Component<Props> = (props) => {
 
   const both = () => props.elementKind === "edge" && bothDirections();
   const here = (): DirectionInfo => ({ hasQueue: props.hasQueue, backup: props.backup });
-  // Each direction of a link is sent what it has; an opposite direction that could not be read is taken as this one
+  // The form shows what each direction had when the card read it, an unread opposite direction taken as this one;
+  // Apply builds the requests from a new reading of both
   const opposite = (): DirectionInfo | null => (both() ? props.reverse ?? here() : null);
   const form = () => contingencyForm(patternId(), opposite() ? [here(), opposite()!] : [here()]);
 
@@ -109,13 +117,25 @@ export const ContingencySection: Component<Props> = (props) => {
   }
 
   async function apply() {
-    const result = draft();
-    if (!result || !result.ok) return;
+    const id = patternId();
+    if (!id || draft()?.ok !== true) return;
     setPosting(true);
     setFailure(null);
+    setConfirmation(null);
     try {
+      const read = await props.readDirections(both());
+      const result = requestsAtAction(
+        { patternId: id, elementKind: props.elementKind, values: values(), delay: delay(), duration: duration() },
+        read.here,
+        read.reverse,
+      );
+      if (!result.ok) {
+        setFailure(result.message);
+        return;
+      }
       await props.post(result.body, result.reverseBody);
-      setConfirmation(result.reverseBody ? `${result.confirmation}, both directions` : result.confirmation);
+      if (result.note) setFailure(result.note);
+      else setConfirmation(result.confirmation);
     } catch (error) {
       setConfirmation(null);
       setFailure(error instanceof Error && error.message ? error.message : String(error));

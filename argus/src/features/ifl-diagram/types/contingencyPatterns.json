@@ -389,7 +389,7 @@
                 "functions": [
                     { "functionKey": "drop_function", "pattern": "clear" },
                     { "functionKey": "corruption_functions", "pattern": "clear" },
-                    { "functionKey": "drop_function", "pattern": "clear", "onBackup": true, "onlyWhenBackupHas": "drop_function" }
+                    { "functionKey": "drop_function", "pattern": "clear", "onBackup": true }
                 ]
             }
         }

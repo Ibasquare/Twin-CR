@@ -59,8 +59,6 @@ export interface ContingencyFunctionSpec {
   onlyWhen?: { parameter: string; equals?: number; differsFrom?: number };
   /** The pattern is sent to the backup path of the element, under `"backup"`, not to its primary path. */
   onBackup?: boolean;
-  /** The pattern is sent only when the backup path of the element has this function. */
-  onlyWhenBackupHas?: "delay_function" | "drop_function";
 }
 
 /**
