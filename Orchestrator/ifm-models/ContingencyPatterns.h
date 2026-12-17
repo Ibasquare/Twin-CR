@@ -79,7 +79,8 @@ co-simulation of power systems.
  *                  reconverges, a link that renegotiates).
  *   clear          ends every delay pattern on the element: the queue gets back the parameters they changed and
  *                  keeps its messages. A stall ends at that instant: the servers work again, and the messages held
- *                  for the stall leave from then on, in the order they had on each server (QueueDelay::release(),
+ *                  for the stall leave from then on, at the times the queue gives them when it schedules again, with
+ *                  the stall ended there, what it saw since the stall was brought (QueueDelay::setHolding(),
  *                  CommunicationElement).
  *
  * Patterns that act on different parameters of the queue combine: a flood (ddos or pulsed_flood, on the background
