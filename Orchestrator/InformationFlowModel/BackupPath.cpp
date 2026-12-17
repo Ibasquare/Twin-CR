@@ -39,6 +39,10 @@ namespace {
 std::shared_ptr<DropFunction> copyOf(const std::shared_ptr<DropFunction>& function) {
     std::shared_ptr<DropFunction> copy;
     std::stringstream data(std::ios::in | std::ios::out | std::ios::binary);
+    struct InMemory {
+        InMemory() { copying_in_memory = true; }
+        ~InMemory() { copying_in_memory = false; }
+    } in_memory;
     {
         ser20::BinaryOutputArchive out(data);
         out(function);

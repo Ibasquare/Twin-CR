@@ -9,6 +9,7 @@ co-simulation of power systems.
 #ifndef SERIALISATION_HELPER_H
 #define SERIALISATION_HELPER_H
 
+#include "InMemoryCopy.h"
 #include "Tase2.h"
 
 #include <graaflib/graph.h>
@@ -44,6 +45,7 @@ namespace ser20 {
 // Serialisation of mt19937
 template <class Archive>
 void save(Archive& ar, const std::mt19937& rng) {
+    if (ifm::copyEngineInMemory(ar, const_cast<std::mt19937&>(rng))) return;
     std::ostringstream oss;
     oss << rng;
     std::string state = oss.str();
@@ -52,6 +54,7 @@ void save(Archive& ar, const std::mt19937& rng) {
 
 template <class Archive>
 void load(Archive& ar, std::mt19937& rng) {
+    if (ifm::copyEngineInMemory(ar, rng)) return;
     std::string state;
     ar(state);
     std::istringstream iss(state);

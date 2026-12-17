@@ -1228,3 +1228,32 @@ TEST_F(BackupPaths, SweepOfRandomCommandsAgainstTheReference) {
     EXPECT_GT(checked_backup, 1000);
     EXPECT_GT(checked_messages, 10000);
 }
+
+// The next change of availability is found on a copy of the drop function, random engines included: it must be the
+// change the function itself makes, with the draws the function itself makes. Two random outage processes combined:
+// a transition of one while the other is down changes nothing, so the copy draws past it.
+TEST(BackupPathCopies, TheNextChangeFoundOnACopyIsTheChangeOfTheFunction) {
+    const nlohmann::json process = {{"type", "outage_repair"},
+                                    {"up_duration", {{"type", "exponential"}, {"mean", 3.0}}},
+                                    {"down_duration", {{"type", "exponential"}, {"mean", 2.0}}}};
+    const nlohmann::json config = {{"type", "combined"}, {"functions", {process, process}}};
+    int changes = 0;
+    for (uint64_t seed = 1; seed <= 20; seed++) {
+        auto original = ifm::DropFunctionRegistry::get().create(config, {seed, 0.0});
+        bool up = original->availableAt(0.0);
+        double now = 0.0;
+        for (int step = 0; step < 30; step++) {
+            const double expected = ifm::nextAvailabilityChange(original, now, up);
+            ASSERT_FALSE(ifm::copying_in_memory);
+            ASSERT_TRUE(std::isfinite(expected));
+            // The function itself, walked from transition to transition up to its change
+            double t = original->nextAvailabilityTransition(now);
+            while (original->availableAt(t) == up) t = original->nextAvailabilityTransition(t);
+            ASSERT_EQ(t, expected) << "seed " << seed << " step " << step;
+            up = !up;
+            now = t;
+            changes++;
+        }
+    }
+    EXPECT_EQ(changes, 600);
+}

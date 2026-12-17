@@ -27,6 +27,7 @@ co-simulation of power systems.
  *  - all state, including RNG state, is serialisable so that a dump can be replayed bit for bit.
  */
 
+#include "InMemoryCopy.h"
 #include "Seeding.h"
 
 #include <nlohmann/json.hpp>
@@ -55,6 +56,7 @@ using Rng = std::mt19937_64;
 /** Serialise a standard RNG through its stream operators (exact state, implementation-defined text). */
 template <class Archive, class Engine>
 void saveEngine(Archive& ar, const Engine& rng) {
+    if (ifm::copyEngineInMemory(ar, const_cast<Engine&>(rng))) return;  // a copy in memory: the raw bytes
     std::ostringstream oss;
     oss << rng;
     std::string state = oss.str();
@@ -63,6 +65,7 @@ void saveEngine(Archive& ar, const Engine& rng) {
 
 template <class Archive, class Engine>
 void loadEngine(Archive& ar, Engine& rng) {
+    if (ifm::copyEngineInMemory(ar, rng)) return;
     std::string state;
     ar(state);
     std::istringstream iss(state);
