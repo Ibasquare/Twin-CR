@@ -611,7 +611,11 @@ when it leaves. `clear` ends a stall at once and the servers work again from tha
 stall sent during the stall, or a `clear` of the whole network, moves the end in the same way. The held messages then
 keep their order on each server and the work ahead of each one keeps its place; each one waits less (or more) by the
 seconds of stall taken away (or added) before it reaches the queue, and leaves no earlier than its own service after
-the previous one. None leaves before it reaches the element, nor before its own service is done. Within these rules
+the previous one. One that reaches the element after the command waits for the flood (`ddos`, `pulsed_flood`) as the
+command left it. None leaves before it reaches the element, nor before its own service is done. A message that is
+not held and reaches the queue after the command is placed around the places the held messages had before it, and
+can leave away from where a stall with that end from the start would put it (by one service in the tests; no bound is
+claimed). Within these rules
 the messages leave in order of time, held or not: a held message that reaches the element after the `clear` leaves
 after those that the element served before it. When a held message leaves, the integrity functions of the element
 act on it as they are at that time, and it goes on along its path. If the `delay_function` of the element is replaced
