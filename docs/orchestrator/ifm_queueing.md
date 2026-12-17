@@ -312,18 +312,18 @@ left, then goes back to its steady state and keeps nothing of the pause.
   earlier than the latest send time the queue has seen. A message that has arrived by then (one step of the fluid
   integration before, with a background: the backlog is integrated on its grid up to one step past the instant
   asked) has met the servers in a clock that no later command changes: its place in the schedules, the work ahead of
-  it, its service and the decision to lose it are those of a second pass, and only the instant at which its work ends
-  can move. Once the log has 256 entries, the queue folds into the copy the run at the head of the log that has
-  arrived: the whole log by copying the queue as it is, a part of it by putting the copy back and scheduling that
-  part again, then the rest, which gives the queue back as it was (tested byte for byte on eleven queues). A held
-  message folded into the copy stays movable: a command that moves the pauses gives it the end of its work from its
-  work after the command. A part is folded when it is half of the log or more, else the next try waits for twice the
-  length. The log thus stays under 256 entries when the messages arrive as they are sent and under 8192 with messages
-  on their way; one second pass takes about 0.5 ms at most. When more than 4096 entries of the log have not arrived
-  at a fold, the queue gives up: the held messages get their times for good, a later command moves neither them nor
-  the work of the messages then on their way, and `state()` counts it as `held_given_for_good`. Nothing is folded
-  after a message reached the queue without going through the log (in its steady state: a second pass would not come
-  out the same), nor while the arrivals run more than `history_window` ahead of the send times.
+  it, its service and the decision to lose it are those of a second pass, and only the instant at which its work
+  ends can move. Once the log has 256 entries, the queue folds into the copy the run at the head of the log that has
+  arrived, by putting the copy back and scheduling that run again, then the rest, which gives the queue back as it
+  was (tested byte for byte on eleven queues). A held message folded into the copy stays movable: a command that
+  moves the pauses gives it the end of its work from its work after the command. A part is folded when it is half of
+  the log or more, else the next try waits for twice the length. The log thus stays under 256 entries when the
+  messages arrive as they are sent and under 8192 with messages on their way; a second pass of 8000 entries takes
+  about 0.5 ms on one server. When more than 4096 entries of the log have not arrived at a fold, the queue gives up:
+  the held messages get their times for good, a later command moves neither them nor the work of the messages then
+  on their way, and `state()` counts it as `held_given_for_good`. Nothing is folded after a message reached the
+  queue without going through the log (in its steady state: a second pass would not come out the same), nor while
+  the arrivals run more than `history_window` ahead of the send times.
 - What the second pass does not reproduce: in its steady state with messages on their way, what is scheduled again
   is simulated to the end of the log, where a queue that had the final pause from the start goes back to its steady
   state at the end of that pause; the times then differ (in a test with 3 s of upstream delay, a `clear` 4 s into a

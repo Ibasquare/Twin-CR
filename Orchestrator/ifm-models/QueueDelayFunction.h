@@ -1190,10 +1190,11 @@ class QueueDelay: public DelayFunction {
          * servers in a clock that such a command does not change: its place in the schedules, the work ahead of it,
          * its service and the decision to lose it are those of a second pass. Only the simulation time at which its
          * work ends can move, which reconfigure() gives a held one from its work after the command. So the copy is
-         * made again after the longest run at the head of the log that has arrived: the whole log from the queue as
-         * it is, a part of it by putting the copy back and scheduling that part again. The rest is scheduled again
-         * too, and leaves the queue as it was (the pauses did not move). A part is folded only when it is half the log
-         * or more; else the next try waits for twice the length.
+         * made again after the longest run at the head of the log that has arrived, by putting the copy back and
+         * scheduling that run again. The rest is scheduled again too, and leaves the queue as it was (the pauses did
+         * not move). The run is never the whole log: a queue with a pause has a background (pause()), and the last
+         * entry, the message being scheduled, arrives no earlier than the latest send time. A run is folded only when
+         * it is half the log or more; else the next try waits for twice the length.
          *
          * It is not folded when a message reached the queue without going through the log (in its steady state, from
          * which a second pass would not come out the same), nor when the arrivals run more than 'history_window'
@@ -1221,14 +1222,6 @@ class QueueDelay: public DelayFunction {
                 return;
             }
             folds_++;
-            if (k == n) {
-                // Everything has arrived: the copy is the queue as it is
-                for (auto& m : h.held) m.log = kBeforeTheCopy;
-                std::vector<LogEntry>().swap(h.log);
-                std::vector<std::string>().swap(h.commands);
-                makeTheCopy();
-                return;
-            }
             const std::string before = check_folds_ ? stateBytes() : std::string();
             const bool last_held = last_held_;  // of the message being scheduled
             std::vector<HeldMessage> held = std::move(h.held);
