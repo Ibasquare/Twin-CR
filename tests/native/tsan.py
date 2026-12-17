@@ -49,6 +49,8 @@ TRIED_ONCE = {"time_function.json", "random_distribution.json", "duration.json"}
 # The delay functions of type "pattern", and the updates of a "queue", are only valid on an element that has a queue: this
 # link is given one before the other commands, and the generated ones do not replace it
 QUEUE_LINK = {"from": "substation_1", "to": "ARP_1"}
+# The same for the backup path of an element: this link is given a backup with a "queue"
+BACKUP_QUEUE_LINK = {"from": "substation_2", "to": "ARP_1"}
 # Their order matters: sent by command_rounds()
 CLOCK_COMMANDS = {"pause", "resume", "fast_forward", "stop"}
 
@@ -140,6 +142,9 @@ def generate_commands(schema: str) -> list[dict]:
         if needs_queue(command):
             command["links"] = [QUEUE_LINK]
             command["nodes"] = []
+        elif needs_queue(command.get("backup") or {}):
+            command["links"] = [BACKUP_QUEUE_LINK]
+            command["nodes"] = []
     return [command for command in commands if command.get("command") not in CLOCK_COMMANDS]
 
 
@@ -225,14 +230,16 @@ async def run(stack: NativeStack, config: Path, duration: float) -> Counter:
         queue = next((command["delay_function"] for command in generate_commands("game_master_control.json")
                       if delay_type(command) == "queue" and not needs_queue(command)), None)
         if queue:
-            reply = await game_master_command(command="change_network_characteristics", links=[QUEUE_LINK], delay_function=queue)
-            if reply["status"] != "OK":
-                raise RuntimeError(f"Queue refused: {reply['status']}")
-            end = time.monotonic() + 60
-            while '"queue"' not in json.dumps(await game_master_command(command="get_link_characteristics", link=QUEUE_LINK)):
-                if time.monotonic() > end:  # Only applied at the next time step
-                    raise RuntimeError("Queue not applied")
-                await asyncio.sleep(0.1)
+            for link, change in ((QUEUE_LINK, {"delay_function": queue}),
+                                 (BACKUP_QUEUE_LINK, {"backup": {"switchover": 1, "delay_function": queue}})):
+                reply = await game_master_command(command="change_network_characteristics", links=[link], **change)
+                if reply["status"] != "OK":
+                    raise RuntimeError(f"Queue refused: {reply['status']}")
+                end = time.monotonic() + 60
+                while '"queue"' not in json.dumps(await game_master_command(command="get_link_characteristics", link=link)):
+                    if time.monotonic() > end:  # Only applied at the next time step
+                        raise RuntimeError("Queue not applied")
+                    await asyncio.sleep(0.1)
 
         senders = [asyncio.create_task(sender) for sender in (
             send_nats_commands(stack, "GameMasterControl.tsan", "game_master_control.json", 1, replies),
