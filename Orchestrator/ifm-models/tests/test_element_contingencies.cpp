@@ -1431,6 +1431,36 @@ TEST_F(HeldMessages, AHeldMessageThatALongerStallLosesIsDeliveredNowhere) {
     nothingLeftArmed();
 }
 
+TEST_F(HeldMessages, AClearBeforeTheEndLeavesOneCallbackThatDoesNothingAtTheOldEnd) {
+    // The link stalls from 10 to 20, the router from 10 to 30 (10 ms per message each); M0..M4 are sent at 12. The
+    // link is cleared at 14: they leave it at 14.01..14.05 and the router holds them. The router is cleared at 15:
+    // they leave it at 15.01..15.05 (the router lets them go by a callback at 15, armed by the command) and nothing is
+    // held any more. The callback armed before for the end of the router's stall is not taken out of the event
+    // queue: it comes at 30 and does nothing
+    graph_->addCharacteristicsToNode("ROUTER", {{"delay_function", kQueue}});
+    CommunicationElement& router = graph_->getNode(graph_->getPath("RTU_1", "SCADA")[1]);
+    at(10.0);
+    command({{"delay_function", stallFor(10.0)}});
+    graph_->addCharacteristicsToNode("ROUTER", {{"delay_function", stallFor(20.0)}});
+    at(12.0);
+    for (int i = 0; i < 5; i++) send("M" + std::to_string(i), i);
+    at(14.0);
+    command({{"delay_function", kClear}});
+    at(15.0);
+    EXPECT_EQ(held(), 0u);
+    EXPECT_EQ(held(router), 5u);
+    graph_->addCharacteristicsToNode("ROUTER", {{"delay_function", kClear}});
+    EXPECT_EQ(held(router), 5u);  // let go by a callback armed for 15, after the command
+    at(15.005);
+    EXPECT_EQ(held(router), 0u);
+    at(17.0);
+    expectSame(received(), fiveFrom(15.0));
+    Orchestrator::get().run(1e6);
+    EXPECT_EQ(now(), 30.0);
+    EXPECT_TRUE(received().empty());
+    nothingLeftArmed();
+}
+
 TEST_F(HeldBehind, AClearMovesAMessageThatWaitsBehindHeldWorkAfterTheEnd) {
     // N is held although it reaches the queue after the stall: its time depends on it. Cleared at 15, the held work is
     // done at 17 and N, which reaches the queue at 21, leaves at 21.01 as from an idle queue
