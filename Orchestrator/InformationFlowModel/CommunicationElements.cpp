@@ -173,6 +173,9 @@ bool CommunicationElement::keepIfHeld(const ControlReceived& info) {
 uint32_t CommunicationElement::positionIn(const std::vector<graaf::vertex_id_t>& path) const {
     for (size_t i = 0; i < path.size(); i++) {
         if (path[i] != vertex_from_) continue;
+        // A vertex repeated in a row is one element of the walk (NetworkGraph::propagate()), which goes on after the
+        // last of them: a node is at the last, a link starts from it
+        while (i + 1 < path.size() && path[i + 1] == vertex_from_) i++;
         if (!link_ || (i + 1 < path.size() && path[i + 1] == vertex_to_)) return static_cast<uint32_t>(i);
     }
     return static_cast<uint32_t>(path.size());  // not on the path: NetworkGraph::carryOn says so

@@ -1554,3 +1554,65 @@ TEST_F(ResentStates, AGeneralInterrogationHeldByTheRtuIsAnsweredWhenItLeaves) {
     EXPECT_EQ(got[0].id, "CLOSED");
     EXPECT_NEAR(got[0].time_received, 14.52, 1e-9);  // the interrogation leaves at 14.51, the state behind it
 }
+
+TEST_F(HeldMessages, AMessageHeldAtTheEndOfAPathThatRepeatsItsDestinationIsDeliveredOnce) {
+    // A path whose destination is repeated (…, SCADA, SCADA): the walk applies the SCADA once, as the destination. The
+    // SCADA stalls from 10 to 15; M, sent at 12 along that path, is held by it and delivered once when the stall is
+    // over, as P, sent at the same time along the plain path, right behind it. The SCADA serves the three messages of
+    // the test, not more
+    graph_->addCharacteristicsToNode("SCADA", {{"delay_function", kQueue}});
+    auto path = graph_->getPath("RTU_1", "SCADA");
+    path.push_back(path.back());
+    at(5.0);
+    Orchestrator::get().emit(MeasurementSent("A", Value(1.0), now(), "SCADA", path, "topic", std::nullopt));
+    at(9.0);
+    ASSERT_EQ(received().size(), 1u);
+    at(10.0);
+    graph_->addCharacteristicsToNode("SCADA", {{"delay_function", stallFor(5.0)}});
+    at(12.0);
+    Orchestrator::get().emit(MeasurementSent("M", Value(2.0), now(), "SCADA", path, "topic", std::nullopt));
+    Orchestrator::get().emit(MeasurementSent("P", Value(3.0), now(), "SCADA", graph_->getPath("RTU_1", "SCADA"), "topic", std::nullopt));
+    at(30.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 2u);
+    EXPECT_EQ(got[0].id, "M");
+    EXPECT_EQ(got[1].id, "P");
+    EXPECT_NEAR(got[0].time_received, 15.01, 1e-9);
+    EXPECT_NEAR(got[1].time_received, 15.02, 1e-9);
+    EXPECT_EQ(graph_->getNode(path.back()).getElementState().at("delay_function").at("served"), 3);
+    nothingLeftArmed();
+}
+
+TEST_F(HeldMessages, AMessageHeldOnALinkOfAPathThatRepeatsItsDestinationIsDeliveredOnce) {
+    // The same with the link stalled: D, sent at 12.5 along the path that repeats the SCADA, leaves the link behind
+    // M0..M4 and is delivered once, at the SCADA, with the bias of the link
+    auto path = graph_->getPath("RTU_1", "SCADA");
+    path.push_back(path.back());
+    fiveHeld();
+    at(12.5);
+    Orchestrator::get().emit(MeasurementSent("D", Value(9.0), now(), "SCADA", path, "topic", std::nullopt));
+    at(30.0);
+    auto expected = fiveFrom(20.0);
+    expected.push_back({"D", 10.0, 20.06});
+    expectSame(received(), expected);
+    nothingLeftArmed();
+}
+
+TEST_F(HeldMessages, AMessageReleasedIntoAnElementWhoseStallIsOverLeavesItAsIfNotHeld) {
+    // The link stalls from 10 to 20, the SCADA (a queue too) from 10 to 15. M0..M4, sent at 12, leave the link at
+    // 20.01..20.05 and reach the SCADA after the end of its stall; the SCADA has seen nothing sent after 12, so to
+    // the SCADA its stall may still go on: it holds them, and lets them go at once, at the time they have without the
+    // stall, 20.02..20.06, each once
+    graph_->addCharacteristicsToNode("SCADA", {{"delay_function", kQueue}});
+    at(10.0);
+    command({{"delay_function", stallFor(10.0)}});
+    graph_->addCharacteristicsToNode("SCADA", {{"delay_function", stallFor(5.0)}});
+    at(12.0);
+    for (int i = 0; i < 5; i++) send("M" + std::to_string(i), i);
+    at(30.0);
+    expectSame(received(), fiveFrom(20.01));
+    CommunicationElement& scada = graph_->getNode(graph_->getPath("RTU_1", "SCADA").back());
+    EXPECT_EQ(held(scada), 0u);
+    EXPECT_EQ(scada.getElementState().at("delay_function").at("served"), 5);
+    nothingLeftArmed();
+}
