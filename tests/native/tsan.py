@@ -44,6 +44,9 @@ DYNAMIC_MODEL = {"model": "PL1", "model_lib": "DynamicModel", "kind": "state", "
                  "factor": 1, "simulator": "dynawo"}
 # Used by many parameters: all their alternatives are only tried for the first one
 TRIED_ONCE = {"time_function.json", "random_distribution.json", "duration.json"}
+# The delay functions of type "pattern" are only valid on an element that has a "queue": this link is given one before the other
+# commands, and the generated ones do not replace it
+QUEUE_LINK = {"from": "substation_1", "to": "ARP_1"}
 # Their order matters: sent by command_rounds()
 CLOCK_COMMANDS = {"pause", "resume", "fast_forward", "stop"}
 
@@ -58,30 +61,50 @@ def vary_one_at_a_time(options: list[list[dict]]) -> list[dict]:
                              for i, choices in enumerate(options) for other in choices[1:]]
 
 
-def instances(schema: dict, already_tried: set[str], name: str = "") -> list:
+def resolve(reference: str, document: dict) -> tuple[dict, dict]:
+    """Returns the schema that a $ref designates ("file.json", "#/definitions/name" or both), and the document it belongs to"""
+    if reference == "#":
+        raise SystemExit('A schema that contains itself ("$ref": "#") needs "examples" where it does')
+    file, _, pointer = reference.partition("#")
+    if file:
+        document = json.loads((SCHEMAS / file).read_text())
+    schema = document
+    for key in pointer.strip("/").split("/") if pointer else []:
+        schema = schema[key]
+    return schema, document
+
+
+def instances(schema: dict, document: dict, already_tried: set[str], name: str = "") -> list:
     """Valid instances of a schema, such that each "oneOf" alternative is used at least once"""
-    if file := schema.get("$ref"):
-        found = instances(json.loads((SCHEMAS / file).read_text()), already_tried, name)
-        if file in already_tried:
+    if reference := schema.get("$ref"):
+        found = instances(*resolve(reference, document), already_tried, name)
+        if reference in already_tried:
             return found[:1]
-        already_tried |= {file} & TRIED_ONCE
+        already_tried |= {reference} & TRIED_ONCE
         return found
     if "const" in schema:
         return [schema["const"]]
     if "enum" in schema:
         return schema["enum"][:1]
-    if schema.get("type") != "string" and "examples" in schema:
+    schema_type = schema.get("type")
+    if isinstance(schema_type, list):
+        schema_type = next(t for t in schema_type if t != "null")
+    if schema_type != "string" and "examples" in schema:
         return schema["examples"][:1]
     if "oneOf" in schema:
-        return [instance for alternative in schema["oneOf"] for instance in instances(alternative, already_tried, name)]
+        return [instance for alternative in schema["oneOf"] for instance in instances(alternative, document, already_tried, name)]
     if "allOf" in schema:
-        return vary_one_at_a_time([instances(part, already_tried) for part in schema["allOf"]])
-    match schema["type"]:
+        return vary_one_at_a_time([instances(part, document, already_tried) for part in schema["allOf"]])
+    match schema_type:
         case "object":
-            return vary_one_at_a_time([[{key: value} for value in instances(property_schema, already_tried, key)]
-                                       for key, property_schema in schema.get("properties", {}).items()])
+            properties = schema.get("properties", {})
+            if undescribed := set(schema.get("required", [])) - set(properties):
+                raise SystemExit(f"The schema of '{name}' requires {undescribed} without describing it: add it to its "
+                                 '"properties", or give "examples"')
+            return vary_one_at_a_time([[{key: value} for value in instances(property_schema, document, already_tried, key)]
+                                       for key, property_schema in properties.items()])
         case "array":
-            return [[item] for item in instances(schema["items"], already_tried, name)]
+            return [[item] for item in instances(schema["items"], document, already_tried, name)]
         case "boolean":
             return [False, True]
         case "integer":
@@ -94,13 +117,21 @@ def instances(schema: dict, already_tried: set[str], name: str = "") -> list:
     raise SystemExit(f"No example value for the new property '{name}': add it to STRINGS in {__file__}")
 
 
+def delay_type(command: dict) -> str | None:
+    return command.get("delay_function", {}).get("type")
+
+
 def generate_commands(schema: str) -> list[dict]:
-    commands = instances({"$ref": schema}, set())
+    commands = instances({"$ref": schema}, {}, set())
     handled = set(re.findall(r'\{"(\w+)", Command::\w+\}', SCENARIO_HANDLER.read_text()))
     if not handled:
         raise SystemExit(f"No table of commands found in {SCENARIO_HANDLER}")
     if missing := handled - {command.get("command") for command in commands}:
         raise SystemExit(f"Commands of {SCENARIO_HANDLER} without a schema in {SCHEMAS}/command.json: {missing}")
+    for command in commands:
+        if delay_type(command) == "pattern":
+            command["links"] = [QUEUE_LINK]
+            command["nodes"] = []
     return [command for command in commands if command.get("command") not in CLOCK_COMMANDS]
 
 
@@ -178,6 +209,22 @@ async def run(stack: NativeStack, config: Path, duration: float) -> Counter:
 
         await start({"config_path": str(config)}, "READY")
         await start({"command": "start"}, "STARTED")
+
+        async def game_master_command(**command) -> dict:
+            reply = await connection.request("GameMasterControl.tsan", json.dumps(command).encode(), timeout=10)
+            return json.loads(reply.data)
+
+        queue = next((command["delay_function"] for command in generate_commands("game_master_control.json")
+                      if delay_type(command) == "queue"), None)
+        if queue:
+            reply = await game_master_command(command="change_network_characteristics", links=[QUEUE_LINK], delay_function=queue)
+            if reply["status"] != "OK":
+                raise RuntimeError(f"Queue refused: {reply['status']}")
+            end = time.monotonic() + 60
+            while '"queue"' not in json.dumps(await game_master_command(command="get_link_characteristics", link=QUEUE_LINK)):
+                if time.monotonic() > end:  # Only applied at the next time step
+                    raise RuntimeError("Queue not applied")
+                await asyncio.sleep(0.1)
 
         senders = [asyncio.create_task(sender) for sender in (
             send_nats_commands(stack, "GameMasterControl.tsan", "game_master_control.json", 1, replies),
