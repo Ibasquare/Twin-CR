@@ -10,8 +10,6 @@ name: ThreadSanitizer
 
 # Not on pull requests: everything is rebuilt with the sanitizer, dependencies included, without cache
 on:
-  push:
-    branches: [133_tsan_bench]  # Temporary: remove before merging, use to trigger the actions once before merging
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1'  # Every Monday, on the default branch
