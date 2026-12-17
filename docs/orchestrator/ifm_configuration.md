@@ -607,23 +607,22 @@ stall, and one that reaches the element after the end the stall has then but wai
 Their delivery time is set when the stall is over, not when they arrive. At the end of the stall they leave at the
 times they would have had without holding, provided the description of the queue (its rate, `latency`,
 `degraded_capacity`) does not change during the stall: the propagation delay of a held message is the one in force
-when it leaves. `clear` ends a stall at once and the servers work again from that instant; a shorter or a longer
-stall sent during the stall, or a `clear` of the whole network, moves the end in the same way. The held messages then
-keep their order on each server and the work ahead of each one keeps its place; each one waits less (or more) by the
-seconds of stall taken away (or added) before it reaches the queue, and leaves no earlier than its own service after
-the previous one. One that reaches the element after the command waits for the flood (`ddos`, `pulsed_flood`) as the
-command left it. None leaves before it reaches the element, nor before its own service is done. A message that is
-not held and reaches the queue after the command is placed around the places the held messages had before it, and
-can leave away from where a stall with that end from the start would put it (by one service in the tests; no bound is
-claimed). Within these rules
-the messages leave in order of time, held or not: a held message that reaches the element after the `clear` leaves
-after those that the element served before it. When a held message leaves, the integrity functions of the element
-act on it as they are at that time, and it goes on along its path. If the `delay_function` of the element is replaced
+when it leaves. `clear` ends a stall at once and the servers work again from that instant; a shorter, a longer or a
+later stall sent during the stall, or a `clear` of the whole network, moves the end in the same way. The queue then
+schedules again, in the same order, every message and every command it received since the stall began (since the
+last held message left, when the stall goes on), with the stall as the command leaves it: the held messages leave at the times that a queue with that stall from the start
+gives them, and the messages that reach the queue after the command are scheduled behind them as in that queue. A
+server serves one message at a time, held or not, and none leaves before it reaches the element, nor before its own
+service is done. A loss is decided once, when the message reaches the element: a message lost while the buffer was
+full under the longer stall stays lost after a `clear`. A held message that the stall, made longer, puts beyond the
+buffer is lost then. A message that the element did not hold, or has already let go, keeps its delivery time. When a
+held message leaves, the integrity functions of the element act on it as they are at that time, and it goes on along
+its path. If the `delay_function` of the element is replaced
 (a function of another type, or a queue with `"reset": true`), what it held leaves at the command, or when it reaches
 the element if that is later. A new description that keeps the stall keeps what is held. A message that the element
 processed before it received the stall keeps its delivery time. During a stall the state of the queue gives its end
 as `paused_until`, and the state of the element gives the number of messages it holds as `held_messages`; the held
-messages are part of the dump of the model, and a dump written before holding existed does not load.
+messages are part of the dump of the model.
 
 On a queue in steady state the element is simulated from the command until what the stall held has left. With
 `coupling_step` the messages that a step sends at its end are held when that step lies in the stall
