@@ -50,7 +50,7 @@ sudo sysctl kernel.perf_event_paranoid=1   # until the next reboot
 # echo 'kernel.perf_event_paranoid = 1' | sudo tee /etc/sysctl.d/99-perf.conf   # optional: keep it after a reboot
 ```
 
-The initialisation and the simulation are separated: the commands that open each of them are printed at the end. The `profiling`
+The initialisation and the simulation are separated: how to open each of them is printed at the end. The `profiling`
 build has the Release optimisations, plus symbols and frame pointers. Keep it unchanged until the profile is opened, as the
 function names are read from it.
 
@@ -66,9 +66,10 @@ command running to have the function names. Then:
   take the most time by themselves;
 - drag on the timeline to select a time range, and click on the magnifier to zoom in, e.g. on a slow step.
 
-**perf**: `perf report -i tests/native/results/benchmark/perf.data`, with `--time` to select a phase, as printed. For a flame
-graph, either open `perf.data` with [Hotspot](https://github.com/KDAB/hotspot), or convert it with
-`mise exec -- samply import perf.data` to open it as above.
+**perf**: drag and drop `profile-run.perf.gz` (or `profile-init.perf.gz`) from `tests/native/results/benchmark` on the
+[Firefox Profiler](https://profiler.firefox.com), then as above. These files contain the function names, so they can be opened on
+another machine. To share the results of a run, send the whole folder except `perf.data`, which is only usable where it was
+recorded (`perf report -i perf.data`, or [Hotspot](https://github.com/KDAB/hotspot)).
 
 ## ThreadSanitizer
 
