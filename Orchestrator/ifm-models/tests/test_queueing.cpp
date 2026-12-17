@@ -3019,6 +3019,7 @@ std::vector<Outcome> runQueue(const json& description, uint64_t seed, const std:
             EXPECT_FALSE(gone[r.index]) << "released twice";
             gone[r.index] = 1;
             outcomes[held[r.index]].time = r.time_received;
+            EXPECT_GE(r.time_received, arrivals[held[r.index]].arrival);  // never before it reaches the queue
             if (owner == Owner::OnTime) { EXPECT_GE(r.time_received, now); }
         }
         size_t kept = 0;
@@ -3326,6 +3327,108 @@ TEST(QueueHolding, AMessageWhoseWorkEndsBeforeALaterPauseIsNotHeld) {
     ASSERT_EQ(released.size(), static_cast<size_t>(held));
     for (const auto& r : released) EXPECT_NEAR(r.time_received, 11.0 + 0.01 * static_cast<double>(given + static_cast<int>(r.index) + 1) - 0.5, 1e-9);
 }
+
+namespace {
+
+/**
+ * The link of 10 ms per message, stalled from t = 10 to t = 20: 200 messages reach it at t = 12 (2 s of work), and N,
+ * sent at 12, reaches it at 21, after the end of the stall, behind the work held. Returns N's index (200).
+ */
+size_t heldAndAfter(QueueDelay& q, json& config) {
+    json command = stall(10.0);
+    EXPECT_TRUE(q.reconfigure(command, config, 10.0, true));
+    config = command;
+    for (int i = 0; i < 200; i++) {
+        TestInfo info(12.0);
+        EXPECT_TRUE(q.applyWithLoss(info));
+        EXPECT_TRUE(q.wasHeld());
+    }
+    TestInfo n(21.0, 12.0);
+    EXPECT_TRUE(q.applyWithLoss(n));  // its time depends on the stall, through the work ahead of it
+    EXPECT_TRUE(q.wasHeld());
+    return 200;
+}
+
+const json kTenMilliseconds = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}};
+
+}  // namespace
+
+TEST(QueueHolding, AMessageAfterThePauseBehindHeldWorkMovesWithTheClear) {
+    auto q = makeQueue(kTenMilliseconds);
+    ASSERT_TRUE(q->setHolding(true));
+    json config = kTenMilliseconds;
+    const size_t n = heldAndAfter(*q, config);
+    json clear = kClearPattern;
+    ASSERT_TRUE(q->reconfigure(clear, config, 15.0, true));
+    std::vector<DelayFunction::Released> released;
+    q->release(15.0, released);
+    ASSERT_EQ(released.size(), n + 1);
+    for (const auto& r : released) {
+        if (r.index == n) {
+            EXPECT_NEAR(r.time_received, 21.01, 1e-9);  // as from a queue idle at 21
+        } else {
+            EXPECT_NEAR(r.time_received, 15.0 + 0.01 * static_cast<double>(r.index + 1), 1e-9);
+        }
+    }
+    EXPECT_EQ(q->held(), 0u);
+}
+
+TEST(QueueHolding, AMessageAfterThePauseBehindHeldWorkMovesWithALongerPause) {
+    auto q = makeQueue(kTenMilliseconds);
+    ASSERT_TRUE(q->setHolding(true));
+    json config = kTenMilliseconds;
+    const size_t n = heldAndAfter(*q, config);
+    json longer = stall(10.0);  // from 15 to 25: the stall ends at 25 instead of 20
+    ASSERT_TRUE(q->reconfigure(longer, config, 15.0, true));
+    std::vector<DelayFunction::Released> released;
+    q->release(24.9, released);
+    EXPECT_TRUE(released.empty());
+    EXPECT_EQ(q->nextRelease(), 25.0);
+    q->release(25.0, released);
+    ASSERT_EQ(released.size(), n + 1);
+    for (const auto& r : released) {
+        if (r.index == n) {
+            EXPECT_NEAR(r.time_received, 27.01, 1e-9);  // reaches the queue during the stall, behind it all
+        } else {
+            EXPECT_NEAR(r.time_received, 25.0 + 0.01 * static_cast<double>(r.index + 1), 1e-9);
+        }
+    }
+}
+
+TEST(QueueHolding, AMessageAfterThePauseKeepsItsTimeAtItsEnd) {
+    auto q = makeQueue(kTenMilliseconds);
+    ASSERT_TRUE(q->setHolding(true));
+    json config = kTenMilliseconds;
+    const size_t n = heldAndAfter(*q, config);
+    EXPECT_EQ(q->nextRelease(), 20.0);
+    std::vector<DelayFunction::Released> released;
+    q->release(20.0, released);
+    ASSERT_EQ(released.size(), n + 1);
+    for (const auto& r : released) {
+        if (r.index == n) {
+            EXPECT_NEAR(r.time_received, 22.01, 1e-9);
+        }
+    }
+}
+
+TEST(QueueHolding, NothingIsKeptInMemoryOnceNothingIsHeld) {
+    auto q = makeQueue(kTenMilliseconds);
+    ASSERT_TRUE(q->setHolding(true));
+    json config = kTenMilliseconds;
+    heldAndAfter(*q, config);
+    EXPECT_GT(q->heldCapacity(), 0u);
+    std::vector<DelayFunction::Released> released;
+    q->release(20.0, released);
+    EXPECT_EQ(q->held(), 0u);
+    EXPECT_EQ(q->heldCapacity(), 0u);
+}
+
+TEST(QueueHolding, ItsSizeIsThatOfAQueueThatCannotHold) {
+    // The state of holding is behind one pointer: a queue keeps the size it had before (36 000 queues at national
+    // scale), under the 4096-byte class of the allocator
+    EXPECT_LE(sizeof(QueueDelay), 4072u);
+}
+
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The steady state after a contingency, with spread arrivals: the element is in its steady state again only once
