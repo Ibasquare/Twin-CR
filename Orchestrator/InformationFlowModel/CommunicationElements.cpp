@@ -193,6 +193,32 @@ void CommunicationElement::armRelease(double at) {
     Orchestrator::get().scheduleEvent(std::max(at, now), makeCallback<&CommunicationElement::onRelease>(this, release_generation_));
 }
 
+namespace {
+
+// Working vectors of the releases, which run one at a time on the simulation thread: kept from one release to the
+// next while they are small, given back after a large one
+struct ReleaseScratch {
+    std::vector<DelayFunction::Released> released;
+    std::vector<HeldMessage> leaving;
+    std::vector<std::pair<double, uint32_t>> order;  // time, index in 'leaving'
+    std::vector<char> gone;
+
+    void giveBackIfLarge() {
+        constexpr size_t kKept = 4096;
+        if (released.capacity() > kKept) std::vector<DelayFunction::Released>().swap(released);
+        if (leaving.capacity() > kKept) std::vector<HeldMessage>().swap(leaving);
+        if (order.capacity() > kKept) std::vector<std::pair<double, uint32_t>>().swap(order);
+        if (gone.capacity() > kKept) std::vector<char>().swap(gone);
+    }
+};
+
+ReleaseScratch& releaseScratch() {
+    static thread_local ReleaseScratch scratch;
+    return scratch;
+}
+
+}  // namespace
+
 void CommunicationElement::onRelease(uint64_t generation) {
     // Orchestrator callback (main simulation thread). The generation counter discards a callback armed before a
     // change of the delay function or an earlier release.
@@ -200,20 +226,24 @@ void CommunicationElement::onRelease(uint64_t generation) {
     if (generation != release_generation_) return;
     release_at_ = std::numeric_limits<double>::infinity();
     const double now = Orchestrator::get().getCurrentTime();
-    std::vector<HeldMessage> leaving = std::move(leaving_);
+    ReleaseScratch& scratch = releaseScratch();
+    // What leaves is moved out of the element first: on its way it may reach this element again and be held there
+    std::vector<HeldMessage>& leaving = scratch.leaving;
+    leaving.clear();
+    for (auto& message : leaving_) leaving.push_back(std::move(message));
     std::vector<HeldMessage>().swap(leaving_);
     if (delay_function_ && !held_.empty()) {
-        std::vector<DelayFunction::Released> released;
-        (*delay_function_)->release(now, released);
-        std::vector<char> gone(held_.size(), 0);
-        for (const auto& r : released) {
+        scratch.released.clear();
+        (*delay_function_)->release(now, scratch.released);
+        scratch.gone.assign(held_.size(), 0);
+        for (const auto& r : scratch.released) {
             held_[r.index].time_received = r.time_received;
             leaving.push_back(std::move(held_[r.index]));
-            gone[r.index] = 1;
+            scratch.gone[r.index] = 1;
         }
         size_t kept = 0;
         for (size_t i = 0; i < held_.size(); i++) {
-            if (gone[i]) continue;
+            if (scratch.gone[i]) continue;
             if (kept != i) held_[kept] = std::move(held_[i]);
             kept++;
         }
@@ -222,20 +252,37 @@ void CommunicationElement::onRelease(uint64_t generation) {
     }
     may_hold_ = delay_function_ && (*delay_function_)->mayHold();
     if (!held_.empty()) armRelease((*delay_function_)->nextRelease());
-    std::stable_sort(leaving.begin(), leaving.end(), [](const HeldMessage& a, const HeldMessage& b) { return a.time_received < b.time_received; });
-    for (auto& message : leaving) carryOn(message);
+    // In order of time, the messages themselves staying where they are
+    auto& order = scratch.order;
+    order.clear();
+    for (size_t i = 0; i < leaving.size(); i++) order.emplace_back(leaving[i].time_received, static_cast<uint32_t>(i));
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [time, i] : order) carryOn(leaving[i]);
+    leaving.clear();
+    scratch.giveBackIfLarge();
 }
 
 void CommunicationElement::carryOn(HeldMessage& m) {
     // As genericApply() and the node would have done if the delay function had given the time at once, the corruption
-    // functions read at the time the message leaves the element; then the rest of its path (NetworkGraph::carryOn)
+    // functions read at the time the message leaves the element; then the rest of its path (NetworkGraph::carryOn).
+    // The strings and the path are moved, not copied.
+    const auto fill = [&m](InformationReceived& info) {
+        info.id = std::move(m.id);
+        info.destination = std::move(m.destination);
+        info.path = std::move(m.path);
+        info.topic = std::move(m.topic);
+        info.tase2_data = std::move(m.tase2_data);
+    };
+    static const std::string none;
     if (m.control) {
-        ControlReceived info(ControlSent(m.id, m.value, m.time_sent, m.destination, m.path, m.topic, m.tase2_data), m.time_received);
+        ControlReceived info(ControlSent(none, m.value, m.time_sent, none, {}, none, std::nullopt), m.time_received);
+        fill(info);
         for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
         afterRelease(info);
         graph_->carryOn(*this, info);
     } else {
-        MeasurementReceived info(MeasurementSent(m.id, m.value, m.time_sent, m.destination, m.path, m.topic, m.tase2_data), m.time_received);
+        MeasurementReceived info(MeasurementSent(none, m.value, m.time_sent, none, {}, none, std::nullopt), m.time_received);
+        fill(info);
         for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
         afterRelease(info);
         graph_->carryOn(*this, info);
