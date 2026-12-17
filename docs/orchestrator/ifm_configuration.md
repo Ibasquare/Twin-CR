@@ -850,9 +850,10 @@ In Argus, in Game Master mode, the card of a node or a link has a **State** sect
 second while the card is open: whether the element is in service, each contingency in force with the time left
 before it ends (an integrity contingency with its effect and the number of values it changed), those scheduled
 with the time before they start, the mode and the counters of a queue, a pause and the work in progress, the
-state of each loss process with the time to its next change, and for each plausibility check of the element the
-values it judged and rejected, with the criteria that rejected them (`1,200 judged, 14 rejected (range 2, rate 12)`),
-and the messages it could not flag or did not judge when there are any. On the diagram, an element under a contingency in
+state of each loss process with the time to its next change, and for each plausibility check of the element which
+check it is (what it selects, its range and rate, its action when not `"flag"`), then the values it judged and
+rejected, with the criteria that rejected them (`*_U_value analogue; 200 to 250, rate 2/s: 1,200 judged, 14 rejected
+(range 2, rate 12)`), and the messages it could not flag or judged without a reference when there are any. On the diagram, an element under a contingency in
 force is drawn with a thicker coloured line, dashed while it is out of service; a line shows the stronger mark of
 the two directions of its link. The diagram is read with `get_network_state` every two seconds for the elements on
 screen, in at most four commands (2000 elements): beyond that the viewer says for how many elements the state was

@@ -324,10 +324,12 @@ describe("the line of a plausibility check", () => {
   };
 
   it("says what the check judged and rejected, by criterion", () => {
-    expect(checkLines(SCADA)).toEqual([{ label: "Plausibility check", value: "120 judged, 41 rejected (range 41)" }]);
+    expect(checkLines(SCADA)).toEqual([
+      { label: "Plausibility check", value: "*_U_value analogue; 200 to 250, rate 2/s: 120 judged, 41 rejected (range 41)" },
+    ]);
   });
 
-  it("names every criterion that rejected something, and the messages it could not flag or judge", () => {
+  it("names every criterion that rejected something, and the messages it could not flag or judge with a reference", () => {
     const state: ElementState = {
       available: true,
       corruption_functions: [
@@ -343,7 +345,7 @@ describe("the line of a plausibility check", () => {
     expect(checkLines(state)).toEqual([
       {
         label: "Plausibility check",
-        value: "1,200 judged, 14 rejected (range 2, rate 12), 14 without quality information to flag, 5 not judged (beyond max_signals)",
+        value: "1,200 judged, 14 rejected (range 2, rate 12), 14 without quality information to flag, 5 judged without a reference (beyond max_signals)",
       },
       { label: "Plausibility check", value: "0 judged, 0 rejected" },
     ]);
@@ -356,6 +358,30 @@ describe("the line of a plausibility check", () => {
       corruption_functions: [{ effect: "drift", kinds: ["analogue"], from: 10.0, to: 70.0, active: true, corrupted: 12 }],
     };
     expect(checkLines(state)).toEqual([]);
+  });
+
+  it("says which check each line is, by what it selects and tests", () => {
+    const counters = { judged: 10, accepted: 10, rejected: 0, rejected_by: { finite: 0, quality: 0, range: 0, rate: 0 }, not_flagged: 0, over_max_signals: 0 };
+    const state: ElementState = {
+      available: true,
+      corruption_functions: [
+        { type: "plausibility_check", description: { type: "plausibility_check", signals: ["*_U_value"], plausibility: { min: 200, max: 250 } }, ...counters },
+        {
+          type: "plausibility_check",
+          description: {
+            type: "plausibility_check", signals: ["B1_P_value", "B2_P_value", "B3_P_value"], topics: ["substation_*"], kinds: ["analogue"],
+            share: 0.5, plausibility: { max: 500, max_rate: 2.5 }, action: "hold_last",
+          },
+          ...counters,
+        },
+        { type: "plausibility_check", description: { type: "plausibility_check", plausibility: { min: -1, max_rate: 1 }, action: "count" }, ...counters },
+      ],
+    };
+    expect(checkLines(state).map((l) => l.value)).toEqual([
+      "*_U_value; 200 to 250: 10 judged, 0 rejected",
+      "B1_P_value +2 in substation_* analogue share 0.5; up to 500, rate 2.5/s; hold_last: 10 judged, 0 rejected",
+      "-1 or more, rate 1/s; count: 10 judged, 0 rejected",
+    ]);
   });
 });
 

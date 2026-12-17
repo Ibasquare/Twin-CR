@@ -204,11 +204,31 @@ function integrityFunctionLine(entry: Json): StateLine {
 }
 
 /**
- * A plausibility check of the element (corruption function "plausibility_check"): what it judged and rejected, by
- * criterion; null for the state of another function.
+ * A plausibility check of the element (corruption function "plausibility_check"): which check it is (what it selects,
+ * its range and rate, its action when not "flag"), then what it judged and rejected, by criterion; null for the state
+ * of another function.
  */
 function plausibilityCheckLine(entry: Json): StateLine | null {
   if (entry.type !== "plausibility_check") return null;
+  const description = isObject(entry.description) ? entry.description : {};
+  const texts = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+  const listed = (value: unknown): string => {
+    const all = texts(value);
+    return all.length > 2 ? `${all[0]} +${all.length - 1}` : all.join(", ");
+  };
+  const topics = listed(description.topics);
+  const share = numberOf(description.share);
+  const selection = [listed(description.signals), topics && `in ${topics}`, texts(description.kinds).join("/"), share !== null ? `share ${share}` : ""]
+    .filter((part) => part !== "")
+    .join(" ");
+  const p = isObject(description.plausibility) ? description.plausibility : {};
+  const [min, max, rate] = [numberOf(p.min), numberOf(p.max), numberOf(p.max_rate)];
+  const tests = [
+    min !== null && max !== null ? `${min} to ${max}` : min !== null ? `${min} or more` : max !== null ? `up to ${max}` : "",
+    rate !== null ? `rate ${rate}/s` : "",
+  ].filter((part) => part !== "").join(", ");
+  const action = typeof description.action === "string" && description.action !== "flag" ? description.action : "";
+  const which = [selection, tests, action].filter((part) => part !== "").join("; ");
   const judged = numberOf(entry.judged) ?? 0;
   const rejected = numberOf(entry.rejected) ?? 0;
   const by = isObject(entry.rejected_by) ? entry.rejected_by : {};
@@ -221,8 +241,8 @@ function plausibilityCheckLine(entry: Json): StateLine | null {
   const notFlagged = numberOf(entry.not_flagged) ?? 0;
   if (notFlagged > 0) value += `, ${notFlagged.toLocaleString("en-US")} without quality information to flag`;
   const over = numberOf(entry.over_max_signals) ?? 0;
-  if (over > 0) value += `, ${over.toLocaleString("en-US")} not judged (beyond max_signals)`;
-  return { label: "Plausibility check", value };
+  if (over > 0) value += `, ${over.toLocaleString("en-US")} judged without a reference (beyond max_signals)`;
+  return { label: "Plausibility check", value: which === "" ? value : `${which}: ${value}` };
 }
 
 /** The lines of the state section of a card, in reading order: status, contingencies, queue, loss, integrity. */
