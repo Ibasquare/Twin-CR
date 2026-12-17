@@ -1673,3 +1673,49 @@ TEST_F(HeldMessages, AMessageReleasedIntoAnElementWhoseStallIsOverLeavesItAsIfNo
     EXPECT_EQ(scada.getElementState().at("delay_function").at("served"), 5);
     nothingLeftArmed();
 }
+
+TEST_F(HeldMessages, WithAFewMessagesOnTheirWayAClearLetsWhatTheLinkHeldGoFromTheClear) {
+    // The link from the router to the SCADA serves a message in 0.1 ms. RTU_1 sends 100 messages every 0.1 s, which
+    // reach the router at once; RTU_2 sends one a second, which its link delays by 4.2 s. The link to the SCADA stalls
+    // for 600 s at 100 and is cleared at 190: the few on their way hold back the folds of the log behind them, about
+    // 4 200 entries, and the queue does not give up. Everything sent from 100 to 190 is delivered from the clear on,
+    // one after the other, not at the end the stall had (700)
+    const json fast = {{"type", "queue"}, {"link_rate_bps", 4800000}, {"message_size_bytes", 60}};
+    json late = fast;
+    late["propagation_delay"] = 4.2;
+    command({{"delay_function", fast}});
+    command({{"delay_function", late}}, "RTU_2", "ROUTER");
+    command({{"delay_function", fast}}, "ROUTER", "SCADA");
+    const auto send2 = [this](const std::string& id) {
+        Orchestrator::get().emit(MeasurementSent(id, Value(0.0), now(), "SCADA", graph_->getPath("RTU_2", "SCADA"), "topic", std::nullopt));
+    };
+    at(100.0);
+    command({{"delay_function", stallFor(600.0)}}, "ROUTER", "SCADA");
+    size_t sent = 0;
+    for (int step = 1; step <= 900; step++) {
+        at(100.0 + 0.1 * step - 0.05);
+        for (int i = 0; i < 100; i++, sent++) send("F" + std::to_string(sent), 0.0);
+        if (step % 10 == 0) {
+            send2("S" + std::to_string(step / 10));
+            sent++;
+        }
+        if (step == 900) break;
+    }
+    at(190.0);
+    EXPECT_TRUE(received().empty());
+    EXPECT_FALSE(link("ROUTER", "SCADA").getElementState()["delay_function"].contains("held_given_for_good"));
+    command({{"delay_function", kClear}}, "ROUTER", "SCADA");
+    at(250.0);
+    const auto got = received();
+    EXPECT_EQ(got.size(), sent);
+    double last = 0.0;
+    for (const auto& d : got) {
+        EXPECT_GT(d.time_received, 190.0) << d.id;
+        last = std::max(last, d.time_received);
+    }
+    // 90 090 messages of 0.1 ms each from the clear, the last of RTU_2 reaching the link 4.2 s after it was sent
+    EXPECT_LT(last, 190.0 + 0.0001 * static_cast<double>(sent) + 0.01);
+    Orchestrator::get().run(1e6);
+    EXPECT_TRUE(received().empty());
+    EXPECT_EQ(held(link("ROUTER", "SCADA")), 0u);
+}

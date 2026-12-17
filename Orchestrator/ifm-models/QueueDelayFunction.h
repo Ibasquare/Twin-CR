@@ -239,10 +239,12 @@ class QueueDelay: public DelayFunction {
         }
 
         // The log: a fold is tried once it has kFoldFirst entries (fold()); the queue gives up scheduling again when more
-        // than kOnTheirWay of them have not arrived. kFoldFirst bounds the log of a queue whose messages arrive when
-        // they are sent; kOnTheirWay bounds one replay: at most 2 x kOnTheirWay entries, about 0.5 ms
+        // than kOnTheirWay entries are behind one that has not arrived (about the messages the queue receives per
+        // second times the longest way of those on their way). kFoldFirst bounds the log of a queue whose messages
+        // arrive when they are sent; kLogMax bounds it in any case (32 bytes an entry: 4 MB)
         static constexpr size_t kFoldFirst = 256;
-        static constexpr size_t kOnTheirWay = 4096;
+        static constexpr size_t kOnTheirWay = 65536;
+        static constexpr size_t kLogMax = 2 * kOnTheirWay;
         // Tests only: the length at which the first fold is tried, and a check that a fold leaves the queue as it was
         static inline size_t fold_first_ = kFoldFirst;
         static inline bool check_folds_ = false;
@@ -369,20 +371,16 @@ class QueueDelay: public DelayFunction {
                 // scheduled again from the copy
                 HoldState& h = *hold_;
                 if (!same_pause && (waitsForAPause(now) || h.latest > now)) {
-                    // A message folded into the copy (fold()) is not scheduled again: its work after 'now' is moved
-                    std::vector<double> after_now;
-                    for (const auto& m : h.held)
-                        if (m.log == kBeforeTheCopy && m.state == kWaiting)
-                            after_now.push_back(m.done > now ? (m.done - now) - (h.pauses.before(m.done) - h.pauses.before(now)) : 0.0);
                     h.log.push_back({now, now, kCommand, static_cast<int32_t>(h.commands.size()), kDelivered});
                     h.commands.push_back(effective.dump());
                     h.latest = std::max(h.latest, now);
                     h.pauses.endAt(now);
                     if (described_pause && described_pause->end > now) h.pauses.add(std::max(described_pause->start, now), described_pause->end);
                     replay(now);
-                    size_t f = 0;
+                    // A message folded into the copy (fold()) is not scheduled again: it starts and has the work it
+                    // had, and its work ends as a second pass would make it end, with the pauses as they are now
                     for (auto& m : h.held)
-                        if (m.log == kBeforeTheCopy && m.state == kWaiting && after_now[f++] > 0) m.done = h.pauses.after(now, after_now[f - 1]);
+                        if (m.log == kBeforeTheCopy && m.state == kWaiting) m.done = h.pauses.after(m.seen, m.decided);
                     h.next_release = nextReleaseOf(now);
                     if (!paused_) forgetPausesAndCopy();
                     else if (!waitsForAPause(now)) letTheCopyGo(now);
@@ -462,7 +460,8 @@ class QueueDelay: public DelayFunction {
             double arrival;
             double seen;
             double done;      // the end of its work, in simulation time, with the pauses as they are
-            double decided;   // kDecided: the time it leaves the servers; kGiven: its time_received
+            double decided;   // kWaiting: its work in the clock of the servers; kDecided: the time it leaves the servers;
+                              // kGiven: its time_received
             uint32_t log;     // its entry in the log of the copy; kBeforeTheCopy for one held before the copy was made
             bool spread;
             uint8_t state;    // kWaiting, kDecided, kGiven, kLostAgain
@@ -1028,7 +1027,7 @@ class QueueDelay: public DelayFunction {
                 h.next_release = std::min(h.next_release, depends);
                 h.log[h.current].outcome = kHeld;
             }
-            h.held.push_back({arrival, seen, done, 0.0, static_cast<uint32_t>(h.current), spread, kWaiting});
+            h.held.push_back({arrival, seen, done, work, static_cast<uint32_t>(h.current), spread, kWaiting});
             last_held_ = true;
             return true;
         }
@@ -1194,13 +1193,15 @@ class QueueDelay: public DelayFunction {
          * scheduling that run again. The rest is scheduled again too, and leaves the queue as it was (the pauses did
          * not move). The run is never the whole log: a queue with a pause has a background (pause()), and the last
          * entry, the message being scheduled, arrives no earlier than the latest send time. A run is folded only when
-         * it is half the log or more; else the next try waits for twice the length.
+         * it is half the log or more, or the log has kLogMax entries; else the next try waits for twice the length,
+         * up to kLogMax. So the log never has more than kLogMax entries.
          *
          * It is not folded when a message reached the queue without going through the log (in its steady state, from
          * which a second pass would not come out the same), nor when the arrivals run more than 'history_window'
          * ahead of the send times (the history the queue keeps is then counted from the arrivals). When more than
-         * kOnTheirWay entries have not arrived, the queue gives up: the held messages get their times for good
-         * (letTheCopyGo()), a later command does not move them, and the state counts it ("held_given_for_good").
+         * kOnTheirWay entries are behind one that has not arrived, the queue gives up: the held messages get their
+         * times for good (letTheCopyGo()), a later command does not move them, and the state counts it
+         * ("held_given_for_good").
          */
         [[gnu::noinline, gnu::cold]] void fold() {
             HoldState& h = *hold_;
@@ -1217,8 +1218,8 @@ class QueueDelay: public DelayFunction {
                 letTheCopyGo(now_);
                 return;
             }
-            if (k == 0 || (2 * k < n && n < 2 * kOnTheirWay)) {
-                h.fold_at = std::min(2 * h.fold_at, 2 * kOnTheirWay);
+            if (k == 0 || (2 * k < n && n < kLogMax)) {
+                h.fold_at = std::min(2 * h.fold_at, kLogMax);
                 return;
             }
             folds_++;
@@ -1262,7 +1263,7 @@ class QueueDelay: public DelayFunction {
             }
             h.log.resize(n - k);
             h.commands = std::move(commands);
-            h.fold_at = std::min(std::max(fold_first_, 2 * h.log.size()), 2 * kOnTheirWay);
+            h.fold_at = std::min(std::max(fold_first_, 2 * h.log.size()), kLogMax);
         }
 
         /** Where a message stands when the arrivals are spread (spreadInstant()). */
