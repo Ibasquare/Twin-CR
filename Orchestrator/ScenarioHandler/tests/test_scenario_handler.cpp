@@ -18,6 +18,8 @@ co-simulation of power systems.
 #include "TestDoubles.h"
 
 #include <gtest/gtest.h>
+
+#include <algorithm>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
@@ -1729,4 +1731,112 @@ TEST(CommandReply, TheLogAtInfoLevelHasTheWholeOfAReplyWithoutData) {
     const command_reply::Text text = command_reply::textOf(reply, 500);
     EXPECT_TRUE(contains(text.sent, "ask for fewer elements in one command"));
     EXPECT_EQ(text.logged, text.sent);
+}
+
+// --- Backup paths -----------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** The link from ARP_1 to the SCADA gets a backup with a delay of 0.3 s and a switchover of 2 s at 't_start'. */
+std::string backupCommand(double t_start) {
+    return R"({"t_start": )" + std::to_string(t_start) + R"(, "command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}],
+        "backup": {"switchover": 2, "delay_function": {"type": "fixed", "delay": 0.3}}})";
+}
+
+/** For each measurement of substation_1, in the order sent: P on the primary, B on the backup, L lost. */
+std::string pathsOf(const Session& session, double from, double to, double step) {
+    std::string paths;
+    const auto receptions = session.receptionsOf("substation_1");
+    int index = 0;
+    for (double time = from; time < to; time = from + (++index) * step) {
+        const std::string id = "substation_1#" + std::to_string(index);
+        auto it = std::find_if(receptions.begin(), receptions.end(), [&id](const Reception& r) { return r.id == id; });
+        if (it == receptions.end()) paths += 'L';
+        else paths += it->time_received - it->time_sent > 0.3 ? 'B' : 'P';
+    }
+    return paths;
+}
+
+}  // namespace
+
+TEST(BackupPathCommands, AFailureOfTheScenarioFileIsReroutedAtItsTime) {
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = fileOf({backupCommand(1),
+        R"({"t_start": 10, "command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}],
+            "drop_function": {"type": "pattern", "pattern": "failure", "duration": 10}})"});
+    Session session(directory, options);
+    session.sendMeasurements("substation_1", 0.25, 30, 0.5);
+    session.run(40);
+    // Sent from 0.25 every 0.5 s: 20 before the failure, 4 in the switchover, 16 carried by the backup, then back
+    EXPECT_EQ(pathsOf(session, 0.25, 30, 0.5), std::string(20, 'P') + std::string(4, 'L') + std::string(16, 'B') + std::string(20, 'P'));
+}
+
+TEST(BackupPathCommands, AStaggeredFailureFailsOverEachElementFromItsOwnStart) {
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = fileOf({R"({"t_start": 1, "command": "change_network_characteristics",
+            "links": [{"from": "ARP_1", "to": "SCADA"}, {"from": "ARP_2", "to": "SCADA"}],
+            "backup": {"switchover": 2, "delay_function": {"type": "fixed", "delay": 0.3}}})",
+        R"({"t_start": 10, "stagger": 5, "command": "change_network_characteristics",
+            "links": [{"from": "ARP_1", "to": "SCADA"}, {"from": "ARP_2", "to": "SCADA"}],
+            "drop_function": {"type": "pattern", "pattern": "failure", "duration": 10}})"});
+    Session session(directory, options);
+    session.run(11);
+    EXPECT_EQ(session.model().getLinkState("ARP_1", "SCADA").at("backup").at("carries_from"), 12.0);
+    EXPECT_FALSE(session.model().getLinkState("ARP_2", "SCADA").at("backup").contains("carries_from"));
+    session.run(13);
+    EXPECT_TRUE(session.model().getLinkState("ARP_1", "SCADA").at("available"));
+    EXPECT_EQ(session.model().getLinkState("ARP_1", "SCADA").at("backup").at("carrying"), true);
+    session.run(16);
+    EXPECT_EQ(session.model().getLinkState("ARP_2", "SCADA").at("backup").at("carries_from"), 17.0);
+}
+
+TEST(BackupPathCommands, LiveCommandsCreateChangeAndRemoveTheBackup) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(2);
+    const json link = linkBetween("ARP_1", "SCADA");
+    // A live command acts at the next event of the simulation
+    const auto change = [&](const json& block) {
+        json reply = session.sendLive({{"command", "change_network_characteristics"}, {"links", json::array({link})}, {"backup", block}});
+        session.run(session.now() + 0.5);
+        return reply;
+    };
+    // Without a backup, a block without switchover is refused with what to write
+    const json refused = change({{"delay_function", {{"type", "fixed"}, {"delay", 0.3}}}});
+    EXPECT_TRUE(contains(refused.at("status").get<std::string>(), "switchover")) << refused.dump();
+    ASSERT_EQ(change({{"switchover", 2}, {"delay_function", {{"type", "fixed"}, {"delay", 0.3}}}}).at("status"), "OK");
+    ASSERT_EQ(change({{"switchover", 4}}).at("status"), "OK");
+    json read = session.sendLive({{"command", "get_link_characteristics"}, {"link", link}});
+    EXPECT_EQ(read.at("reply").at("backup"), (json{{"switchover", 4.0}, {"delay_function", {{"type", "fixed"}, {"delay", 0.3}}}}));
+    // A pattern on the backup, then the clear of the whole network
+    ASSERT_EQ(change({{"drop_function", {{"type", "pattern"}, {"pattern", "failure"}}}}).at("status"), "OK");
+    EXPECT_EQ(session.model().getLinkState("ARP_1", "SCADA").at("backup").at("available"), false);
+    ASSERT_EQ(session.sendLive({{"command", "clear_network_contingencies"}}).at("status"), "OK");
+    session.run(session.now() + 0.5);
+    EXPECT_EQ(session.model().getLinkState("ARP_1", "SCADA").at("backup").at("available"), true);
+    EXPECT_FALSE(session.model().getLinkConfig("ARP_1", "SCADA").at("backup").contains("drop_function"));
+    // Removed
+    ASSERT_EQ(change(nullptr).at("status"), "OK");
+    EXPECT_FALSE(session.model().getLinkConfig("ARP_1", "SCADA").contains("backup"));
+}
+
+TEST(ScenarioFile, ABackupIsCheckedAtLoad) {
+    const std::string refusal = refusalAtLoad(fileOf({R"({"t_start": 10, "command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}],
+            "backup": {"switchover": -1}})"}));
+    EXPECT_TRUE(contains(refusal, "command 1 of 1")) << refusal;
+    EXPECT_TRUE(contains(refusal, "switchover")) << refusal;
+    // A block without switchover is accepted once the file gave the link a backup before it, not without
+    const std::string pattern_on_backup = R"({"t_start": 20, "command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}],
+            "backup": {"drop_function": {"type": "pattern", "pattern": "failure", "duration": 5}}})";
+    EXPECT_EQ(refusalAtLoad(fileOf({pattern_on_backup, backupCommand(10)})), "");
+    EXPECT_TRUE(contains(refusalAtLoad(fileOf({pattern_on_backup})), "switchover"));
+    // A queue pattern on a backup that has no queue
+    const std::string latency = R"({"t_start": 20, "command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}],
+            "backup": {"delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.1}}})";
+    EXPECT_TRUE(contains(refusalAtLoad(fileOf({backupCommand(10), latency})), "queue"));
+    // The removal of the backup is followed
+    const std::string removal = R"({"t_start": 15, "command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}], "backup": null})";
+    EXPECT_TRUE(contains(refusalAtLoad(fileOf({backupCommand(10), removal, pattern_on_backup})), "switchover"));
 }

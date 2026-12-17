@@ -8,6 +8,7 @@ co-simulation of power systems.
 
 #include "ScenarioFileCheck.h"
 
+#include "BackupPath.h"
 #include "FunctionRegistry.h"
 #include "InformationFlowModel.h"
 
@@ -18,8 +19,12 @@ namespace scenario_file {
 
 namespace {
 
-const std::array<const char*, 9> kChangeKeys = {"command", "t_start", "t_start_from_now", "nodes", "links", "stagger",
-                                                "delay_function", "drop_function", "corruption_functions"};
+const std::array<const char*, 10> kChangeKeys = {"command", "t_start", "t_start_from_now", "nodes", "links", "stagger",
+                                                 "delay_function", "drop_function", "corruption_functions", "backup"};
+
+std::string keyOf(const Element& element) {
+    return element.is_link ? element.name + '\n' + element.destination : element.name;
+}
 
 bool isLink(const nlohmann::json& link) {
     return link.is_object() && link.contains("from") && link["from"].is_string() && link.contains("to") && link["to"].is_string();
@@ -71,7 +76,7 @@ NetworkChangeCheck::NetworkChangeCheck(InformationFlowModel& model) : model_(mod
 NetworkChangeCheck::~NetworkChangeCheck() = default;
 
 NetworkChangeCheck::Followed& NetworkChangeCheck::follow(const Element& element) {
-    const std::string key = element.is_link ? element.name + '\n' + element.destination : element.name;
+    const std::string key = keyOf(element);
     auto it = followed_.find(key);
     if (it != followed_.end()) return it->second;
 
@@ -96,6 +101,33 @@ NetworkChangeCheck::Followed& NetworkChangeCheck::follow(const Element& element)
     return followed_.emplace(key, std::move(followed)).first->second;
 }
 
+NetworkChangeCheck::FollowedBackup& NetworkChangeCheck::followBackup(const Element& element) {
+    const std::string key = keyOf(element);
+    auto it = backups_.find(key);
+    if (it != backups_.end()) return it->second;
+    nlohmann::json config;
+    try {
+        config = element.is_link ? model_.getLinkConfig(element.name, element.destination) : model_.getNodeConfig(element.name);
+    } catch (const std::invalid_argument& e) {
+        throw ElementRefusal(element.describe(), e.what());
+    }
+    FollowedBackup followed;
+    if (config.contains("backup")) {
+        followed.exists = true;
+        const nlohmann::json& backup = config["backup"];
+        if (backup.contains("delay_function") && !backup["delay_function"].empty()) {
+            followed.delay.description = backup["delay_function"];
+            try {
+                followed.delay.function = ifm::DelayFunctionRegistry::get().create(followed.delay.description, ifm::FunctionContext{0, Orchestrator::get().getCurrentTime()});
+            } catch (const std::exception&) {
+                followed.delay.known = false;
+            }
+        }
+    }
+    for (const double time : clears_) clearDelayFunction(followed.delay, time);
+    return backups_.emplace(key, std::move(followed)).first->second;
+}
+
 void NetworkChangeCheck::clearDelayFunction(Followed& followed, double time) {
     // What CommunicationElement::clearContingencies asks of the delay function, on the copy
     static const nlohmann::json clear = {{"type", "pattern"}, {"pattern", "clear"}};
@@ -113,6 +145,10 @@ void NetworkChangeCheck::clear(double time) {
     for (auto& [key, followed] : followed_) {
         (void) key;
         clearDelayFunction(followed, time);
+    }
+    for (auto& [key, backup] : backups_) {
+        (void) key;
+        clearDelayFunction(backup.delay, time);
     }
 }
 
@@ -150,9 +186,29 @@ bool NetworkChangeCheck::change(const Element& element, const nlohmann::json& co
     const nlohmann::json* description = nullptr;
     bool checked = true;
     try {
+        // The backup first, as the element takes it
+        if (command.contains("backup")) {
+            const nlohmann::json& block = command["backup"];
+            description = &block;
+            FollowedBackup& backup = followBackup(element);
+            if (block.is_null()) {
+                backup = FollowedBackup{};
+            } else {
+                BackupPath::checkBlock(block, !backup.exists);
+                if (block.contains("delay_function")) {
+                    description = &block["delay_function"];
+                    checked = changeDelayFunction(backup.delay, *description, time) && checked;
+                }
+                if (block.contains("drop_function") && !block["drop_function"].empty()) {
+                    description = &block["drop_function"];
+                    ifm::DropFunctionRegistry::get().create(*description, ifm::FunctionContext{0, time});
+                }
+                backup.exists = true;
+            }
+        }
         if (command.contains("delay_function")) {
             description = &command["delay_function"];
-            checked = changeDelayFunction(followed, *description, time);
+            checked = changeDelayFunction(followed, *description, time) && checked;
         }
         if (command.contains("drop_function") && !command["drop_function"].empty()) {
             description = &command["drop_function"];

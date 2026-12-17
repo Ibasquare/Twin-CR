@@ -265,7 +265,7 @@ void ScenarioHandler::checkScenarioFile(const nlohmann::json& scenarios, const s
                 const std::vector<scenario_file::Element> elements = scenario_file::elementsOf(scenario);
                 for (const auto& key : scenario_file::unreadKeysOf(scenario)) {
                     spdlog::warn("{}: the key '{}' is not one of the command (t_start, t_start_from_now, nodes, links, stagger, "
-                                 "delay_function, drop_function, corruption_functions) and is ignored", place, key);
+                                 "delay_function, drop_function, corruption_functions, backup) and is ignored", place, key);
                 }
                 if (stoppedBeforeTheSession(scenarios, index, scenario)) continue;  // nothing of it is left to apply
                 size_t before = 0;
@@ -524,7 +524,7 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                 // What the model reads of the command: its functions. Each element whose change is scheduled holds a
                 // copy until its time, so the copy must not hold the lists of the command.
                 nlohmann::json functions = nlohmann::json::object();
-                for (const char* function : {"delay_function", "drop_function", "corruption_functions"}) {
+                for (const char* function : {"delay_function", "drop_function", "corruption_functions", "backup"}) {
                     if (scenario.contains(function)) functions[function] = scenario[function];
                 }
                 // What the model checks when the command is received: the same without the functions that the command

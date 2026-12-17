@@ -95,12 +95,20 @@ class NetworkChangeCheck {
             bool known = true;  // false when the function of the element could not be rebuilt: its changes are not checked
         };
 
+        /** The backup path an element will have: whether it exists, and its delay function, followed as above. */
+        struct FollowedBackup {
+            bool exists = false;
+            Followed delay;
+        };
+
         Followed& follow(const Element& element);
+        FollowedBackup& followBackup(const Element& element);
         bool changeDelayFunction(Followed& followed, const nlohmann::json& description, double time);
         static void clearDelayFunction(Followed& followed, double time);
 
         InformationFlowModel& model_;
         std::unordered_map<std::string, Followed> followed_;
+        std::unordered_map<std::string, FollowedBackup> backups_;
         std::vector<double> clears_;  // the times of the clears so far, for the elements met after them
 };
 
