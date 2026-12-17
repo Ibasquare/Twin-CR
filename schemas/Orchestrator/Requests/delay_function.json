@@ -258,6 +258,7 @@
           "examples": [
             {
               "type": "queue",
+              "reset": true,
               "link_rate_bps": 1000000,
               "message_size_bytes": 64,
               "message_sizes_bytes": {
