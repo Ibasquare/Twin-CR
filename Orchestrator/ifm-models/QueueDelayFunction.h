@@ -331,15 +331,25 @@ class QueueDelay: public DelayFunction {
             if (effective.value("update", false)) {
                 // Only the listed parameters change: start from the current description, with its times made absolute
                 nlohmann::json merged = resolveRelativeTimes(current_config, activation_time_);
-                if (type != "pattern" && merged.contains("_patterns") && !effective.contains("_patterns")) {
-                    // A parameter rewritten by hand is not the one of the pattern that had set it any more
+                if (type != "pattern" && !effective.contains("_patterns") && !effective.contains("_nominal") && !effective.contains("_added")) {
+                    // A parameter rewritten by hand is not the one of the pattern that had set it any more: it is the
+                    // queue's own value, which "clear" leaves as it is
                     std::vector<std::string> keys;
                     for (const auto& [key, value] : effective.items()) {
                         (void) value;
                         keys.push_back(key);
                     }
                     nlohmann::json in_force = patterns::inForce(merged, keys, now);
-                    effective["_patterns"] = in_force.empty() ? nlohmann::json(nullptr) : std::move(in_force);
+                    if (merged.contains("_patterns")) effective["_patterns"] = in_force.empty() ? nlohmann::json(nullptr) : in_force;
+                    nlohmann::json nominal = merged.value("_nominal", nlohmann::json::object());
+                    nlohmann::json added = nlohmann::json::array();
+                    for (const auto& key : keys) nominal.erase(key);
+                    for (const auto& key : merged.value("_added", nlohmann::json::array()))
+                        if (std::find(keys.begin(), keys.end(), key.get<std::string>()) == keys.end()) added.push_back(key);
+                    // Once no pattern is in force, there is nothing left to give back
+                    if (in_force.empty()) nominal = nlohmann::json::object(), added = nlohmann::json::array();
+                    if (merged.contains("_nominal")) effective["_nominal"] = nominal.empty() ? nlohmann::json(nullptr) : nominal;
+                    if (merged.contains("_added")) effective["_added"] = added.empty() ? nlohmann::json(nullptr) : added;
                 }
                 for (auto& [key, value] : effective.items()) {
                     if (value.is_null()) merged.erase(key);

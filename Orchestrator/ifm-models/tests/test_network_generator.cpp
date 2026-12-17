@@ -1155,6 +1155,64 @@ TEST(QueuePattern, AFloodInBurstsAndAStallGiveTheQueueItsOwnLoadAndPauseBack) {
     EXPECT_EQ(clear_bare, bare);
 }
 
+/** A queue and the description it has, kept as an element keeps it: each command is applied to the last description. */
+struct DescribedQueue {
+    std::shared_ptr<QueueDelay> queue;
+    json description;
+    explicit DescribedQueue(const json& d, double now = 0.0) : queue(makeQueue(d, 1, now)), description(d) {}
+    void send(json command, double now) {
+        ASSERT_TRUE(queue->reconfigure(command, description, now, true)) << command.dump();
+        description = std::move(command);
+    }
+};
+
+json queuePattern(const char* name, json parameters = json::object()) {
+    json p = {{"type", "pattern"}, {"pattern", name}};
+    for (const auto& [key, value] : parameters.items()) p[key] = value;
+    return p;
+}
+
+TEST(QueuePattern, WhatIsWrittenByHandIsTheQueuesOwnValueAtAClear) {
+    const json bare = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}};
+    const auto by_hand = [](const char* key, json value) { return json({{"type", "queue"}, {"update", true}, {key, value}}); };
+    // A load written by hand during a flood takes its place: the queue keeps it after "clear", and records nothing more
+    DescribedQueue flood(bare);
+    flood.send(queuePattern("ddos", {{"ramp", 0}}), 10.0);
+    flood.send(by_hand("background_load", 0.5), 11.0);
+    json with_load = bare;
+    with_load["background_load"] = 0.5;
+    EXPECT_EQ(flood.description, with_load);
+    flood.send(queuePattern("clear"), 12.0);
+    EXPECT_EQ(flood.description, with_load);
+    // A pause written by hand during a stall
+    DescribedQueue stall(bare);
+    stall.send(queuePattern("stall", {{"duration", 5}}), 10.0);
+    stall.send(by_hand("pause", {{"start", 20.0}, {"end", 30.0}}), 11.0);
+    stall.send(queuePattern("clear"), 12.0);
+    EXPECT_EQ(stall.description.value("pause", json()), json({{"start", 20.0}, {"end", 30.0}}));
+    // A rate written by hand during a degraded capacity; the added delay of the pattern, still in force, is given back
+    json own = bare;
+    own["propagation_delay"] = 0.01;
+    DescribedQueue rate(own);
+    rate.send(queuePattern("degraded_capacity", {{"factor", 0.5}, {"extra_delay", 0.1}}), 10.0);
+    rate.send(by_hand("link_rate_bps", 1000000), 11.0);
+    EXPECT_EQ(rate.description.at("_patterns").at(0).at("sets"), json({"propagation_delay"}));
+    EXPECT_EQ(rate.description.at("_nominal"), json({{"propagation_delay", 0.01}}));
+    rate.send(queuePattern("clear"), 12.0);
+    json own_rate = own;
+    own_rate["link_rate_bps"] = 1000000;
+    EXPECT_EQ(rate.description, own_rate);
+    // A stall that is over, then a pause written by hand for later: a second stall would replace it, and is refused
+    DescribedQueue later(bare);
+    later.send(queuePattern("stall", {{"duration", 2}}), 10.0);
+    later.send(by_hand("pause", {{"start", 100.0}, {"end", 110.0}}), 20.0);
+    EXPECT_FALSE(later.description.contains("_nominal"));  // no pattern in force: nothing is kept to give back
+    json second = queuePattern("stall", {{"duration", 2}});
+    EXPECT_THROW(later.queue->reconfigure(second, later.description, 30.0, true), std::invalid_argument);
+    later.send(queuePattern("clear"), 31.0);
+    EXPECT_EQ(later.description.value("pause", json()), json({{"start", 100.0}, {"end", 110.0}}));
+}
+
 TEST(QueuePattern, ValidationLeavesTheQueueAsItWasAndInvalidPatternsAreRefused) {
     const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}};
     auto q = makeQueue(description), twin = makeQueue(description);

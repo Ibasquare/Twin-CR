@@ -844,7 +844,9 @@ TEST(PatternsInForce, APatternLeavesTheListWhenAnotherTakesAllItSet) {
     auto made = makeQueue(description, 1, 16.0);
     EXPECT_EQ(patternsAt(*made, 16.0), patternsAt(*q, 16.0));
     sendCommand(*q, description, pattern("clear"), 20.0);
-    EXPECT_EQ(description, kPlainLink);
+    json own_load = kPlainLink;  // the load written by hand is the queue's own: "clear" leaves it
+    own_load["background_load"] = 0.3;
+    EXPECT_EQ(description, own_load);
     // The list is kept by the queue: a description cannot bring its own
     json written = kPlainLink;
     written["_patterns"] = "stall";
