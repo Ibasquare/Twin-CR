@@ -4224,6 +4224,30 @@ TEST(QueueHolding, AMessageLostWhenScheduledAgainStaysLostWhenScheduledOnceMore)
     EXPECT_TRUE(got[50].lost);
 }
 
+TEST(QueueHolding, TheTriesToFoldStopAtTheLengthOfTheLog) {
+    // 0.1 ms per message, 1000 messages a second from 100 under a stall of 600 s (a history of 100 s): 40 s upstream
+    // until 231, 60 s after. The try at 131 072 entries (about 231) folds and leaves 40 000, the next try comes at
+    // 80 000 (about 271), where 60 000 are behind a message on its way: more than half the log, no give-up, and the
+    // next try is at 131 072, not at twice 80 000. The log never has more than 131 072 entries
+    const json link = {{"type", "queue"}, {"link_rate_bps", 4800000}, {"message_size_bytes", 60}, {"history_window", 100.0}};
+    auto q = makeQueue(link, 1);
+    ASSERT_TRUE(q->setHolding(true));
+    json config = link, command = stall(600.0);
+    ASSERT_TRUE(q->reconfigure(command, config, 100.0, true));
+    size_t longest = 0;
+    const uint64_t folds = QueueDelay::folds_;
+    for (size_t i = 0; i < 260000; i++) {
+        const double t = 100.0 + static_cast<double>(i) / 1000.0;
+        TestInfo info(t + (t < 231.0 ? 40.0 : 60.0), t);
+        q->applyWithLoss(info);
+        longest = std::max(longest, q->logLength());
+    }
+    EXPECT_GE(QueueDelay::folds_, folds + 2);
+    EXPECT_GT(longest, 131000u);
+    EXPECT_LE(longest, 131072u);
+    EXPECT_FALSE(q->state(360.0).contains("held_given_for_good"));
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The steady state after a contingency, with spread arrivals: the element is in its steady state again only once
 // the schedule holds no work where its next message will stand, which with spread arrivals is behind its arrival
