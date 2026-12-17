@@ -268,7 +268,7 @@
     "selective": {
       "title": "SelectiveDropFunction",
       "type": "object",
-      "description": "Loses the messages that pass every selector given (at least one), with probability rate; the element stays in service",
+      "description": "Loses the messages that pass every selector given, with probability \"rate\"; the element stays in service. At least one of \"topics\", \"destinations\", \"signals\", \"kinds\", or a \"share\" below 1",
       "properties": {
         "type": {
           "type": "string",
@@ -301,6 +301,25 @@
       },
       "required": [
         "type"
+      ],
+      "examples": [
+        {
+          "type": "selective",
+          "topics": [
+            "substation_*"
+          ],
+          "destinations": [
+            "SCADA"
+          ],
+          "kinds": [
+            "analogue",
+            "status"
+          ],
+          "share": 0.5,
+          "per": "topic",
+          "rate": 0.5,
+          "selection_seed": 7
+        }
       ],
       "additionalProperties": false,
       "allOf": [
@@ -455,7 +474,7 @@
         },
         {
           "type": "object",
-          "description": "The element is out of service for \"down\" at the start of every \"period\", for \"cycles\" periods or \"duration\"",
+          "description": "The element is out of service for \"down\" at the start of every \"period\", for \"cycles\" periods or for \"duration\" (until a \"clear\" without either). \"down\" is shorter than \"period\", and \"down\" and the time in service (\"period\" - \"down\") last at least 0.0001 s",
           "properties": {
             "type": {
               "type": "string",
@@ -478,17 +497,17 @@
             },
             "down": {
               "type": "number",
-              "description": "Duration out of service in each period (s)",
+              "description": "Time out of service at the start of each period (s), shorter than \"period\"",
               "exclusiveMinimum": 0
             },
             "period": {
               "type": "number",
-              "description": "Period of the outages (s)",
+              "description": "Time between the starts of two outages (s)",
               "exclusiveMinimum": 0
             },
             "cycles": {
               "type": "integer",
-              "description": "Number of periods, instead of \"duration\"",
+              "description": "Number of outages, instead of \"duration\"",
               "minimum": 1
             }
           },
@@ -504,6 +523,16 @@
               "duration"
             ]
           },
+          "examples": [
+            {
+              "type": "pattern",
+              "pattern": "periodic_outage",
+              "delay": 0.5,
+              "down": 0.5,
+              "period": 2,
+              "cycles": 3
+            }
+          ],
           "additionalProperties": false
         },
         {
@@ -592,7 +621,7 @@
         },
         {
           "type": "object",
-          "description": "The drop function selective for a while, laid over the drop function of the element",
+          "description": "The drop function \"selective\" for a while, laid over the drop function of the element: the messages that pass every selector given are lost with probability \"rate\". At least one of \"topics\", \"destinations\", \"signals\", \"kinds\", or a \"share\" below 1",
           "properties": {
             "type": {
               "type": "string",
@@ -641,6 +670,24 @@
           "required": [
             "type",
             "pattern"
+          ],
+          "examples": [
+            {
+              "type": "pattern",
+              "pattern": "selective_loss",
+              "delay": 0.5,
+              "duration": 5,
+              "destinations": [
+                "substation_*"
+              ],
+              "kinds": [
+                "control"
+              ],
+              "share": 0.5,
+              "per": "destination",
+              "rate": 1,
+              "selection_seed": 1
+            }
           ],
           "additionalProperties": false,
           "allOf": [

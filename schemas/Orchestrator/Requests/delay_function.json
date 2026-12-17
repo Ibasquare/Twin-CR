@@ -187,7 +187,7 @@
             },
             "pause": {
               "type": "object",
-              "description": "Every server stops between two simulation times (counted from the command with \"relative_times\")",
+              "description": "The servers serve nothing between two simulation times (counted from the command with \"relative_times\"), the end after the start",
               "properties": {
                 "start": {
                   "type": "number",
@@ -212,12 +212,12 @@
             },
             "offered_messages_per_second": {
               "type": "number",
-              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form",
+              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load when it has a closed form (an exponential service time, or a constant link rate with one message size and one server) and the queue keeps up with the load; otherwise the queue is simulated",
               "exclusiveMinimum": 0
             },
             "coupling_step": {
               "type": "number",
-              "description": "Coupling step of the orchestrator (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that the queue starts from the delays of its steady state",
+              "description": "Coupling step of the session (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that a simulated queue starts from the delays of its steady state",
               "exclusiveMinimum": 0
             },
             "reset": {
@@ -299,7 +299,9 @@
               "max_backlog_seconds": 0.5,
               "background_load": 0.1,
               "fluid_step": 0.005,
-              "history_window": 30
+              "history_window": 30,
+              "offered_messages_per_second": 200,
+              "coupling_step": 0.1
             }
           ]
         },
@@ -353,7 +355,7 @@
             },
             "pause": {
               "type": "object",
-              "description": "Every server stops between two simulation times (counted from the command with \"relative_times\")",
+              "description": "The servers serve nothing between two simulation times (counted from the command with \"relative_times\"), the end after the start",
               "properties": {
                 "start": {
                   "type": "number",
@@ -378,12 +380,12 @@
             },
             "offered_messages_per_second": {
               "type": "number",
-              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form",
+              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load when it has a closed form (an exponential service time, or a constant link rate with one message size and one server) and the queue keeps up with the load; otherwise the queue is simulated",
               "exclusiveMinimum": 0
             },
             "coupling_step": {
               "type": "number",
-              "description": "Coupling step of the orchestrator (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that the queue starts from the delays of its steady state",
+              "description": "Coupling step of the session (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that a simulated queue starts from the delays of its steady state",
               "exclusiveMinimum": 0
             },
             "reset": {
@@ -459,7 +461,12 @@
               },
               "max_backlog_seconds": 1,
               "reset": true,
-              "relative_times": true
+              "relative_times": true,
+              "service_rate_factor": 2,
+              "pause": {
+                "start": 5,
+                "end": 6
+              }
             }
           ]
         },
@@ -630,7 +637,7 @@
                 "object",
                 "null"
               ],
-              "description": "Every server stops between two simulation times (counted from the command with \"relative_times\"); null ends a pause",
+              "description": "The servers serve nothing between two simulation times (counted from the command with \"relative_times\"), the end after the start; null ends a pause",
               "properties": {
                 "start": {
                   "type": "number",
@@ -660,7 +667,7 @@
                 "number",
                 "null"
               ],
-              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load, when it has a closed form; null removes it",
+              "description": "Load offered to the element (messages per second): the delay of a message is drawn from the steady state of the queue under this load when it has a closed form (an exponential service time, or a constant link rate with one message size and one server) and the queue keeps up with the load; otherwise the queue is simulated; null removes it",
               "exclusiveMinimum": 0
             },
             "coupling_step": {
@@ -668,7 +675,7 @@
                 "number",
                 "null"
               ],
-              "description": "Coupling step of the orchestrator (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that the queue starts from the delays of its steady state; null removes it",
+              "description": "Coupling step of the session (s): each message is scheduled at an instant drawn in the step that ends at its arrival, so that a simulated queue starts from the delays of its steady state; null removes it",
               "exclusiveMinimum": 0
             },
             "relative_times": {
@@ -689,7 +696,8 @@
               "relative_times": true,
               "background_load": null,
               "max_backlog_seconds": 0.8,
-              "history_window": 20
+              "history_window": 20,
+              "pause": null
             }
           ],
           "allOf": [
@@ -742,7 +750,7 @@
             },
             "recovery": {
               "type": "number",
-              "description": "Time over which the element returns to its own function at the end of the pattern (s), instead of at once",
+              "description": "Time over which the element comes back linearly to its own parameters after the end of the pattern (s); a positive one needs \"duration\"",
               "minimum": 0,
               "default": 0
             },
@@ -763,11 +771,26 @@
             "type",
             "pattern"
           ],
+          "if": {
+            "properties": {
+              "recovery": {
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "recovery"
+            ]
+          },
+          "then": {
+            "required": [
+              "duration"
+            ]
+          },
           "additionalProperties": false
         },
         {
           "type": "object",
-          "description": "Background load switched on and off periodically: on for \"duty\" of each \"period\"",
+          "description": "Background load in bursts: \"intensity\" times the capacity during the first \"duty\" of each \"period\". A burst and a gap last at least the \"fluid_step\" of the queue, \"ramp\" is at most the length of a burst, at most 1000 bursts fit in \"duration\", and a pattern that starts later (\"delay\") needs a \"duration\". Needs a single-server queue",
           "properties": {
             "type": {
               "type": "string",
@@ -793,24 +816,27 @@
             },
             "period": {
               "type": "number",
-              "description": "Period of the pulses (s)",
+              "description": "Time between the starts of two bursts (s)",
               "exclusiveMinimum": 0
             },
             "duty": {
               "type": "number",
-              "description": "Share of the period during which the load is on",
+              "description": "Share of the period with the load on",
               "exclusiveMinimum": 0,
-              "exclusiveMaximum": 1
+              "exclusiveMaximum": 1,
+              "default": 0.5
             },
             "intensity": {
               "type": "number",
-              "description": "Background load during a pulse, as a multiple of the capacity",
-              "exclusiveMinimum": 0
+              "description": "Background load during a burst, as a multiple of the capacity",
+              "exclusiveMinimum": 0,
+              "default": 3
             },
             "ramp": {
               "type": "number",
-              "description": "Rise time of the load at the start of a pulse (s)",
-              "minimum": 0
+              "description": "Rise time of the load at the start of a burst (s); 0: the load starts at once",
+              "minimum": 0,
+              "default": 0
             }
           },
           "required": [
@@ -818,11 +844,38 @@
             "pattern",
             "period"
           ],
+          "if": {
+            "properties": {
+              "delay": {
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "delay"
+            ]
+          },
+          "then": {
+            "required": [
+              "duration"
+            ]
+          },
+          "examples": [
+            {
+              "type": "pattern",
+              "pattern": "pulsed_flood",
+              "delay": 0.5,
+              "duration": 10,
+              "period": 2,
+              "duty": 0.25,
+              "intensity": 3,
+              "ramp": 0.1
+            }
+          ],
           "additionalProperties": false
         },
         {
           "type": "object",
-          "description": "Interruption with buffering: the servers stop for \"duration\", the messages are held in the buffer, then served",
+          "description": "Interruption with buffering: the servers of the queue serve nothing for \"duration\"; what arrives waits in the buffer (and is lost when it is full), then is served",
           "properties": {
             "type": {
               "type": "string",
@@ -853,7 +906,7 @@
         },
         {
           "type": "object",
-          "description": "Link rate multiplied by \"factor\". Needs a queue with a constant \"link_rate_bps\"",
+          "description": "Capacity multiplied by \"factor\": the link rate of a queue described by \"link_rate_bps\", or the service rate of a queue described by \"service_time\". The parameters it changes must be constant numbers in the description of the queue",
           "properties": {
             "type": {
               "type": "string",
@@ -876,13 +929,13 @@
             },
             "recovery": {
               "type": "number",
-              "description": "Time over which the element returns to its own function at the end of the pattern (s), instead of at once",
+              "description": "Time over which the element comes back linearly to its own parameters after the end of the pattern (s); a positive one needs \"duration\"",
               "minimum": 0,
               "default": 0
             },
             "factor": {
               "type": "number",
-              "description": "Factor applied to the link rate",
+              "description": "Factor applied to the capacity",
               "exclusiveMinimum": 0
             },
             "extra_delay": {
@@ -896,6 +949,21 @@
             "pattern",
             "factor"
           ],
+          "if": {
+            "properties": {
+              "recovery": {
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "recovery"
+            ]
+          },
+          "then": {
+            "required": [
+              "duration"
+            ]
+          },
           "additionalProperties": false
         },
         {
@@ -923,7 +991,7 @@
             },
             "recovery": {
               "type": "number",
-              "description": "Time over which the element returns to its own function at the end of the pattern (s), instead of at once",
+              "description": "Time over which the element comes back linearly to its own parameters after the end of the pattern (s); a positive one needs \"duration\"",
               "minimum": 0,
               "default": 0
             },
@@ -938,11 +1006,26 @@
             "pattern",
             "extra_delay"
           ],
+          "if": {
+            "properties": {
+              "recovery": {
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "recovery"
+            ]
+          },
+          "then": {
+            "required": [
+              "duration"
+            ]
+          },
           "additionalProperties": false
         },
         {
           "type": "object",
-          "description": "Ends every delay pattern on the element; the queue keeps its messages",
+          "description": "Ends every delay pattern on the element, a stall in progress included; the queue keeps its messages",
           "properties": {
             "type": {
               "type": "string",
