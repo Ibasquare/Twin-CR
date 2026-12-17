@@ -41,6 +41,13 @@
             {"title": "NoDropFunction", "type": "object", "maxProperties": 0}
           ]
         },
+        "backup": {
+          "description": "Backup path given to the elements, or the change of the one they have; null removes it. Its drop_function and delay_function take the patterns of the primary (clear included)",
+          "oneOf": [
+            {"$ref": "backup.json"},
+            {"type": "null"}
+          ]
+        },
         "corruption_functions": {
           "type": "array",
           "description": "List of corruption functions",

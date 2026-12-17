@@ -64,6 +64,34 @@ value that was drawn. Without `coupling_step` the sources are taken as steady st
 Traffic sizing requires the undirected cyber graph to be a tree (a star is a valid tree): every source must have one
 unambiguous route to the selected sink.
 
+### Backup path
+
+A link rule or a link hint may give the link a backup path
+([configuration reference, section 3.1](ifm_configuration.md#31-backup-path)) with `backup_type`, a link profile, and
+`backup_switchover`, in seconds:
+
+```json
+{"generator": {"link_profiles": [{"fromtype": "RTU", "totype": "ARP", "profile": "wan_iec104",
+                                  "backup_type": "radio_narrowband", "backup_switchover": 5}]}}
+```
+
+```json
+{"from": "S1", "fromtype": "RTU", "to": "A1", "totype": "ARP", "link_type": "wan_iec104",
+ "backup_type": "satellite_vsat", "backup_switchover": 2}
+```
+
+The hint of a link that names a `backup_type` gives its backup; otherwise the rule that gives the link its profile
+does, and a link whose profile comes from its own hint or from the default profile has no backup from a rule. Both
+keys are needed: one without the other, a `backup_switchover` that is negative or not finite, or an unknown profile is
+refused. The backup is drawn from its profile with draws of its own, so it changes nothing in the draws of the link and
+of the other elements. With `generator.traffic` it is sized for the traffic of the link by the same rules as the link
+(capacity, buffers, steady state), and the changes are listed under `adjusted_for_load` with ` (backup)` after the
+name of the element. The block is written on both directions of the link, under `backup`, and the backup profile is
+counted under `profiles` in the report. For each loaded direction, the report row of the link has a `backup` entry
+with its `profile`, `switchover`, and, when the backup's queue can be analysed, its `service_seconds`, `utilisation`
+and `mean_seconds` when it carries the traffic of the link; the summary gives the highest of these utilisations as
+`highest_backup_utilisation`. A link described in `links_characteristics` is left as given, without a backup.
+
 ## Game Master contingency patterns
 
 The generated network uses the same live `change_network_characteristics` command as a hand-written network. A

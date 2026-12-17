@@ -27,6 +27,7 @@ on:
       - 'schemas/Orchestrator/Requests/drop_function.json'
       - 'schemas/Orchestrator/Requests/link.json'
       - 'schemas/Orchestrator/Requests/cyber_characteristics.json'
+      - 'schemas/Orchestrator/Requests/backup.json'
       - 'schemas/Orchestrator/Requests/cyber_config_generator.json'
   pull_request:
     branches: [main, develop]

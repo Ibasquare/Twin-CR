@@ -27,6 +27,15 @@
     "profile": {
       "type": "string",
       "description": "Compatibility alias for link_type"
+    },
+    "backup_type": {
+      "type": "string",
+      "description": "Optional network-generator profile of a backup path of the link; needs backup_switchover"
+    },
+    "backup_switchover": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Switchover of the backup path named by backup_type, in seconds"
     }
   },
   "required": ["from", "to"]

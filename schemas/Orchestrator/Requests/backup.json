@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BackupPath",
+  "type": "object",
+  "description": "Backup path of a communication element (link or node): it carries the messages from 'switchover' seconds after the start of an outage of the element's own functions (the primary) until the primary is back. In a cyber configuration, and in a command on an element without a backup, 'switchover' is required; in a command on an element that has one, the block changes only what it lists. Read back by get_link_characteristics and get_node_characteristics with 'switchover' and, when set, the two functions",
+  "properties": {
+    "switchover": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Seconds from the start of an outage of the primary to the moment the backup carries; finite"
+    },
+    "delay_function": {
+      "description": "Delay function of the backup; {} in a command removes it",
+      "oneOf": [
+        {"$ref": "delay_function.json"},
+        {"title": "NoDelayFunction", "type": "object", "maxProperties": 0}
+      ]
+    },
+    "drop_function": {
+      "description": "Drop function of the backup; {} in a command removes it",
+      "oneOf": [
+        {"$ref": "drop_function.json"},
+        {"title": "NoDropFunction", "type": "object", "maxProperties": 0}
+      ]
+    }
+  },
+  "additionalProperties": false
+}

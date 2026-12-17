@@ -16,6 +16,9 @@
         "$ref": "corruption_function.json"
       }
     },
+    "backup": {
+      "$ref": "backup.json"
+    },
     "_profile": {
       "type": "string",
       "description": "Profile recorded by the offline network generator"

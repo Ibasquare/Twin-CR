@@ -16,6 +16,20 @@
       "type": "object",
       "description": "State of the drop function; absent when the element has none. A loss or outage process gives its state and its next transition, a pattern its name and its window (from, to)"
     },
+    "backup": {
+      "type": "object",
+      "description": "State of the backup path; present only on an element that has one",
+      "properties": {
+        "carrying": {"type": "boolean", "description": "the backup carries the messages at the time of the reply"},
+        "available": {"type": "boolean", "description": "the drop function of the backup makes it available at that time"},
+        "switchover": {"type": "number", "minimum": 0},
+        "carries_from": {"type": "number", "description": "simulation time from which the backup carries, as known at that time; absent when not known"},
+        "carries_until": {"type": "number", "description": "simulation time until which the backup carries, as known at that time; absent when not known"},
+        "delay_function": {"type": "object", "description": "State of the backup's delay function, as for the element; absent when it has none"},
+        "drop_function": {"type": "object", "description": "State of the backup's drop function, as for the element; absent when it has none"}
+      },
+      "required": ["carrying", "available", "switchover"]
+    },
     "corruption_functions": {
       "type": "array",
       "items": {

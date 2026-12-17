@@ -51,10 +51,81 @@ A JSON object with five fields; only `links` is mandatory. See [README.md, secti
 | `nodes_characteristics` | characteristics of one node (`node`) |
 | `nodes_characteristics_by_node_type` | characteristics of every node of a type (`type`) |
 
-Characteristics are any of `delay_function`, `drop_function` and `corruption_functions` (a list). An element that has
-an entry of its own does not receive the characteristics of its type. A function that is not given is absent: the
-element does not drop, delay or corrupt. A message crossing an element goes through its drop function, then its delay
-function, then its corruption functions.
+Characteristics are any of `delay_function`, `drop_function`, `corruption_functions` (a list) and `backup`
+(section 3.1). An element that has an entry of its own does not receive the characteristics of its type. A function
+that is not given is absent: the element does not drop, delay or corrupt. A message crossing an element goes through
+its drop function, then its delay function, then its corruption functions.
+
+### 3.1. Backup path
+
+A link of the model is a logical channel: when the equipment under it fails, the traffic may be rerouted. `backup`
+gives an element (a link or a node) a second path with a model of its own, which carries the messages while the
+first path, the primary, is out of service:
+
+```json
+{"from": "ARP_1", "to": "SCADA",
+ "delay_function": {"type": "queue", "link_rate_bps": 570000, "message_size_bytes": 300, "propagation_delay": 0.0199},
+ "drop_function": {"type": "outage_repair", "up_duration": {"type": "exponential", "mean": 2.6e6},
+                   "down_duration": {"type": "lognormal", "mean": 900, "stddev": 600}},
+ "backup": {"switchover": 5,
+            "delay_function": {"type": "queue", "link_rate_bps": 128000, "message_size_bytes": 300, "propagation_delay": 0.28},
+            "drop_function": {"type": "random", "value": 0.001}}}
+```
+
+| Key | Meaning |
+|---|---|
+| `switchover` | seconds, a finite number, 0 or more: time from the start of an outage of the primary to the moment the backup carries; mandatory |
+| `delay_function` | optional, any delay function of section 4 |
+| `drop_function` | optional, any drop function of section 5.1 |
+
+A `backup` inside a `backup`, another key, or a `switchover` that is negative, not finite or not a number is refused
+with what to write. A backup belongs to one direction of a link: a link with a backup in one direction only is
+accepted, and the log of the start names such links in one warning.
+
+```
+primary    up ─────────┐ down                              ┌─ up
+                       └───────────────────────────────────┘
+messages   primary     │ lost (switchover) │ backup         │ primary
+                    T_down           T_down + S           T_up
+```
+
+Behaviour:
+
+- A message whose time at the element is in `[T_down + S, T_up)` crosses the backup: its drop function, then its
+  delay function. The drop and delay functions of the primary are not called for it. Any other message crosses the
+  primary as on an element without a backup: during the switchover the drop function of the primary decides, and it
+  loses the message since the primary is down. An outage not longer than the switchover never reaches the backup.
+- The outage is any outage of the primary: drawn by its drop function (`outage_repair`, `flapping` and the other
+  functions that make it unavailable) or sent by a command (a `failure` pattern, section 7.2). No other command is
+  needed: a failure on an element with a backup is a rerouted outage.
+- The corruption functions of the element act on the messages of both paths.
+- While the backup carries, the processes of the primary go on in time, and its queue receives nothing.
+- The random streams of the backup's functions are their own: a backup changes nothing in the draws of the primary,
+  and a configuration without a backup gives the messages it gives without this key.
+
+Availability: the element is available when the primary is, or when the backup carries and its drop function makes
+it available. A monitored path is therefore unavailable during the switchover only: its general interrogation
+follows the end of the switchover, and the return to the primary is not an interruption. If the backup goes down
+while it carries, the element is unavailable until the backup or the primary is back.
+
+Limits:
+
+- The model applies the whole path of a message when it is sent, so an element behind a delay `d` receives messages
+  up to `d` ahead of the clock, while the outages of the primary are followed at the clock. The interval in which the
+  backup carries is set one transition ahead: while the primary is up, from its next outage known to its drop
+  function; while it is down, until its known repair. A message takes the path of its own time, unless two changes
+  of the primary are closer to each other than the delay upstream of the element. Then a message sent before the
+  clock reaches the first change follows what was known at that time: after an outage shorter than that delay, a
+  message that reaches the element after the repair but was sent before the outage started crosses the backup; after
+  a repair followed by another outage within that delay, a message that reaches the element in the second outage,
+  after its switchover, but was sent before the repair crosses the primary and is lost.
+- A failure sent by a command acts on the messages sent from the command on: a message sent before it crosses the
+  element as it was when the message was sent, as on an element without a backup.
+- The delay function of a backup does not hold messages: a `stall` on a backup gives each message, when it reaches
+  the element, the end the stall has then, and a later `clear` or a change of the stall does not move it. What the
+  primary holds when an outage starts stays held by the primary and leaves as it does on an element without a backup.
+- A node that forwards its messages to a network simulator (a Cycosim node) applies no function of its own: a backup
+  on it has no effect.
 
 ## 4. Delay functions
 
@@ -646,9 +717,11 @@ Details: [ifm_network_generator.md](ifm_network_generator.md#game-master-conting
 A link of the model is the path of the information between two nodes, not one line: several routers and lines may
 carry it. The loss of one of them is therefore a contingency of the link, and its effect depends on what remains under
 the link. With no other path, every message is lost (`failure`). With another path, the messages are lost during the
-switchover, then arrive later: a `failure` limited to the switchover, sent together with a `latency` for the whole
-contingency. When the other path has less capacity, `degraded_capacity` replaces `latency`: the rate of the queue is
-multiplied by `factor`, so the delay grows with the traffic and messages are lost once the buffer is full.
+switchover, then arrive later. On an element that has a backup path (section 3.1), a `failure` is enough: the backup
+carries after its switchover. On an element without one, the same effect is written in the command: a `failure`
+limited to the switchover, sent together with a `latency` for the whole contingency. When the other path has less
+capacity, `degraded_capacity` replaces `latency`: the rate of the queue is multiplied by `factor`, so the delay grows
+with the traffic and messages are lost once the buffer is full.
 
 ```json
 {"command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_2", "to": "SCADA"}],
@@ -657,6 +730,48 @@ multiplied by `factor`, so the delay grows with the traffic and messages are los
 ```
 
 A link has one direction: the command above is repeated for the link from `SCADA` to `ARP_2` to act on both.
+
+The backup path of an element is given or changed by the same command, with `backup` and the keys of section 3.1:
+
+```json
+{"command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_2", "to": "SCADA"}],
+ "backup": {"switchover": 5, "delay_function": {"type": "queue", "link_rate_bps": 128000, "propagation_delay": 0.28}}}
+```
+
+- `delay_function` and `drop_function` at the top level of the command act on the primary, `backup` on the backup.
+  Both may be in one command.
+- On an element without a backup, a block with `switchover` creates one; a block without it is refused. On an element
+  that has one, the block changes what it lists: `switchover` alone changes the switchover, `delay_function` or
+  `drop_function` replaces that function of the backup, and an empty object (`{}`) removes it.
+- Inside `backup`, `drop_function` and `delay_function` take the patterns of this section, as on the primary: a drop
+  pattern is laid over the drop function of the backup (or over nothing, when it has none), a delay pattern needs a
+  queue on the backup, and `clear` removes the patterns of the backup. A `clear` is accepted whether the backup has a
+  pattern or not; on a backup that had no drop function, no `drop_function` is left after it.
+- `"backup": null` removes the backup: from then on the traffic crosses the primary, and is lost while the primary is
+  down.
+- `clear` of the primary during the switchover, or while the backup carries, brings the traffic back to the primary at
+  once. `clear_network_contingencies` also removes the patterns of the backups.
+- `t_start`, `stagger` and the times of the patterns act as for the other functions.
+
+A failure of the primary and of the backup in one command is an outage with no backup path: the element is
+unavailable for the whole outage.
+
+```json
+{"command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_2", "to": "SCADA"}],
+ "drop_function": {"type": "pattern", "pattern": "router_failure", "duration": 120},
+ "backup": {"drop_function": {"type": "pattern", "pattern": "router_failure", "duration": 120}}}
+```
+
+`get_link_characteristics` and `get_node_characteristics` show a key `backup` on an element that has one, with its
+`switchover` and, when set, its `delay_function` and `drop_function` described as those of the primary are (a pattern
+shows the function it is laid over under `over`, absent when it is laid over nothing):
+
+```json
+"backup": {"switchover": 5,
+           "delay_function": {"type": "queue", "link_rate_bps": 128000, "propagation_delay": 0.28},
+           "drop_function": {"type": "pattern", "pattern": "router_failure", "duration": 120,
+                             "over": {"type": "random", "value": 0.001}}}
+```
 
 A command applies its functions to all its elements at the same instant, unless it has a `stagger`: a time in seconds
 between two elements. The first element gets the functions at the time of the command, each following one `stagger`
@@ -694,7 +809,10 @@ In Argus, the Game Master applies these patterns from the IFL viewer: select a n
 **Contingency** list, fill in its parameters and press **Apply**. On a link, the list offers the router outage with
 traffic rerouted (with a capacity factor for the backup path: 1 keeps the capacity) and with no backup path, applied
 to both directions unless **Both directions** is unticked; on a node, the outage of the node with and without a
-backup. The other entries are the patterns of the table above, one by one, then the integrity contingencies
+backup. On an element with a backup path (section 3.1), **Router outage (traffic rerouted)** asks only for the start
+and the duration, and sends the failure pattern to the primary, which the backup then relieves; **Router outage (no
+backup path)** sends it to the primary and to the backup. The two outage entries of a node act in the same way. The
+other entries are the patterns of the table above, one by one, then the integrity contingencies
 (section 7.3); those that take a `recovery` have a **Recovery** field. Every field of **Selective loss** is optional;
 a request without a source, a signal, a kind or a share is refused, and the refusal says what to give. **Clear all**, in the bar of the viewer, sends `clear_network_contingencies` after a second press. The entries
 of that list (label, patterns, parameters and their bounds) are described in
@@ -821,6 +939,22 @@ delay function, of its drop function and of its corruption functions.
 without memory; `corruption_functions` is present when one function of the list has a state, with one entry per
 function.
 
+An element with a backup path (section 3.1) has a key `backup` in its state:
+
+```json
+"backup": {"carrying": true, "available": true, "switchover": 5.0, "carries_from": 6.0, "carries_until": 121.0,
+           "delay_function": {"servers": 1, "served": 412, "dropped": 0, "busy_until": 7.21, "utilisation": 0.18},
+           "drop_function": {}}
+```
+
+| Key | Meaning |
+|---|---|
+| `carrying` | the backup carries the messages at the time of the reply |
+| `available` | the drop function of the backup makes it available at that time |
+| `switchover` | as configured |
+| `carries_from`, `carries_until` | the interval in which the backup carries, as known at that time (section 3.1): `carries_from` while the primary is up and its next outage is known, or during an outage; `carries_until` during an outage whose end is known. Absent otherwise |
+| `delay_function`, `drop_function` | the states of the backup's functions, as in the table below; present when the backup has that function |
+
 | Function | Its state |
 |---|---|
 | `queue` | `servers`; `served` and `dropped`, the messages it delivered and those its buffer lost; `busy_until`, the time at which its last scheduled message leaves (null when none is scheduled); `utilisation`, the share of the time its servers were busy. With a background load, `background_backlog_seconds`; once changed in place by a command, `live_changes`; with `offered_messages_per_second` or `coupling_step`, `mode` (`steady_state` or `simulated`) |
@@ -882,8 +1016,9 @@ state of each loss process with the time to its next change, and for each plausi
 check it is (what it selects, its range and rate, its action when not `"flag"`), then the values it judged and
 rejected, with the criteria that rejected them (`*_U_value analogue; 200 to 250, rate 2/s: 1,200 judged, 14 rejected
 (range 2, rate 12)`), and the messages it could not flag or judged without a reference when there are any. On the diagram, an element under a contingency in
-force is drawn with a thicker coloured line, dashed while it is out of service; a line shows the stronger mark of
-the two directions of its link. The diagram is read with `get_network_state` every two seconds for the elements on
+force is drawn with a thicker coloured line, dashed while it is out of service; an element whose backup path
+carries is marked "carried by the backup path", with a dotted line; a line shows the stronger
+mark of the two directions of its link. The diagram is read with `get_network_state` every two seconds for the elements on
 screen, in at most four commands (2000 elements): beyond that the viewer says for how many elements the state was
 read. The Game Master back end serves these readings on `/get-node-state`, `/get-link-state` and
 `/get-network-state`; the SCADA back end does not, since a state names the contingencies in force.
@@ -944,6 +1079,10 @@ The check covers:
   stops the staggered changes in progress (the elements that such a change no longer reaches are not checked). A
   file that gives an element a queue and later a pattern loads; a pattern on an element that has no queue at that
   time is refused;
+- the `backup` of a command (section 3.1): the block, its functions as above, and what a block needs on its element.
+  The check follows whether each element has a backup, and the delay function of that backup: a block without
+  `switchover` on an element that has no backup at that time is refused, and so is a delay pattern on a backup
+  without a queue. `"backup": null` and `clear_network_contingencies` are followed too;
 - the other commands, by the check they run when they are sent live.
 
 It leaves to the time of the command:
@@ -976,13 +1115,17 @@ configuration file from a graph and hints. `ifm_generate_network --profiles` lis
 
 | Field of the input | Meaning |
 |---|---|
-| `links` | as in section 3, with an optional `link_type` (name of a profile) per link |
+| `links` | as in section 3, with an optional `link_type` (name of a profile) per link, and optional `backup_type` and `backup_switchover` (a backup path, below) |
 | `generator.seed` | mandatory (or `--seed`): same input and same seed give the same file |
-| `generator.link_profiles`, `generator.node_profiles` | rules that assign a profile by name or node type |
+| `generator.link_profiles`, `generator.node_profiles` | rules that assign a profile by name or node type; a link rule may also give `backup_type` and `backup_switchover` |
 | `generator.default_link_profile`, `generator.default_node_profile` | profile of the elements no rule matches |
 | `generator.profiles` | user-defined profiles |
 | `generator.traffic` | declared traffic, to size the queues, and with `coupling_step` their buffers, and report their load; with `steady_state` the queues are written with their load and the coupling step (section 4.1) |
 | `links_characteristics`, `nodes_characteristics` | explicit characteristics, as in section 3 |
+
+A link rule or a link hint with `backup_type` (a link profile) and `backup_switchover` (seconds) gives the link a
+backup path (section 3.1), drawn from that profile, sized for the traffic of the link as the link is, and written on
+both directions. The report gives its utilisation when it carries that traffic.
 
 Details: [ifm_network_generator.md](ifm_network_generator.md).
 
@@ -998,12 +1141,12 @@ Details: [ifm_network_generator.md](ifm_network_generator.md).
 ## 10. Schemas and examples
 
 JSON schemas, in `schemas/Orchestrator/Requests/`: `delay_function.json`, `drop_function.json`,
-`corruption_function.json`, `cyber_characteristics.json`, `link.json`, `command_change_network_characteristics.json`,
-`command_clear_network_contingencies.json`, `command_get_node_state.json`, `command_get_link_state.json`,
-`command_get_network_state.json` and their replies (`*-reply.json`, `element_state.json`), `cyber_config_generator.json`.
-The parameters that can vary in time follow `time_function.json`, the random durations `random_distribution.json` and
-`duration.json`. The `examples` of a schema give a valid description where parameters depend on each other; the
-ThreadSanitizer run (`tests/native/tsan.py`) sends its first one.
+`corruption_function.json`, `cyber_characteristics.json`, `backup.json`, `link.json`,
+`command_change_network_characteristics.json`, `command_clear_network_contingencies.json`, `command_get_node_state.json`,
+`command_get_link_state.json`, `command_get_network_state.json` and their replies (`*-reply.json`, `element_state.json`),
+`cyber_config_generator.json`. The parameters that can vary in time follow `time_function.json`, the random durations
+`random_distribution.json` and `duration.json`. The `examples` of a schema give a valid description where parameters
+depend on each other; the ThreadSanitizer run (`tests/native/tsan.py`) sends its first one.
 
 Examples, in `docs/orchestrator/examples/4Bus/`:
 
