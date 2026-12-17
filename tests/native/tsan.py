@@ -38,7 +38,8 @@ STRINGS = {
     "id": "NETWORK_PL1_breaker1_state_value", "command_id": "NETWORK_PL1_breaker1_state_value", "tase2_id": "PL1_breaker1",
     "iidm_id": "PL1_breaker1", "dynamic_model": "PL1", "attribute": "state", "topic": "substation_1",
     "Node": "substation_1", "source": "SCADA", "destination": "substation_1", "from": "ARP_2", "to": "SCADA",
-    "fromtype": "ARP", "totype": "SCADA", "link_type": "wan_iccp", "profile": "wan_iccp",
+    "fromtype": "ARP", "totype": "SCADA", "link_type": "wan_iccp", "profile": "wan_iccp", "backup_type": "wan_iec104",
+    "signals": "NETWORK_PL1_breaker1_state_value", "topics": "substation_1",
 }
 # The example has no purely dynamic model: an input with these properties is added to it
 DYNAMIC_MODEL = {"model": "PL1", "model_lib": "DynamicModel", "kind": "state", "id": "NETWORK_PL1_breaker1_state_value",
@@ -112,6 +113,8 @@ def instances(schema: dict, document: dict, already_tried: set[str], name: str =
             return [1]
         case "number":
             return [0.1]
+        case "null":
+            return [None]
     for key in (name, schema.get("title")):
         if key in STRINGS:
             return [STRINGS[key]]
