@@ -602,8 +602,12 @@ until cleared) are in seconds from the moment the command takes effect.
 A drop pattern is laid over the drop function of the element and gives it back when it ends. A delay pattern acts on
 the queue of the element and is refused on an element without a queue. It changes some parameters of the queue and
 gives them back when it ends or is cleared: the link rate or the service rate, the propagation delay, the background
-load of the queue itself, or its pause. These must then be constants in the description of the queue, and a pause of
-its own must be over when a `stall` comes.
+load of the queue itself, or its pause. These must then be constants in the description of the queue, with two
+exceptions. A background load of the queue that varies in time is accepted by `ddos` and `pulsed_flood` once it no
+longer changes at the command: the flood starts from its final value, comes back to it, and `clear` gives it back as a
+constant; a load that still changes at the command, or a periodic one, is refused with the time until which it
+changes, whatever the `delay` of the flood, which replaces the load of the queue at the command. A pause of the queue
+itself must be over when a `stall` comes.
 
 Each delay pattern sets its own parameter of the queue: `ddos` and `pulsed_flood` the background load, `stall` the
 pause of the servers, `degraded_capacity` the rate (and the propagation delay with `extra_delay`), `latency` the
@@ -648,8 +652,7 @@ slow ramp with a plateau is a `ddos` with a long `ramp`.
 `ramp` seconds, at most the length of a burst. The queue fills during a burst and drains during a gap, so messages are
 delayed or lost in waves. With a `duration` the last burst is cut at the end, and at most 1000 bursts fit. Without a
 `duration` the bursts repeat until `clear`, and a `delay` is refused. A burst and a gap last at least the `fluid_step`
-of the queue. Between the bursts and after them the load is the constant load of the queue itself, if it has one, as
-for `ddos`. `ddos` and `pulsed_flood` both set the background load of the queue: the one sent last takes the place
+of the queue. Between the bursts and after them the load is the own load of the queue, if it has one, as for `ddos`. `ddos` and `pulsed_flood` both set the background load of the queue: the one sent last takes the place
 of the other.
 
 `recovery` (seconds, default 0) is the time that `ddos`, `degraded_capacity` and `latency` take to come back to normal

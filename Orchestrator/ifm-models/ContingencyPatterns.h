@@ -60,13 +60,13 @@ co-simulation of power systems.
  *
  * Delay patterns (elements with a "queue" delay function):
  *   ddos           flood: a background load rising to 'intensity' times the capacity (default 1.5) over 'ramp'
- *                  seconds (default 5), from the constant load of the queue itself if it has one, and back to it
- *                  after. The queue fills, delays grow and messages are lost when the buffer is full. Single server
+ *                  seconds (default 5), from the load of the queue itself if it has one, and back to it after; a
+ *                  load of its own that varies in time must have stopped changing at the command (its final value). The queue fills, delays grow and messages are lost when the buffer is full. Single server
  *                  only. Alias: flood.
  *   pulsed_flood   flood in bursts: every 'period' seconds the background load is at 'intensity' times the capacity
  *                  (default 3) for a share 'duty' of the period (default 0.5), each burst rising over 'ramp' seconds
- *                  (default 0), from the constant load of the queue itself if it has one, and back to it in a gap
- *                  and after. The queue fills in a burst and drains in a gap. Single server only. Alias: pulsed_ddos.
+ *                  (default 0), from the load of the queue itself if it has one (as for ddos), and back to it in
+ *                  a gap and after. The queue fills in a burst and drains in a gap. Single server only. Alias: pulsed_ddos.
  *   stall          the element forwards nothing for 'duration' seconds and keeps what it receives: its servers pause
  *                  (the "pause" of the queue), the messages come out from the end of the stall on, in their order, and
  *                  those that its buffer cannot hold are lost (a link under a reliable transport during a short
@@ -379,12 +379,29 @@ inline double nominalOf(const nlohmann::json& description, const char* key, cons
 }
 
 /**
- * The constant background load of the queue itself, which a flood starts from and comes back to (0 without one). The
- * first pattern that sets the load records it in 'nominal' (none: null), so that "clear" gives it back.
+ * The background load of the queue itself, which a flood starts from and comes back to (0 without one). The first
+ * pattern that sets the load records it in 'nominal' (none: null), so that "clear" gives it back. A load given as a
+ * time function is taken at its final value when it no longer changes after 'now': the flood replaces the load of the
+ * queue at the command, whatever its delay, so a load that still changes then would be cut, and is refused.
  */
-inline double ownLoad(const nlohmann::json& description, nlohmann::json& nominal, const std::string& name) {
+inline double ownLoad(const nlohmann::json& description, nlohmann::json& nominal, const std::string& name, double now) {
     if (!nominal.contains("background_load")) {
-        const double load = nominalOf(description, "background_load", name, 0.0);
+        double load = 0.0;
+        if (description.contains("background_load") && !description.at("background_load").is_number()) {
+            if (description.value("relative_times", false))
+                throw std::invalid_argument("Pattern '" + name + "': the 'background_load' of this queue is in relative times, which cannot be placed here; "
+                                            "send the full description instead");
+            const TimeFunction own = TimeFunction::fromJson(description.at("background_load"));
+            const double settled = own.settledAfter();
+            if (!(settled <= now))
+                throw std::invalid_argument("Pattern '" + name + "': the 'background_load' of this queue " +
+                                            (std::isfinite(settled) ? "changes until t = " + nlohmann::json(settled).dump() + " s"
+                                                                    : std::string("never stops changing (it is periodic)")) +
+                                            ", and a flood replaces it at the command: send the flood once that load no longer changes, or send the full description instead");
+            load = own.finalValue();
+        } else {
+            load = nominalOf(description, "background_load", name, 0.0);
+        }
         nominal["background_load"] = description.contains("background_load") ? nlohmann::json(load) : nlohmann::json();
         return load;
     }
@@ -500,7 +517,7 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
         if (!(intensity > 0)) throw std::invalid_argument("Pattern '" + name + "': 'intensity' (load as a multiple of the capacity) must be positive");
         if (!(ramp >= 0)) throw std::invalid_argument("Pattern '" + name + "': 'ramp' must be non-negative");
         // The load of the queue itself (none: null) is recorded, given back after the window and by "clear"
-        const double base = patterns::ownLoad(description, nominal, name);
+        const double base = patterns::ownLoad(description, nominal, name, now);
         update["_nominal"] = nominal;
         ramp = std::min(ramp, 0.5 * (to - from));
         if (ramp <= 0) {
@@ -538,7 +555,7 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
         if (!std::isfinite(to) && from > now)
             throw std::invalid_argument("Pattern '" + name + "': a flood in bursts that starts later ('delay') needs a 'duration'");
         // As for ddos, the bursts start from the load of the queue itself and come back to it
-        const double base = patterns::ownLoad(description, nominal, name);
+        const double base = patterns::ownLoad(description, nominal, name, now);
         update["background_load"] = patterns::pulses(from, to, period, burst, ramp, intensity, base);
         update["_nominal"] = nominal;
     } else if (name == "stall") {

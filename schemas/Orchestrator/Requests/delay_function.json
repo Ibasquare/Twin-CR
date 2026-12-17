@@ -724,7 +724,7 @@
       "oneOf": [
         {
           "type": "object",
-          "description": "Background load rising to \"intensity\" times the capacity, from the constant load of the queue itself and back to it after. Needs a single-server queue",
+          "description": "Background load rising to \"intensity\" times the capacity, from the load of the queue itself and back to it after; a load of the queue that varies in time must no longer change at the command, and its final value is taken, given back by \"clear\". Needs a single-server queue",
           "properties": {
             "type": {
               "type": "string",
@@ -790,7 +790,7 @@
         },
         {
           "type": "object",
-          "description": "Background load in bursts: \"intensity\" times the capacity during the first \"duty\" of each \"period\", and the constant load of the queue itself in between and after. A burst and a gap last at least the \"fluid_step\" of the queue, \"ramp\" is at most the length of a burst, at most 1000 bursts fit in \"duration\", and a pattern that starts later (\"delay\") needs a \"duration\". Needs a single-server queue",
+          "description": "Background load in bursts: \"intensity\" times the capacity during the first \"duty\" of each \"period\", and the load of the queue itself in between and after (as for \"ddos\"). A burst and a gap last at least the \"fluid_step\" of the queue, \"ramp\" is at most the length of a burst, at most 1000 bursts fit in \"duration\", and a pattern that starts later (\"delay\") needs a \"duration\". Needs a single-server queue",
           "properties": {
             "type": {
               "type": "string",

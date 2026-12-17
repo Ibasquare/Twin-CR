@@ -26,6 +26,7 @@ co-simulation of power systems.
 #include <memory>
 #include <random>
 #include <sstream>
+#include <tuple>
 #include <vector>
 
 using json = nlohmann::json;
@@ -1234,6 +1235,51 @@ TEST(QueuePattern, AStallIsRefusedWhileAPauseOfTheQueueIsToComeOrInProgress) {
         DescribedQueue q(own);
         q.send(queuePattern("stall", {{"delay", 7}, {"duration", 5}}), now);
         EXPECT_EQ(q.description.at("pause"), json({{"start", now + 7}, {"end", now + 12}}));
+    }
+}
+
+TEST(QueuePattern, AFloodStartsFromALoadOfTheQueueThatNoLongerChanges) {
+    // The queue of the 4-bus example (scenarios_queueing.json): given at t = 40 in relative times, its flood is over at
+    // 60.001 and its load is 0 from then on. A flood sent later starts from that load, comes back to it, and "clear"
+    // gives it back as a constant
+    const json example = {{"type", "queue"}, {"relative_times", true}, {"link_rate_bps", 256000}, {"message_size_bytes", 60}, {"propagation_delay", 0.005},
+                          {"max_backlog_seconds", 2.0}, {"background_load", {{"type", "linear"}, {"times", {0, 10, 20, 20.001}}, {"values", {0.0, 1.5, 1.5, 0.0}}}}};
+    for (const char* name : {"ddos", "pulsed_flood"}) {
+        DescribedQueue q(example, 40.0);
+        json flood = queuePattern(name, {{"ramp", 0}, {"duration", 4}, {"intensity", 2.0}});
+        if (std::string(name) == "pulsed_flood") flood["period"] = 2.0;
+        q.send(flood, 200.0);
+        const json values = q.description.at("background_load").at("values");
+        EXPECT_EQ(values.front(), 0.0) << name;
+        EXPECT_EQ(values.back(), 0.0) << name;
+        q.send(queuePattern("clear"), 201.0);
+        EXPECT_EQ(q.description.at("background_load"), 0.0) << name;
+    }
+    // A load that has settled on 0.2 before the command
+    const json settled = {{"type", "queue"}, {"link_rate_bps", 64000}, {"background_load", {{"type", "hold"}, {"times", {5, 15}}, {"values", {0.1, 0.4, 0.2}}}}};
+    DescribedQueue q(settled);
+    q.send(queuePattern("ddos", {{"ramp", 0}, {"delay", 5}, {"duration", 10}, {"intensity", 2.0}}), 15.0);
+    EXPECT_EQ(q.description.at("background_load").at("values"), json({0.2, 2.0, 0.2}));
+    q.send(queuePattern("clear"), 21.0);
+    EXPECT_EQ(q.description.at("background_load"), 0.2);
+    // A flood replaces the load of the queue at the command, whatever its delay: a load that still changes after the
+    // command, or a periodic one, is refused with the time until which it changes
+    const json periodic = {{"type", "queue"}, {"link_rate_bps", 64000},
+                           {"background_load", {{"type", "periodic"}, {"period", 10}, {"interpolation", "hold"}, {"times", {5}}, {"values", {0.1, 0.2}}}}};
+    const std::vector<std::tuple<json, double, const char*>> refused = {
+        {settled, 0.0, "changes until t = 15"}, {settled, 10.0, "changes until t = 15"}, {periodic, 100.0, "never stops changing"}};
+    for (const auto& [description, delay, why] : refused) {
+        for (const char* name : {"ddos", "pulsed_flood"}) {
+            auto r = makeQueue(description);
+            json flood = queuePattern(name, {{"delay", delay}, {"duration", 10}});
+            if (std::string(name) == "pulsed_flood") flood["period"] = 2.0;
+            try {
+                r->reconfigure(flood, description, 10.0, true);
+                ADD_FAILURE() << name << " accepted on " << description.dump();
+            } catch (const std::invalid_argument& e) {
+                EXPECT_NE(std::string(e.what()).find(why), std::string::npos) << e.what();
+            }
+        }
     }
 }
 
