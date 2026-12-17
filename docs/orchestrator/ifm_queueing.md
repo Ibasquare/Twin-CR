@@ -334,9 +334,9 @@ left, then goes back to its steady state and keeps nothing of the pause.
   largest log, a second pass (a command that moves the pauses) takes about 7 ms on one server (0.053 µs an entry;
   1 ms at 16 384 entries), and so does a fold, on the message that triggers it, at most once per 65 536 messages
   (probe of the cost table: a queue filled at 1000 messages per second, the time of each message and of the
-  command). The copy keeps the background on its grid up to the latest arrival: it takes 8 kB plus about 1.1 kB a
-  second of the longest delay upstream with the default `fluid_step` (measured: 18 kB with 3 s, 63 kB with 60 s,
-  74 kB with 75 s; tested under that bound). A held message costs the queue 48 bytes while it waits. Nothing is folded after a message reached the
+  command). The copy keeps the background on its grid up to the latest arrival, so it grows with the longest delay
+  upstream (measured with the default `fluid_step`: 16 kB without a delay, 18 kB with 3 s, 23 kB with 10 s, 40 kB
+  with 30 s, 63 kB with 60 s, 74 kB with 75 s). A held message costs the queue 48 bytes while it waits. Nothing is folded after a message reached the
   queue without going through the log (in its steady state: a second pass would not come out the same), nor while
   the arrivals run more than `history_window` ahead of the send times: the log then grows to 131 072 entries and
   the queue gives up (54 messages per second with one a second 80 s on its way and the default 60 s: no fold, a log
