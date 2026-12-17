@@ -93,8 +93,10 @@ Behaviour:
 
 - A message whose time at the element is in `[T_down + S, T_up)` crosses the backup: its drop function, then its
   delay function. The drop and delay functions of the primary are not called for it. Any other message crosses the
-  primary as on an element without a backup: during the switchover the drop function of the primary decides, and it
-  loses the message since the primary is down. An outage not longer than the switchover never reaches the backup.
+  primary as on an element without a backup: during the switchover the drop function of the primary decides, as it
+  does outside a backup (a `failure` pattern loses every message; a `random` function or a `packet_loss` pattern of
+  0.99 or more makes the primary down and still passes its share). An outage not longer than the switchover never reaches the
+  backup.
 - The outage is any outage of the primary: drawn by its drop function (`outage_repair`, `flapping` and the other
   functions that make it unavailable) or sent by a command (a `failure` pattern, section 7.2). No other command is
   needed: a failure on an element with a backup is a rerouted outage.
@@ -811,7 +813,11 @@ traffic rerouted (with a capacity factor for the backup path: 1 keeps the capaci
 to both directions unless **Both directions** is unticked; on a node, the outage of the node with and without a
 backup. On an element with a backup path (section 3.1), **Router outage (traffic rerouted)** asks only for the start
 and the duration, and sends the failure pattern to the primary, which the backup then relieves; **Router outage (no
-backup path)** sends it to the primary and to the backup. The two outage entries of a node act in the same way. The
+backup path)** sends it to the primary and to the backup. The two outage entries of a node act in the same way.
+**Clear contingencies** on an element with a backup path also clears the patterns of the backup's drop function,
+whatever the card showed when it opened. When **Apply** is pressed, the card reads the characteristics of each
+direction it acts on again and builds the command of each from what that direction has then (queue, backup path); a
+direction that cannot be read is sent nothing, and the card says so. The
 other entries are the patterns of the table above, one by one, then the integrity contingencies
 (section 7.3); those that take a `recovery` have a **Recovery** field. Every field of **Selective loss** is optional;
 a request without a source, a signal, a kind or a share is refused, and the refusal says what to give. **Clear all**, in the bar of the viewer, sends `clear_network_contingencies` after a second press. The entries
@@ -1015,10 +1021,16 @@ with the time before they start, the mode and the counters of a queue, a pause a
 state of each loss process with the time to its next change, and for each plausibility check of the element which
 check it is (what it selects, its range and rate, its action when not `"flag"`), then the values it judged and
 rejected, with the criteria that rejected them (`*_U_value analogue; 200 to 250, rate 2/s: 1,200 judged, 14 rejected
-(range 2, rate 12)`), and the messages it could not flag or judged without a reference when there are any. On the diagram, an element under a contingency in
+(range 2, rate 12)`), and the messages it could not flag or judged without a reference when there are any. On an
+element with a backup path, a line **Backup path** reads its `backup` state: "carrying, ends in 20 s" or "carrying,
+end not known" while the backup carries; "idle", or "idle, carries in 3 s" during a switchover; as an alert, "backup
+down, primary back in 20 s" or "backup down, end not known" when the backup should carry and its own loss stops the
+messages, and "idle, carries in 3 s, backup unavailable" during a switchover with the backup down; "idle, backup
+unavailable", without the alert, while the primary works. On the diagram, an element under a contingency in
 force is drawn with a thicker coloured line, dashed while it is out of service; an element whose backup path
-carries is marked "carried by the backup path", with a dotted line; a line shows the stronger
-mark of the two directions of its link. The diagram is read with `get_network_state` every two seconds for the elements on
+carries is marked "carried by the backup path", with a line of round dots far apart, and the legend names this mark
+only when one of the elements whose state is read has a backup path; a line shows the stronger mark of the two
+directions of its link (out of service, then carried by the backup path, then under a contingency). The diagram is read with `get_network_state` every two seconds for the elements on
 screen, in at most four commands (2000 elements): beyond that the viewer says for how many elements the state was
 read. The Game Master back end serves these readings on `/get-node-state`, `/get-link-state` and
 `/get-network-state`; the SCADA back end does not, since a state names the contingencies in force.

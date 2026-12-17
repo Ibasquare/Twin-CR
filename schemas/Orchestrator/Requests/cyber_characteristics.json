@@ -17,7 +17,11 @@
       }
     },
     "backup": {
-      "$ref": "backup.json"
+      "description": "Backup path of the element; in a configuration 'switchover' is required",
+      "allOf": [
+        {"$ref": "backup.json"},
+        {"required": ["switchover"]}
+      ]
     },
     "_profile": {
       "type": "string",
