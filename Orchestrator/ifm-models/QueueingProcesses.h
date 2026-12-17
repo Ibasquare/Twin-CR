@@ -743,51 +743,6 @@ class ServerPauses {
             return t + work;
         }
 
-        /**
-         * after(t, work) taken window by window, for a message whose time is not given yet: the pauses it waits for
-         * may still end earlier or later. A Walk is where its work stands; walkFrom() starts it, pass() takes it across
-         * one window, and finish() across the windows kept, giving what after() gives, bit for bit, with the same
-         * windows. A walk taken across a window can do without it: its owner does so before the window is taken out.
-         */
-        struct Walk {
-            double t = 0.0;
-            double work = 0.0;
-            bool done = false;  // the work ends before the next window: it is over at t + work
-
-            template<class Archive>
-            void serialize(Archive& ar) {
-                ar(t, work, done);
-            }
-        };
-
-        static Walk walkFrom(double t, double work) {
-            return work > 0 ? Walk{t, work, false} : Walk{t, 0.0, true};  // no work takes no time (after())
-        }
-
-        /** Takes the walk across w, the next window on its way; 'waited' becomes the end of w if the work waits for it. */
-        static void pass(Walk& walk, const Window& w, double& waited) {
-            if (walk.done || w.end <= walk.t) return;
-            if (walk.t < w.start) {
-                if (walk.t + walk.work <= w.start) {
-                    walk.done = true;
-                    return;
-                }
-                walk.work -= w.start - walk.t;
-            }
-            walk.t = w.end;
-            waited = w.end;
-        }
-
-        /** Instant at which the work of the walk is done; 'until' is the end of the last pause it waits for (-inf: none). */
-        double finish(Walk walk, double& until) const {
-            until = -std::numeric_limits<double>::infinity();
-            for (const auto& w : windows_) {
-                if (walk.done) break;
-                pass(walk, w, until);
-            }
-            return walk.t + walk.work;
-        }
-
         /** Simulation time of an instant of the clock of the servers; the start of a pause for the instant it stopped at. */
         double simulationTime(double server_time) const {
             double t = server_time;
@@ -838,16 +793,11 @@ class ServerPauses {
          * the clock of the servers lost in it: their schedule is to be set forward by as much (ServerSchedule::shift).
          */
         bool takeOutBefore(double t, double& length) {
-            if (!takesOutBefore(t)) return false;
+            if (windows_.empty() || windows_.front().end > t || std::isnan(windows_.front().left)) return false;
             const Window& w = windows_.front();
             length = (w.end + w.left) - (w.start + w.met);
             windows_.erase(windows_.begin());
             return true;
-        }
-
-        /** Whether takeOutBefore(t) takes out the first window. */
-        bool takesOutBefore(double t) const {
-            return !windows_.empty() && !(windows_.front().end > t) && !std::isnan(windows_.front().left);
         }
 
         void clear() { windows_.clear(); }

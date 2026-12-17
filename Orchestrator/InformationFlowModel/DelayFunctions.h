@@ -79,6 +79,7 @@ class DelayFunction {
         struct Released {
             size_t index;          // in the order of the messages held before the call
             double time_received;  // when the message leaves the function
+            bool lost = false;     // the function lost it after all: it goes no further
         };
         virtual void release(double now, std::vector<Released>& released) { (void) now; (void) released; }
 

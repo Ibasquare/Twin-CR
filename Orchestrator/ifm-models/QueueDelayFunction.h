@@ -17,8 +17,10 @@ co-simulation of power systems.
 #include "StochasticProcesses.h"
 
 #include <nlohmann/json.hpp>
+#include <ser20/archives/binary.hpp>
 #include <ser20/types/array.hpp>
 #include <ser20/types/optional.hpp>
+#include <ser20/types/string.hpp>
 #include <ser20/types/vector.hpp>
 
 #include <algorithm>
@@ -27,6 +29,7 @@ co-simulation of power systems.
 #include <limits>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -177,24 +180,23 @@ class QueueDelay: public DelayFunction {
          * it leaves is left open. This includes a message that reaches the queue after the end the pause has then,
          * whose time depends on the pause through the work ahead of it.
          *
-         * release() gives it its time once every pause that starts before its work is done is over:
-         * - while the pauses are those it was held for (the natural end, or a command that kept them), the time the
-         *   queue would have given at once, bit for bit;
-         * - after a command that moved them (a "clear", a shorter or a longer stall), the time is planned again: the
-         *   message keeps the work it found ahead of it in the clock of the servers when it was scheduled (the work
-         *   held there, the backlog of the flood) and its own service; its own instant in that clock is taken again
-         *   with the pauses then in force; and on its server it leaves no earlier than the service after the message
-         *   held before it there. A message that reaches the queue after the command meets the flood that the
-         *   command left (read at the command: floodAheadOfHeld()); one that reached it before keeps the flood it met.
-         *   What is approximated: the work ahead that is not held (messages processed before the pause was known)
-         *   keeps the place it had in the clock of the servers; the messages scheduled after the command are placed
-         *   around the places the held messages took in that clock when they were held, not where they leave; the
-         *   spread arrivals are placed with the seconds of pause before the instant at which they meet the element;
-         *   and a loss is decided once, when the message is scheduled.
+         * release() gives it its time once every pause that starts before its work is done is over. While the
+         * pauses are those it was held for (the natural end, or a command that kept them) it is the time the queue
+         * would have given at once, bit for bit. A command that moves the pauses (a "clear", a shorter, a longer or
+         * a later stall) schedules again what the queue saw since the pause began: when the first command of the
+         * pause leaves the queue with a pause to come, the queue keeps a copy of itself and the inputs of every
+         * message and every command from then on; a command that moves the pauses puts the copy back with the pauses
+         * as they are now and schedules the same messages and commands again, in the same order (replay()). The
+         * servers are then those of a queue that had these pauses from the start of the pause: each one serves one
+         * message at a time, the held messages and the later ones in the order of their arrivals, and no work is lost
+         * or made up. Only the times of the held messages come from the second pass. A message that the queue did
+         * not hold, or has let go, keeps the time it was given, and one that the queue lost stays lost; a held
+         * message that the second pass loses (a longer stall fills the buffer) is lost then, and counted.
          * The propagation delay is added with the description in force at the release.
          */
         bool setHolding(bool on) override {
             holding_ = on;
+            if (on && paused_) keepACopy(now_);
             return true;
         }
 
@@ -208,37 +210,57 @@ class QueueDelay: public DelayFunction {
 
         size_t held() const override { return hold_ ? hold_->held.size() : 0; }
 
+        /**
+         * A pause on [start, end) that the queue knows from 'now' on, outside its description (tests: a reference queue
+         * that had from the start the pauses that commands gave another one).
+         */
+        void pauseFromStart(double start, double end, double now) { pause(start, end, now); }
+
         /** Room kept for held messages (tests): none once nothing is held. */
         size_t heldCapacity() const { return hold_ ? hold_->held.capacity() : 0; }
+
+        /** Whether the queue keeps a copy of itself to schedule again (tests). */
+        bool keepsACopy() const { return hold_ && !hold_->copy.empty(); }
 
         double nextRelease() const override { return hold_ ? hold_->next_release : std::numeric_limits<double>::infinity(); }
 
         void release(double now, std::vector<Released>& released) override {
-            if (!hold_) return;
+            if (!hold_ || hold_->held.empty()) return;
             HoldState& h = *hold_;
             double next = std::numeric_limits<double>::infinity();
-            h.chain.assign(schedules_.size(), Chain{});
             size_t kept = 0;
             for (size_t i = 0; i < h.held.size(); i++) {
                 const HeldMessage& m = h.held[i];
-                double until;
-                const double done = m.revision == h.revision ? pauses_.finish(m.walk, until) : replanned(m, h.chain);
-                const double depends = unfinishedBefore(done, now);
-                if (depends > now) {
-                    next = std::min(next, depends);
-                    if (kept != i) h.held[kept] = m;
-                    kept++;
+                if (m.state == kLostAgain) {
+                    released.push_back({i, m.arrival, true});
+                    if (m.log < h.log.size()) h.log[m.log].outcome = kLost;
                     continue;
                 }
-                const double leaves = m.spread ? m.arrival + (done - m.seen) : done;  // as schedule() gives it
-                released.push_back({i, leaves + p_.propagation(leaves)});
-            }
-            if (kept == 0) {
-                hold_.reset();  // nothing is held any more: the memory goes back
-                return;
+                if (m.state == kGiven) {
+                    released.push_back({i, m.decided});
+                } else {
+                    double leaves = m.decided;
+                    if (m.state == kWaiting) {
+                        const double depends = unfinishedBefore(m.done, now);
+                        if (depends > now) {
+                            next = std::min(next, depends);
+                            if (kept != i) h.held[kept] = m;
+                            kept++;
+                            continue;
+                        }
+                        leaves = leavesAt(m);
+                    }
+                    released.push_back({i, leaves + p_.propagation(leaves)});
+                }
+                if (m.log < h.log.size()) h.log[m.log].outcome = kLetGo;
             }
             h.held.resize(kept);
             h.next_release = next;
+            if (kept == 0) {
+                std::vector<HeldMessage>().swap(h.held);  // nothing is held any more: the memory goes back
+                dropTheCopy();
+                keepACopy(now);  // what comes next is scheduled again from here, if a pause is still to come
+            }
         }
 
         /**
@@ -312,49 +334,35 @@ class QueueDelay: public DelayFunction {
             }
             if (!apply) return true;
 
-            const double backlog = background_ ? backlogAt(now) : 0.0;
-            p_ = std::move(parameters);
-            patterns_ = std::move(in_force);
-            if (requested_servers < schedules_.size()) {
-                // Server identity has no semantics. Keep every busy schedule and remove only idle ones.
-                std::stable_partition(schedules_.begin(), schedules_.end(),
-                                      [server_now](const ServerSchedule& schedule) { return schedule.busyUntil() > server_now; });
-            }
-            schedules_.resize(requested_servers);
             const auto described_pause = pauseOf(effective);
             const bool same_pause = described_pause.has_value() == described_pause_.has_value() &&
                                     (!described_pause || (described_pause->start == described_pause_->start && described_pause->end == described_pause_->end));
-            if (!same_pause) {
-                // The pause of the description changed: the one in progress ends here, the new one starts no earlier
-                if (hold_) {
-                    hold_->revision++;  // what is held is planned again at its release
-                    hold_->changed_at = now;
+            // The steady state may have given up the pauses (steadyAt()): then nothing can move any more
+            if (hold_ && !hold_->copy.empty() && !paused_) letTheCopyGo(-std::numeric_limits<double>::infinity());
+            if (hold_ && !hold_->copy.empty()) {
+                // The pauses move: what is held and waits for a pause not over is scheduled again from the copy
+                if (!same_pause && waitsForAPause(now)) {
+                    HoldState& h = *hold_;
+                    h.log.push_back({now, now, kCommand, static_cast<int32_t>(h.commands.size()), kDelivered});
+                    h.commands.push_back(effective.dump());
+                    h.pauses.endAt(now);
+                    if (described_pause && described_pause->end > now) h.pauses.add(std::max(described_pause->start, now), described_pause->end);
+                    replay(now);
+                    if (!paused_) forgetPausesAndCopy();
+                    else if (!waitsForAPause(now)) letTheCopyGo(now);
+                    config = std::move(effective);
+                    return true;
                 }
-                pauses_.endAt(now);
-                paused_ = !pauses_.empty();
-                described_pause_ = described_pause;
+                if (same_pause) {
+                    hold_->log.push_back({now, now, kCommand, static_cast<int32_t>(hold_->commands.size()), kDelivered});
+                    hold_->commands.push_back(effective.dump());
+                } else {
+                    // Nothing waits for the pauses: the times are given and the copy is of no use (a new one after)
+                    letTheCopyGo(-std::numeric_limits<double>::infinity());
+                }
             }
-            if (p_.background || backlog > 0) {
-                // The backlog built so far stays ahead of the next messages and drains at the server rate
-                background_ = FluidBacklog(p_.background ? *p_.background : TimeFunction(0.0), now, p_.fluid_step, p_.max_backlog_seconds,
-                                           std::min(backlog, p_.max_backlog_seconds));
-            } else {
-                background_.reset();
-            }
-            if (!same_pause && described_pause && described_pause->end > now) pause(std::max(described_pause->start, now), described_pause->end, now);
-            else if (paused_) followPauses(now);
-            else forgetPauses();
-            if (hold_ && !same_pause) floodAheadOfHeld(now);
-            if (p_.max_queue_messages <= 0) {
-                arrivals_.clear();
-                departures_.clear();
-            }
-            activation_time_ = now;
-            reconfigurations_++;
-            // What the previous description left in the queue (a flood backlog, scheduled messages) and what a pattern
-            // still acting will leave have to drain before the element can go back to its steady state
-            draining_ = now < p_.simulate_until || background_.has_value() ||
-                        std::any_of(schedules_.begin(), schedules_.end(), [server_now](const ServerSchedule& schedule) { return schedule.busyUntil() > server_now; });
+            install(std::move(parameters), std::move(in_force), described_pause, same_pause, now);
+            keepACopy(now);
             config = std::move(effective);
             return true;
         }
@@ -397,11 +405,17 @@ class QueueDelay: public DelayFunction {
 
         template<class Archive>
         void serialize(Archive& ar) {
+            serializeState(ar);
+            ar(holding_, hold_);
+        }
+
+        /** Everything but what the queue holds: also the copy that replay() puts back. */
+        template<class Archive>
+        void serializeState(Archive& ar) {
             ar(ser20::base_class<DelayFunction>(this), p_, schedules_, background_, arrivals_, departures_, first_arrival_, latest_arrival_,
                now_, pruned_until_, activation_time_, served_, dropped_, reconfigurations_, busy_time_, last_backlog_, draining_,
                stream_, step_start_, step_messages_, stream_rate_, pauses_, paused_, described_pause_, kept_from_, patterns_);
             serializeEngine(ar, rng_);
-            ar(holding_, hold_);
         }
 
     private:
@@ -409,44 +423,77 @@ class QueueDelay: public DelayFunction {
         struct HeldMessage {
             double arrival;
             double seen;
-            ServerPauses::Walk walk;  // of its work, from 'seen' on, across the pauses taken out since
-            double work;              // its departure minus its instant, in the clock of the servers, when scheduled
-            double service;           // its own
-            double backlog;           // of the flood ahead of it
-            double flood;             // the same, as the last command that moved the pauses left the flood
-            double lost;              // seconds of pause before 'seen' then, less those of the pauses taken out since
-            double planned;           // its time when it was held: its place on its server
-            uint64_t revision;        // of the pauses it was held for (HoldState::revision)
-            uint32_t server;          // the schedule it went to
+            double done;      // the end of its work, in simulation time, with the pauses as they are
+            double decided;   // kDecided: the time it leaves the servers; kGiven: its time_received
+            uint32_t log;     // its entry in the log of the copy; kBeforeTheCopy for one held before the copy was made
             bool spread;
-            bool waited;              // it found work ahead of it, not only the flood
+            uint8_t state;    // kWaiting, kDecided, kGiven, kLostAgain
 
             template<class Archive>
             void serialize(Archive& ar) {
-                ar(arrival, seen, walk, work, service, backlog, flood, lost, planned, revision, server, spread, waited);
+                ar(arrival, seen, done, decided, log, spread, state);
             }
         };
+        // kWaiting: its time is read with the pauses at the release; kDecided: it leaves the servers at 'decided', as
+        // the pauses were when they could not move any more (letTheCopyGo()); kGiven: scheduled again, the queue gave
+        // it a time at once (replay()); kLostAgain: scheduled again, it was lost
+        static constexpr uint8_t kWaiting = 0, kDecided = 1, kGiven = 2, kLostAgain = 3;
+        static constexpr uint32_t kBeforeTheCopy = std::numeric_limits<uint32_t>::max();
 
-        /** Where the last message held on a server stands, during a release. */
-        struct Chain {
-            bool valid = false;
-            double planned = 0.0;  // the time it had when it was held
-            double done = 0.0;     // the time it has now
+        /** What the queue saw since its copy was made, in order (replay()): a message or a command. */
+        struct LogEntry {
+            double sent;      // time_sent of the message; the time of a command
+            double arrival;   // time_received of the message at the queue
+            int32_t kind;     // getType() of the message; kCommand
+            int32_t type;     // TASE.2 signalisation type of the message, -1 for none; the index of a command
+            uint8_t outcome;  // kDelivered, kLost, kHeld, kLetGo
+
+            template<class Archive>
+            void serialize(Archive& ar) {
+                ar(sent, arrival, kind, type, outcome);
+            }
         };
+        static constexpr int32_t kCommand = -1000;
+        static constexpr uint8_t kDelivered = 0, kLost = 1, kHeld = 2, kLetGo = 3;
 
-        /** What a queue holds. Behind a pointer, made at the first message held and given back when none is left. */
+        /**
+         * What a queue holds, and while a pause is to come, the copy of the queue and what it saw since (replay()).
+         * Behind a pointer, made when needed and given back when neither is left.
+         */
         struct HoldState {
             std::vector<HeldMessage> held;  // in the order they were held
             double next_release = std::numeric_limits<double>::infinity();  // end of the first pause one of them waits for
-            uint64_t revision = 0;          // changes of the pauses by a command since the state was made
-            double changed_at = -std::numeric_limits<double>::infinity();  // time of the last of these commands
-            std::vector<Chain> chain;       // scratch of release(), per server (not state)
+            std::string copy;                  // the queue when the pause began (when the last one let go, since), serialized; empty: none
+            ServerPauses pauses;               // its pauses, with the commands since: the pauses of the queue, none taken out
+            std::vector<LogEntry> log;
+            std::vector<std::string> commands;  // the descriptions applied by the commands of the log
+            size_t current = 0;                 // entry of the message being scheduled (not state)
 
             template<class Archive>
             void serialize(Archive& ar) {
-                ar(held, next_release, revision, changed_at);
+                ar(held, next_release, pauses, log, commands, copy);
             }
         };
+
+        /** A message scheduled again from the log (replay()): what the queue reads of a message, and nothing else. */
+        struct ReplayedMessage final : public InformationReceived {
+            ReplayedMessage(const LogEntry& e)
+                : InformationReceived(std::string(), Value(0.0), e.sent, std::string(), {}, std::string(), signalisation(e.type), e.arrival), kind(e.kind) {}
+            static std::optional<tase2::Tase2Extension> signalisation(int32_t type) {
+                if (type < 0) return std::nullopt;
+                tase2::Tase2Extension t{};
+                t.signalisation_type = static_cast<tase2::SignalisationType>(type);
+                return t;
+            }
+            operator std::string() const override { return "ReplayedMessage"; }
+            constexpr int getType() const override { return kind; }
+            double getTime() const override { return time_received; }
+            void serialize(ClickHouseBinaryBuffer&) const override {}
+            int kind;
+        };
+
+        // replay_: how the message being scheduled again comes out
+        static constexpr uint8_t kNotReplaying = 0, kAsHeld = 1, kAsLetGo = 2, kAsLost = 3;
 
         // Classes of messages for sizes: kind (measurement, control) x TASE.2 signalisation type (TS, TC, TVC, TM, CG, none)
         static constexpr size_t kTypes = 6;
@@ -677,10 +724,22 @@ class QueueDelay: public DelayFunction {
 
         /** No pause is left: the clock of the servers is the simulation time again. */
         void forgetPauses() {
-            if (hold_) passHeldAcrossPauses();
             pauses_.clear();
             paused_ = false;
             kept_from_ = -std::numeric_limits<double>::infinity();
+        }
+
+        /**
+         * forgetPauses() where the queue may hold: what is held has its time for good, and the copy goes (no pause can
+         * move any more). The queue scheduled again keeps following the clock of the servers to the end (replay()).
+         */
+        [[gnu::noinline, gnu::cold]] void forgetPausesAndCopy() {
+            if (replay_ != kNotReplaying) {
+                pauses_.clear();
+                return;
+            }
+            if (hold_) letTheCopyGo(-std::numeric_limits<double>::infinity());
+            forgetPauses();
         }
 
         /**
@@ -698,15 +757,59 @@ class QueueDelay: public DelayFunction {
                 departures_.shift(length);
                 kept_from_ += length;
             }
-            if (!pauses_.empty()) return;
-            forgetPauses();
+            if (!pauses_.empty() || replay_ != kNotReplaying) return;
+            forgetPausesAndCopy();
             if (background_ && !p_.background && !(background_->at(clock) > 0.0)) background_.reset();
         }
 
-        /** ServerPauses::takeOutBefore(), with the held messages taken across the window first. */
-        bool takeOutPause(double t, double& length) {
-            if (hold_ && pauses_.takesOutBefore(t)) passHeld(pauses_.windows().front());
-            return pauses_.takeOutBefore(t, length);
+        /** ServerPauses::takeOutBefore() (the held messages keep their times: they are in simulation time). */
+        bool takeOutPause(double t, double& length) { return pauses_.takeOutBefore(t, length); }
+
+        /**
+         * The part of reconfigure() that applies a description to the queue. When the pause of the description
+         * changed ('same_pause' false) the pauses move with it, unless the command is scheduled again: the pauses
+         * are then those of the end (replay()).
+         */
+        void install(Parameters parameters, std::vector<PatternInForce> in_force, const std::optional<ServerPauses::Window>& described_pause,
+                     bool same_pause, double now) {
+            const size_t requested_servers = static_cast<size_t>(parameters.servers);
+            const double server_now = paused_ ? pauses_.serverTimeFrom(now) : now;  // 'now' in the clock of the servers
+            const double backlog = background_ ? backlogAt(now) : 0.0;
+            p_ = std::move(parameters);
+            patterns_ = std::move(in_force);
+            if (requested_servers < schedules_.size()) {
+                // Server identity has no semantics. Keep every busy schedule and remove only idle ones.
+                std::stable_partition(schedules_.begin(), schedules_.end(),
+                                      [server_now](const ServerSchedule& schedule) { return schedule.busyUntil() > server_now; });
+            }
+            schedules_.resize(requested_servers);
+            const bool move_pauses = !same_pause && replay_ == kNotReplaying;
+            if (move_pauses) {
+                // The pause of the description changed: the one in progress ends here, the new one starts no earlier
+                pauses_.endAt(now);
+                paused_ = !pauses_.empty();
+            }
+            described_pause_ = described_pause;
+            if (p_.background || backlog > 0) {
+                // The backlog built so far stays ahead of the next messages and drains at the server rate
+                background_ = FluidBacklog(p_.background ? *p_.background : TimeFunction(0.0), now, p_.fluid_step, p_.max_backlog_seconds,
+                                           std::min(backlog, p_.max_backlog_seconds));
+            } else {
+                background_.reset();
+            }
+            if (move_pauses && described_pause && described_pause->end > now) pause(std::max(described_pause->start, now), described_pause->end, now);
+            else if (paused_) followPauses(now);
+            else forgetPausesAndCopy();
+            if (p_.max_queue_messages <= 0) {
+                arrivals_.clear();
+                departures_.clear();
+            }
+            activation_time_ = now;
+            reconfigurations_++;
+            // What the previous description left in the queue (a flood backlog, scheduled messages) and what a pattern
+            // still acting will leave have to drain before the element can go back to its steady state
+            draining_ = now < p_.simulate_until || background_.has_value() ||
+                        std::any_of(schedules_.begin(), schedules_.end(), [server_now](const ServerSchedule& schedule) { return schedule.busyUntil() > server_now; });
         }
 
         /** Class of a message: O(1), no string involved. */
@@ -807,6 +910,12 @@ class QueueDelay: public DelayFunction {
                 }
             }
 
+            if constexpr (kPaused) {
+                if (replay_ == kAsLost) {  // lost the first time: stays lost
+                    dropped_++;
+                    return true;
+                }
+            }
             if (p_.max_queue_messages > 0 && inSystem(at, &arrival_place_) >= static_cast<uint64_t>(p_.max_queue_messages)) {
                 dropped_++;
                 return true;
@@ -826,7 +935,7 @@ class QueueDelay: public DelayFunction {
             last_backlog_ = backlog;
             double leaves;
             if constexpr (kPaused) {
-                if (holding_ && hold(arrival, seen, departure - at, service, backlog, best, kSpread)) return true;
+                if (holding_ && hold(arrival, seen, departure - at, kSpread)) return true;
                 const double done = pauses_.after(seen, departure - at);  // the pauses on the way are waited for
                 leaves = kSpread ? arrival + (done - seen) : done;
             } else {
@@ -841,26 +950,39 @@ class QueueDelay: public DelayFunction {
          * what it is without it.
          */
         [[gnu::noinline, gnu::cold]] bool scheduleInServerTime(InformationReceived& info, double arrival, double instant, double seen, bool in_order, bool spread) {
-            return spread ? schedule<true, true>(info, arrival, instant, seen, in_order) : schedule<false, true>(info, arrival, instant, seen, in_order);
+            if (hold_ && !hold_->copy.empty() && replay_ == kNotReplaying && !pauseToCome(now_))
+                letTheCopyGo(-std::numeric_limits<double>::infinity());  // every pause is over: nothing can move any more
+            const bool logged = hold_ && !hold_->copy.empty() && replay_ == kNotReplaying;
+            if (logged) {
+                // Logged, to be scheduled again if a command moves the pauses (replay())
+                HoldState& h = *hold_;
+                h.current = h.log.size();
+                h.log.push_back({info.time_sent, arrival, info.getType(), info.tase2_data ? static_cast<int32_t>(info.tase2_data->signalisation_type) : -1, kDelivered});
+            }
+            const bool lost = spread ? schedule<true, true>(info, arrival, instant, seen, in_order) : schedule<false, true>(info, arrival, instant, seen, in_order);
+            if (logged && lost && !last_held_) hold_->log[hold_->current].outcome = kLost;
+            return lost;
         }
 
         /**
          * With holding on: keeps a message whose time depends on a pause that is not over at the latest send time seen
          * (a lower bound of the simulation time, at which a command may still end or move the pause): one that starts
-         * before its work is done. 'work' is its departure minus its instant in the clock of the servers, 'service' its
-         * own, 'backlog' that of the flood ahead of it, 'server' the schedule it went to.
+         * before its work is done. 'work' is its departure minus its instant in the clock of the servers. Only while
+         * the queue keeps its copy, which it does from the command that brings a pause to the end of that pause: a
+         * pause that started without it is over. Scheduled again (replay()), a message comes out held if it was held
+         * and is not let go, whatever its pauses; any other one is not held.
          */
-        [[gnu::noinline, gnu::cold]] bool hold(double arrival, double seen, double work, double service, double backlog, size_t server, bool spread) {
-            const ServerPauses::Walk walk = ServerPauses::walkFrom(seen, work);
-            double until;
-            const double done = pauses_.finish(walk, until);
-            const double depends = unfinishedBefore(done, now_);
-            if (!(depends > now_)) return false;
-            if (!hold_) hold_ = std::make_unique<HoldState>();
-            const bool waited = work - service > backlog + 1e-9;  // it found work ahead of it (not only the flood)
-            hold_->held.push_back({arrival, seen, walk, work, service, backlog, backlog, pauses_.before(seen), done, hold_->revision,
-                                   static_cast<uint32_t>(server), spread, waited});
-            hold_->next_release = std::min(hold_->next_release, depends);
+        [[gnu::noinline, gnu::cold]] bool hold(double arrival, double seen, double work, bool spread) {
+            if (replay_ == kAsLetGo || !hold_ || hold_->copy.empty()) return false;
+            const double done = pauses_.after(seen, work);
+            HoldState& h = *hold_;
+            if (replay_ == kNotReplaying) {
+                const double depends = unfinishedBefore(done, now_);
+                if (!(depends > now_)) return false;
+                h.next_release = std::min(h.next_release, depends);
+                h.log[h.current].outcome = kHeld;
+            }
+            h.held.push_back({arrival, seen, done, 0.0, static_cast<uint32_t>(h.current), spread, kWaiting});
             last_held_ = true;
             return true;
         }
@@ -875,57 +997,113 @@ class QueueDelay: public DelayFunction {
             return until;
         }
 
-        /**
-         * The time of a held message after the pauses were moved by a command (see setHolding()): its instant in the
-         * clock of the servers moves by the seconds of pause before it that were added or taken away; the work ahead of
-         * it keeps its place in that clock; and it leaves no earlier than its service after the message held before
-         * it on its server (before it there when they were held).
-         */
-        double replanned(const HeldMessage& m, std::vector<Chain>& chain) const {
-            ServerPauses::Walk walk = m.walk;
-            // A message that reaches the queue after the command meets the flood as the command left it (it may
-            // have ended the flood, and the flood drains or grows meanwhile); one that reached it before keeps the
-            // flood it met (floodAheadOfHeld())
-            const bool after_command = m.seen > hold_->changed_at;
-            if (m.waited || after_command) {
-                const double moved = m.lost - pauses_.before(m.seen);  // its instant moves later by as much
-                const double wait = m.work - m.service;
-                // Behind work that keeps its place, the wait shrinks or grows by as much, never below the flood; with
-                // nothing but the flood ahead of it, it waits for the flood
-                const double now_waits = m.waited ? std::max(m.flood, wait - moved) : m.flood;
-                if (now_waits != wait) {
-                    walk.work = std::max(0.0, walk.work + (now_waits - wait));
-                    walk.done = false;
-                }
-            }
-            double until;
-            double done = pauses_.finish(walk, until);
-            Chain& c = chain[std::min<size_t>(m.server, chain.size() - 1)];
-            if (c.valid && c.planned <= m.planned) done = std::max(done, pauses_.after(c.done, m.service));
-            c = {true, m.planned, done};
-            return done;
+        /** The time a held message leaves the servers, as schedule() gives it. */
+        static double leavesAt(const HeldMessage& m) { return m.spread ? m.arrival + (m.done - m.seen) : m.done; }
+
+        /** Whether a held message waits for a pause that is not over at 'now'. */
+        bool waitsForAPause(double now) const {
+            for (const auto& m : hold_->held)
+                if (m.state == kWaiting && unfinishedBefore(m.done, now) > now) return true;
+            return false;
         }
 
         /**
-         * After a command that moved the pauses: the flood that each held message that reaches the queue after the
-         * command will meet, as the queue has it now (the command rebuilt it from its backlog at 'now').
+         * With holding on, a pause not over at 'now' and no copy: the queue keeps a copy of itself, from which a
+         * command that moves the pauses schedules again what comes next (replay()).
          */
-        [[gnu::noinline, gnu::cold]] void floodAheadOfHeld(double now) {
+        void keepACopy(double now) {
+            if (!holding_ || !paused_ || replay_ != kNotReplaying || (hold_ && !hold_->copy.empty()) || !pauseToCome(now)) return;
+            makeTheCopy();
+        }
+
+        /** Whether a pause is not over at 'now'. */
+        bool pauseToCome(double now) const {
+            const auto& windows = pauses_.windows();
+            return std::any_of(windows.begin(), windows.end(), [now](const ServerPauses::Window& w) { return w.end > now; });
+        }
+
+        [[gnu::noinline, gnu::cold]] void makeTheCopy() {
+            if (!hold_) hold_ = std::make_unique<HoldState>();
+            HoldState& h = *hold_;
+            h.pauses = pauses_;
+            // The state as a dump has it, the hold aside: no copy of the queue is made in memory
+            std::ostringstream out(std::ios::binary);
+            {
+                ser20::BinaryOutputArchive ar(out);
+                serializeState(ar);
+            }
+            h.copy = std::move(out).str();
+        }
+
+        /** The times of the held messages are given for good and the copy is given up; a new one if a pause is to come. */
+        [[gnu::noinline, gnu::cold]] void letTheCopyGo(double now) {
             for (auto& m : hold_->held)
-                if (m.seen > now) m.flood = background_ ? backlogAt(m.seen) : 0.0;
+                if (m.state == kWaiting) {
+                    m.decided = leavesAt(m);
+                    m.state = kDecided;
+                }
+            dropTheCopy();
+            if (std::isfinite(now)) keepACopy(now);
         }
 
-        /** The held messages are taken across a window of pause before it is taken out: they can do without it. */
-        void passHeld(const ServerPauses::Window& w) {
-            double waited;
-            for (auto& m : hold_->held) {
-                ServerPauses::pass(m.walk, w, waited);
-                m.lost -= std::clamp(m.seen - w.start, 0.0, w.end - w.start);  // as pauses_.before(seen) will lose it
+        void dropTheCopy() {
+            HoldState& h = *hold_;
+            std::string().swap(h.copy);
+            std::vector<LogEntry>().swap(h.log);
+            std::vector<std::string>().swap(h.commands);
+            for (auto& m : h.held) m.log = kBeforeTheCopy;
+            if (h.held.empty()) hold_.reset();
+        }
+
+        /**
+         * A command moved the pauses while messages wait for one (reconfigure()): the copy is put back with the pauses
+         * as they are now (the copy's, with every command since) and what the queue saw since is scheduled again, in
+         * the same order. What was held before the copy keeps its place in front, with its time given.
+         */
+        [[gnu::noinline, gnu::cold]] void replay(double now) {
+            HoldState& h = *hold_;
+            size_t before = 0;
+            for (size_t i = 0; i < h.held.size(); i++)
+                if (h.held[i].log == kBeforeTheCopy) h.held[before++] = h.held[i];
+            h.held.resize(before);
+            {
+                std::istringstream in(h.copy, std::ios::binary);
+                ser20::BinaryInputArchive ar(in);
+                serializeState(ar);  // the HoldState stays
             }
-        }
-
-        [[gnu::noinline, gnu::cold]] void passHeldAcrossPauses() {
-            for (const auto& w : pauses_.windows()) passHeld(w);
+            pauses_ = h.pauses;
+            // To the end, every message goes through scheduleInServerTime(), as the first time: the queue follows the
+            // clock of the servers even when no pause is left, and is simulated, not in its steady state
+            paused_ = true;
+            double simulate_until = p_.simulate_until;
+            p_.simulate_until = std::numeric_limits<double>::infinity();
+            for (size_t i = 0; i < h.log.size(); i++) {
+                const LogEntry e = h.log[i];
+                h.current = i;
+                if (e.kind == kCommand) {
+                    replay_ = kAsLetGo;
+                    const nlohmann::json effective = nlohmann::json::parse(h.commands[static_cast<size_t>(e.type)]);
+                    install(Parameters::parse(effective), patternsOf(effective), pauseOf(effective), false, e.sent);
+                    simulate_until = p_.simulate_until;
+                    p_.simulate_until = std::numeric_limits<double>::infinity();
+                    continue;
+                }
+                replay_ = e.outcome == kHeld ? kAsHeld : e.outcome == kLost ? kAsLost : kAsLetGo;
+                ReplayedMessage info(e);
+                const bool lost = applyWithLoss(info);
+                if (replay_ == kAsHeld && !last_held_)  // lost this time, or (not expected) given a time at once
+                    h.held.push_back({e.arrival, e.arrival, e.arrival, info.time_received, static_cast<uint32_t>(i), false, lost ? kLostAgain : kGiven});
+                last_held_ = false;
+            }
+            replay_ = kNotReplaying;
+            p_.simulate_until = simulate_until;
+            paused_ = !pauses_.empty();
+            double next = std::numeric_limits<double>::infinity();
+            for (const auto& m : h.held) {
+                if (m.state != kWaiting) next = -std::numeric_limits<double>::infinity();
+                else next = std::min(next, unfinishedBefore(m.done, now));
+            }
+            h.next_release = next;
         }
 
         /** Where a message stands when the arrivals are spread (spreadInstant()). */
@@ -1162,6 +1340,7 @@ class QueueDelay: public DelayFunction {
         bool paused_ = false;     // pauses_ is not empty: the schedules follow the clock of the servers
         bool holding_ = false;    // setHolding()
         bool last_held_ = false;  // the last message lost was held (wasHeld())
+        uint8_t replay_ = kNotReplaying;  // scheduling again (replay()): how the message comes out
         // Spread arrivals (spreadInstant): instant of the last message placed by the stream (infinite while it does not
         // run), send time of the first message of the current step, messages of that step so far, observed rate
         double stream_ = std::numeric_limits<double>::infinity();
@@ -1175,7 +1354,7 @@ class QueueDelay: public DelayFunction {
         RankedTimes::Place arrival_place_;
         // Pauses of the servers. They come last, so that a queue without one keeps the layout it had
         ServerPauses pauses_;                                   // not yet behind every future message (settlePauses())
-        std::unique_ptr<HoldState> hold_;                       // what it holds; made at the first message held
+        std::unique_ptr<HoldState> hold_;                       // what it holds, its copy (replay()); made when needed
         std::optional<ServerPauses::Window> described_pause_;   // 'pause' of the description in effect
         std::vector<PatternInForce> patterns_;                  // named in the state while they are in force
         double kept_from_ = -std::numeric_limits<double>::infinity();  // history of the servers kept from there, in their clock

@@ -248,9 +248,10 @@ void CommunicationElement::onRelease(uint64_t generation) {
         (*delay_function_)->release(now, scratch.released);
         scratch.gone.assign(held_.size(), 0);
         for (const auto& r : scratch.released) {
+            scratch.gone[r.index] = 1;
+            if (r.lost) continue;  // lost by the delay function, which counts it
             held_[r.index].time_received = r.time_received;
             leaving.push_back(std::move(held_[r.index]));
-            scratch.gone[r.index] = 1;
         }
         size_t kept = 0;
         for (size_t i = 0; i < held_.size(); i++) {

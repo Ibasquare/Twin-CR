@@ -3001,9 +3001,17 @@ enum class Owner {
  * The messages through a queue made from 'description', each command sent before the first message sent at or after
  * its time. A held message gets the time the queue gives it when it lets it go. 'held' counts the messages held.
  */
+/** A pause that a reference queue knows from 'at' on (QueueDelay::pauseFromStart()). */
+struct KnownPause {
+    double at;
+    double start;
+    double end;
+};
+
 std::vector<Outcome> runQueue(const json& description, uint64_t seed, const std::vector<TimedCommand>& commands, const std::vector<Arrival>& arrivals,
-                              Owner owner, size_t* held_count = nullptr) {
+                              Owner owner, size_t* held_count = nullptr, const std::vector<KnownPause>& pauses = {}) {
     auto q = makeQueue(description, seed);
+    size_t next_pause = 0;
     json config = description;
     if (owner != Owner::None) { EXPECT_TRUE(q->setHolding(true)); }
     std::vector<Outcome> outcomes(arrivals.size());
@@ -3018,6 +3026,10 @@ std::vector<Outcome> runQueue(const json& description, uint64_t seed, const std:
             if (r.index >= held.size()) continue;
             EXPECT_FALSE(gone[r.index]) << "released twice";
             gone[r.index] = 1;
+            if (r.lost) {
+                outcomes[held[r.index]].lost = true;
+                continue;
+            }
             outcomes[held[r.index]].time = r.time_received;
             EXPECT_GE(r.time_received, arrivals[held[r.index]].arrival);  // never before it reaches the queue
             if (owner == Owner::OnTime) { EXPECT_GE(r.time_received, now); }
@@ -3045,6 +3057,8 @@ std::vector<Outcome> runQueue(const json& description, uint64_t seed, const std:
             config = command;
             if (owner == Owner::OnTime) collect(at);  // what it holds may wait for something else now
         }
+        for (; next_pause < pauses.size() && pauses[next_pause].at <= sent; next_pause++)
+            q->pauseFromStart(pauses[next_pause].start, pauses[next_pause].end, pauses[next_pause].at);  // a reference
         TestInfo info(arrivals[i].arrival, sent);
         const double before = info.time_received;
         const bool lost = q->applyWithLoss(info);
@@ -3478,17 +3492,14 @@ json flood(double intensity) {
 
 /**
  * The queue that holds under 'commands' against the same queue, not holding, whose stall has from the start the end
- * that 'commands' give it ('reference'): the same losses as a queue that does not hold under 'commands'; the time of the
- * reference for every message held, and for every other one but those scheduled after the last command, which the
- * queue places around the places the held messages took in the clock of the servers when they were held: no more than
- * one service (10 ms) from the reference.
+ * that 'commands' give it ('reference'): the same losses as a queue that does not hold under 'commands', and the time
+ * of the reference for every message, held or not.
  */
 void compareWithReference(const std::vector<Arrival>& arrivals, const std::vector<TimedCommand>& commands, const std::vector<TimedCommand>& reference_commands,
                           size_t n) {
     const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}};
     const auto reference = runQueue(link, 1, reference_commands, arrivals, Owner::None);
     const auto not_holding = runQueue(link, 1, commands, arrivals, Owner::None);
-    const double last_command = commands.back().at;
     for (Owner owner : {Owner::OnTime, Owner::Late}) {
         size_t held = 0;
         const auto got = runQueue(link, 1, commands, arrivals, owner, &held);
@@ -3497,8 +3508,7 @@ void compareWithReference(const std::vector<Arrival>& arrivals, const std::vecto
             ASSERT_EQ(got[i].lost, not_holding[i].lost) << i;
             ASSERT_EQ(got[i].lost, reference[i].lost) << i;
             if (got[i].lost) continue;
-            const double tolerance = !got[i].held && arrivals[i].sent >= last_command ? 0.01 + 1e-9 : 1e-9;
-            EXPECT_NEAR(got[i].time, reference[i].time, tolerance) << i << (got[i].held ? " held" : "");
+            EXPECT_NEAR(got[i].time, reference[i].time, 1e-9) << i << (got[i].held ? " held" : "");
         }
     }
 }
@@ -3532,43 +3542,273 @@ TEST(QueueHolding, AMessageBehindAFloodMovesWithALongerStallAsFromAQueuePausedTh
     compareWithReference(arrivals, {{5.0, flood(0.2)}, {10.0, stall(10.0)}, {15.0, stall(10.0)}}, {{5.0, flood(0.2)}, {10.0, stall(15.0)}}, 50);
 }
 
-TEST(QueueHolding, AMessageBehindHeldWorkWaitsForAFloodThatRoseBeforeTheStallWasShortened) {
-    // 10 ms per message, a buffer of 3 s. A flood of half the capacity from 5 (no backlog while the server works), a
-    // stall from 10: at 12 the flood has built 1 s, and 160 messages arrive (1.6 s of work). In the clock of the servers,
-    // which stays at 10 during the stall, they are done at 11 + 0.01 k. N, sent at 12, reaches the link at 15: it met,
-    // as scheduled, 2.5 s of flood (0.5 s per second of stall) and waits behind the 160. At 13 the flood rises to twice
-    // the capacity; at 14 a stall of 0.5 s ends the pause at 14.5. The 160 leave at 4.5 s of pause after their clock
-    // times: 15.5 + 0.01 k. The flood that N meets at 15 has grown to the buffer, 3 s, and the work held ahead of it is
-    // done in the clock of the servers before N's instant plus that flood: N leaves at 15 + 3 + 0.01 = 18.01 (and not
-    // right behind the 160, at 17.11, as the flood it was scheduled with would have it)
+TEST(QueueHolding, AMessageBehindHeldWorkKeepsTheFloodItWasScheduledWithWhenTheStallIsShortened) {
+    // 10 ms per message, a buffer of 3 s. A flood of half the capacity from 5, a stall from 10: at 12, 160 messages
+    // arrive (1.6 s of work) and are held. N, sent at 12, reaches the link at 15, behind them. At 13 the flood rises to
+    // twice the capacity; at 14 a stall of 0.5 s ends the pause at 14.5. Scheduled again with that pause, in the order
+    // the queue saw them, the 160 leave from 15.5, one every 10 ms, and N, scheduled at 12 before the flood rose,
+    // right behind them at 17.11: the times of a queue that knew the pause from 10 to 14.5 from the start and was
+    // given the same flood at the same times
     const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}};
     auto q = makeQueue(link);
+    auto reference = makeQueue(link);
     ASSERT_TRUE(q->setHolding(true));
-    json config = link;
+    json config = link, reference_config = link;
     const auto send = [&](json command, double at) {
+        json same = command.value("pattern", "") == "stall" ? json{{"type", "queue"}, {"update", true}} : command;
         ASSERT_TRUE(q->reconfigure(command, config, at, true));
         config = command;
+        ASSERT_TRUE(reference->reconfigure(same, reference_config, at, true));
+        reference_config = same;
     };
     send(flood(0.5), 5.0);
     send(stall(10.0), 10.0);
+    reference->pauseFromStart(10.0, 14.5, 10.0);
+    std::vector<double> expected;
     for (int i = 0; i < 160; i++) {
         TestInfo info(12.0);
         ASSERT_TRUE(q->applyWithLoss(info));
         ASSERT_TRUE(q->wasHeld());
+        TestInfo same(12.0);
+        ASSERT_FALSE(reference->applyWithLoss(same));
+        expected.push_back(same.time_received);
     }
     TestInfo n(15.0, 12.0);
     ASSERT_TRUE(q->applyWithLoss(n));
     ASSERT_TRUE(q->wasHeld());
+    TestInfo same_n(15.0, 12.0);
+    ASSERT_FALSE(reference->applyWithLoss(same_n));
+    expected.push_back(same_n.time_received);
     send(flood(2.0), 13.0);
     send(stall(0.5), 14.0);
     std::vector<DelayFunction::Released> released;
     q->release(14.5, released);
     ASSERT_EQ(released.size(), 161u);
     for (const auto& r : released) {
-        if (r.index == 160) {
-            EXPECT_NEAR(r.time_received, 18.01, 1e-9);
-        } else {
-            EXPECT_NEAR(r.time_received, 15.5 + 0.01 * static_cast<double>(r.index + 1), 1e-9) << r.index;
+        EXPECT_DOUBLE_EQ(r.time_received, expected[r.index]) << r.index;  // the same operations
+        const double hand = r.index == 160 ? 17.11 : 15.5 + 0.01 * static_cast<double>(r.index + 1);
+        EXPECT_NEAR(r.time_received, hand, 1e-9) << r.index;
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// After a command that moves the pauses, the servers are those of a queue that had these pauses from the start
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** Departures of a single server of constant service closer to the previous one than that service. */
+size_t closeDepartures(const std::vector<Outcome>& got, double service) {
+    std::vector<double> t;
+    for (const auto& o : got)
+        if (!o.lost) t.push_back(o.time);
+    std::sort(t.begin(), t.end());
+    size_t close = 0;
+    for (size_t i = 1; i < t.size(); i++)
+        if (t[i] - t[i - 1] < service - 1e-9) close++;
+    return close;
+}
+
+void oneAtATime(const std::vector<Outcome>& got, double service, const std::string& name) {
+    EXPECT_EQ(closeDepartures(got, service), 0u) << name << ": departures closer than one service";
+}
+
+double lastOf(const std::vector<Outcome>& got) {
+    double last = -std::numeric_limits<double>::infinity();
+    for (const auto& o : got)
+        if (!o.lost) last = std::max(last, o.time);
+    return last;
+}
+
+}  // namespace
+
+TEST(QueueHolding, AClearWithMessagesStillOnTheirWayLeavesOneServerServingOneMessageAtATime) {
+    // One server, 10 ms per message. A stall from 10 to 20, cleared at 12. 100 messages sent from 11.00 to 11.99 reach
+    // the queue 5 s later (16.00 to 16.99) and are held; 100 sent from 13.00 to 13.99 reach it 3 s later, between them
+    // (16.005 to 16.995). As in a queue whose stall ended at 12 from the start, the server serves the first hundred
+    // back to back from 16.00 (message k at 16.01 + 0.01 k), then the second, which it took after them (at
+    // 17.01 + 0.01 k): the last at 18.00. A last message, sent at 30, lets the owner see the time pass
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+    std::vector<Arrival> arrivals;
+    for (int i = 0; i < 100; i++) arrivals.push_back({16.0 + 0.01 * i, 11.0 + 0.01 * i});
+    for (int i = 0; i < 100; i++) arrivals.push_back({16.005 + 0.01 * i, 13.0 + 0.01 * i});
+    arrivals.push_back({30.0, 30.0});
+    const std::vector<TimedCommand> commands = {{10.0, stall(10.0)}, {12.0, kClearPattern}};
+    for (Owner owner : {Owner::OnTime, Owner::Late}) {
+        size_t held = 0;
+        const auto got = runQueue(link, 1, commands, arrivals, owner, &held);
+        EXPECT_EQ(held, 100u);
+        for (int k = 0; k < 100; k++) {
+            EXPECT_NEAR(got[k].time, 16.01 + 0.01 * k, 1e-9) << k;
+            EXPECT_NEAR(got[100 + k].time, 17.01 + 0.01 * k, 1e-9) << 100 + k;
+        }
+        oneAtATime(got, 0.01, "clear");
+        EXPECT_NEAR(got[199].time, 18.0, 1e-9);
+    }
+}
+
+TEST(QueueHolding, AStallReplacedByALaterOneLeavesOneServerServingOneMessageAtATime) {
+    // One server, 10 ms per message. A stall from 10 to 20, replaced at 12 by a stall of 5 s that starts 2 s later
+    // (14 to 19). 100 messages sent from 11.00 reach the queue 3 s later (14.00 to 14.99), 50 sent from 12.00 reach it
+    // at 15.00 to 15.49: all wait for the end of the stall at 19, and leave back to back, message k at 19.01 + 0.01 k,
+    // the last at 20.50. A last message, sent at 30, lets the owner see the time pass
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+    std::vector<Arrival> arrivals;
+    for (int i = 0; i < 100; i++) arrivals.push_back({14.0 + 0.01 * i, 11.0 + 0.01 * i});
+    for (int i = 0; i < 50; i++) arrivals.push_back({15.0 + 0.01 * i, 12.0 + 0.01 * i});
+    arrivals.push_back({30.0, 30.0});
+    const std::vector<TimedCommand> commands = {{10.0, stall(10.0)}, {12.0, stall(5.0, 2.0)}};
+    for (Owner owner : {Owner::OnTime, Owner::Late}) {
+        size_t held = 0;
+        const auto got = runQueue(link, 1, commands, arrivals, owner, &held);
+        EXPECT_EQ(held, 150u);
+        for (size_t k = 0; k < 150; k++) { EXPECT_NEAR(got[k].time, 19.01 + 0.01 * static_cast<double>(k), 1e-9) << k; }
+        oneAtATime(got, 0.01, "later stall");
+        EXPECT_NEAR(got[149].time, 20.5, 1e-9);
+    }
+}
+
+TEST(QueueHolding, AfterAnyCommandThatMovesThePausesTheQueueIsOneThatHadThemFromTheStart) {
+    // Ten queues (a link with a buffer and without, three servers with random services, spread arrivals, a flood with
+    // a small and a large buffer, a buffer in messages), messages delayed upstream so that many are on their way when
+    // the commands come, and nine sequences of commands. The reference is the same queue, not holding, that receives
+    // at the same times a command that changes nothing (a "clear" leaves the queue its own load) and knows the pauses as the
+    // last command leaves them from the command that brought them. For every case: on a single server of constant service, no two departures closer
+    // than that service (with a flood, none more than in the reference: the flood is integrated by steps, and a
+    // message that comes after another in the schedule may leave a few milliseconds behind it, in the reference as
+    // well); nothing before its arrival plus its service; nothing let go before the instant of the release
+    // (runQueue()); and where the losses are those of the reference, every message at the time the reference gives
+    // it (a loss is decided once: the cases where they differ are listed)
+    const json update = {{"type", "queue"}, {"update", true}};
+    struct Scenario {
+        const char* name;
+        std::vector<TimedCommand> commands;
+        std::vector<KnownPause> pauses;  // of the reference
+    };
+    const std::vector<Scenario> scenarios = {
+        {"clear", {{100.0, stall(10.0)}, {104.0, kClearPattern}}, {{100.0, 100.0, 104.0}}},
+        {"shorter", {{100.0, stall(10.0)}, {101.5, stall(1.0)}}, {{100.0, 100.0, 102.5}}},
+        {"longer", {{100.0, stall(10.0)}, {101.5, stall(15.0)}}, {{100.0, 100.0, 116.5}}},
+        {"longer then clear", {{100.0, stall(10.0)}, {102.0, stall(20.0)}, {105.0, kClearPattern}}, {{100.0, 100.0, 105.0}}},
+        {"longer then shorter", {{100.0, stall(10.0)}, {103.0, stall(10.0)}, {106.0, stall(1.0)}}, {{100.0, 100.0, 107.0}}},
+        {"replaced by a later one", {{100.0, stall(10.0)}, {102.0, stall(5.0, 2.0)}}, {{100.0, 100.0, 102.0}, {100.0, 104.0, 109.0}}},
+        {"later one cleared", {{100.0, stall(10.0)}, {102.0, stall(5.0, 2.0)}, {106.0, kClearPattern}}, {{100.0, 100.0, 102.0}, {100.0, 104.0, 106.0}}},
+        {"cleared then stalled again", {{100.0, stall(10.0)}, {103.0, kClearPattern}, {104.0, stall(3.0)}}, {{100.0, 100.0, 103.0}, {104.0, 104.0, 107.0}}},
+        {"the same end again", {{100.0, stall(10.0)}, {104.0, stall(6.0)}}, {{100.0, 100.0, 110.0}}},
+    };
+    json link = kBusLink;
+    link["max_backlog_seconds"] = 0.71;
+    link["propagation_delay"] = 0.002;
+    json no_buffer = kBusLink;
+    no_buffer["propagation_delay"] = 0.002;
+    const json servers = {{"type", "queue"}, {"service_time", {{"type", "exponential"}, {"mean", 0.03}}}, {"servers", 3}, {"max_queue_messages", 60},
+                          {"propagation_delay", 0.002}};
+    json spread = link;
+    spread["coupling_step"] = 1.0;
+    const json flood = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}, {"background_load", 0.5}};
+    json large_flood = flood;
+    large_flood["max_backlog_seconds"] = 30.0;
+    json messages = no_buffer;
+    messages["max_queue_messages"] = 168;
+    struct Case {
+        const char* name;
+        json description;
+        double rate;
+        double upstream;  // seconds between the sending of a message and its arrival at the queue
+        double service;   // constant service of a single server, 0 otherwise
+        bool flood = false;
+    };
+    const double bus = 300 * 8.0 / 570000;
+    const std::vector<Case> cases = {
+        {"link", link, 54, 0.0, bus},
+        {"link, 3 s upstream", link, 54, 3.0, bus},
+        {"no buffer, 3 s upstream", no_buffer, 54, 3.0, bus},
+        {"no buffer, 0.7 s upstream", no_buffer, 54, 0.7, bus},
+        {"three servers, 3 s upstream", servers, 80, 3.0, 0.0},
+        {"spread, 3 s upstream", spread, 54, 3.0, 0.0},
+        {"flood, 3 s upstream", flood, 20, 3.0, 0.01, true},
+        {"large flood buffer, 3 s upstream", large_flood, 20, 3.0, 0.01, true},
+        {"large flood buffer", large_flood, 20, 0.0, 0.01, true},
+        {"message buffer, 3 s upstream", messages, 54, 3.0, bus},
+    };
+    std::vector<std::string> losses_apart;
+    for (const auto& c : cases) {
+        std::vector<Arrival> arrivals;
+        for (double t : poissonArrivals(c.rate, static_cast<size_t>(c.rate * 140 * 1.2), 21))
+            if (t < 140) arrivals.push_back({t + c.upstream, t});
+        for (const auto& s : scenarios) {
+            const std::string name = std::string(c.name) + ", " + s.name;
+            std::vector<TimedCommand> same_times;
+            for (const auto& command : s.commands) same_times.push_back({command.at, update});
+            const auto reference = runQueue(c.description, 3, same_times, arrivals, Owner::None, nullptr, s.pauses);
+            for (Owner owner : {Owner::OnTime, Owner::Late}) {
+                size_t held = 0;
+                const auto got = runQueue(c.description, 3, s.commands, arrivals, owner, &held);
+                size_t lost_apart = 0, time_apart = 0, early = 0;
+                for (size_t i = 0; i < got.size(); i++) {
+                    if (got[i].lost != reference[i].lost) lost_apart++;
+                    if (got[i].lost) continue;
+                    if (!reference[i].lost && std::fabs(got[i].time - reference[i].time) > 1e-9) time_apart++;
+                    if (got[i].time < arrivals[i].arrival + c.service - 1e-9) early++;
+                }
+                EXPECT_EQ(early, 0u) << name;
+                if (c.service > 0 && !c.flood) oneAtATime(got, c.service, name);
+                if (c.flood) { EXPECT_LE(closeDepartures(got, c.service), closeDepartures(reference, c.service)) << name; }
+                EXPECT_GT(held, 20u) << name;
+                if (lost_apart == 0) {
+                    EXPECT_EQ(time_apart, 0u) << name;
+                    EXPECT_NEAR(lastOf(got), lastOf(reference), 1e-9) << name;
+                } else if (owner == Owner::OnTime) {
+                    losses_apart.push_back(name);
+                }
+            }
+        }
+    }
+    for (const auto& name : losses_apart) std::printf("losses not those of the reference: %s\n", name.c_str());
+}
+
+TEST(QueueHolding, AMessageLostUnderTheLongStallStaysLostAfterAClear) {
+    // 10 ms per message, a buffer of 0.5 s. A stall from 10 to 20. 90 messages sent from 10.5 reach the link from 15
+    // on, one every 5 ms: the stall keeps the first 50 (0.5 s of work) and loses the other 40. A clear at 11 ends the
+    // stall: the 50 held leave from 15.01 one every 10 ms, and the 40 lost stay lost (a loss is decided once, when the
+    // message reaches the queue), where a queue whose stall ended at 11 loses none (message k finds 0.01 + 0.005 k
+    // of work, its own included)
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 0.5}};
+    std::vector<Arrival> arrivals;
+    for (int i = 0; i < 90; i++) arrivals.push_back({15.0 + 0.005 * i, 10.5 + 0.001 * i});
+    arrivals.push_back({30.0, 12.0});  // the owner sees the time pass: the clear comes before the end of the stall
+    const auto got = runQueue(link, 1, {{10.0, stall(10.0)}, {11.0, kClearPattern}}, arrivals, Owner::OnTime);
+    const auto reference = runQueue(link, 1, {{10.0, stall(1.0)}}, arrivals, Owner::None);
+    for (int i = 0; i < 90; i++) {
+        EXPECT_FALSE(reference[i].lost) << i;
+        EXPECT_EQ(got[i].lost, i >= 50) << i;
+        if (i < 50) { EXPECT_NEAR(got[i].time, 15.01 + 0.01 * i, 1e-9) << i; }
+    }
+}
+
+TEST(QueueHolding, AHeldMessageThatALongerStallPutsBeyondTheBufferIsLost) {
+    // 10 ms per message, a buffer of 0.5 s. A stall from 10 to 20; n messages reach the link at 15 (sent at 10.5) and
+    // are held. M, sent at 11, reaches it at 20.3: the stall is over then, but M waits behind the n held, which leave
+    // from 20.01; it is held too. At 11.5 the stall is made 15 s long (to 26.5): scheduled again, M meets the n held
+    // messages, n x 10 ms of work, plus its own service. With 45 messages that is 0.46 s: M leaves at 26.96, behind
+    // them. With 50, 0.51 s: more than the buffer, and M is lost, as in a queue that had the long stall from the start
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 0.5}};
+    for (int n : {45, 50}) {
+        std::vector<Arrival> arrivals;
+        for (int i = 0; i < n; i++) arrivals.push_back({15.0, 10.5});
+        arrivals.push_back({20.3, 11.0});
+        arrivals.push_back({40.0, 12.0});  // the owner sees the time pass: the command comes before the end of the stall
+        arrivals.push_back({41.0, 41.0});
+        size_t held = 0;
+        const auto got = runQueue(link, 1, {{10.0, stall(10.0)}, {11.5, stall(15.0)}}, arrivals, Owner::OnTime, &held);
+        const auto reference = runQueue(link, 1, {{10.0, stall(16.5)}}, arrivals, Owner::None);
+        EXPECT_EQ(held, static_cast<size_t>(n + 2)) << n;  // with the message sent at 12, which ends after a pause starts
+        EXPECT_EQ(got[n].lost, n == 50) << n;
+        EXPECT_EQ(reference[n].lost, n == 50) << n;
+        if (n == 45) {
+            EXPECT_NEAR(got[n].time, 26.96, 1e-9);
+            EXPECT_NEAR(reference[n].time, 26.96, 1e-9);
         }
     }
 }
