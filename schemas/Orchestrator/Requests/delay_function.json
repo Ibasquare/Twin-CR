@@ -875,7 +875,7 @@
         },
         {
           "type": "object",
-          "description": "Interruption with buffering: the servers of the queue serve nothing for \"duration\"; what arrives waits in the buffer (and is lost when it is full), then is served. A pause of the queue itself must be over: \"clear\" gives it back",
+          "description": "Interruption with buffering: the servers of the queue serve nothing for \"duration\"; what arrives waits in the buffer (and is lost when it is full), then is served. A pause of the queue itself must be over at the command, whatever the \"delay\": the stall replaces it then, and \"clear\" gives it back",
           "properties": {
             "type": {
               "type": "string",

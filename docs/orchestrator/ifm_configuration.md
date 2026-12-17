@@ -676,7 +676,8 @@ A stall works on a queue with any number of servers, which all pause, and with a
 during the stall (`ddos`, `pulsed_flood`) keeps arriving: its backlog grows faster, fills the buffer, and is served
 from the end before the messages behind it. A `stall` sent during a stall takes its place: the first one ends at the
 command and the new one starts there, so what the element holds leaves at the new end. A `pause` written in the
-description of the queue is given back by `clear`; a stall is refused while that pause is to come or in progress.
+description of the queue is given back by `clear`; a stall is refused while that pause is to come or in progress, even
+one with a `delay` that starts after it: the stall replaces the pause of the queue at the command.
 
 The element holds every message whose delivery time depends on a stall that is not over: one that waits for the
 stall, and one that reaches the element after the end the stall has then but waits behind work the stall delayed.

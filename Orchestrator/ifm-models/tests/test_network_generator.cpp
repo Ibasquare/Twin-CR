@@ -1213,6 +1213,30 @@ TEST(QueuePattern, WhatIsWrittenByHandIsTheQueuesOwnValueAtAClear) {
     EXPECT_EQ(later.description.value("pause", json()), json({{"start", 100.0}, {"end", 110.0}}));
 }
 
+TEST(QueuePattern, AStallIsRefusedWhileAPauseOfTheQueueIsToComeOrInProgress) {
+    // The stall replaces the pause of the queue at the command: a pause of the queue that ends at 12 would be cut at
+    // 10 by a stall sent then, even one that starts at 20
+    const json own = {{"type", "queue"}, {"link_rate_bps", 64000}, {"pause", {{"start", 5.0}, {"end", 12.0}}}};
+    for (const double delay : {0.0, 10.0}) {
+        auto q = makeQueue(own);
+        json stall = queuePattern("stall", {{"delay", delay}, {"duration", 5}});
+        try {
+            q->reconfigure(stall, own, 10.0, true);
+            ADD_FAILURE() << "a stall with a delay of " << delay << " s is accepted during the pause of the queue";
+        } catch (const std::invalid_argument& e) {
+            const std::string message = e.what();
+            EXPECT_NE(message.find("a pause of this queue is to come or in progress until t = 12"), std::string::npos) << message;
+            EXPECT_EQ(message.find("varies in time"), std::string::npos) << message;
+        }
+    }
+    // Once that pause is over, from its end on, a stall takes its place
+    for (const double now : {12.0, 13.0}) {
+        DescribedQueue q(own);
+        q.send(queuePattern("stall", {{"delay", 7}, {"duration", 5}}), now);
+        EXPECT_EQ(q.description.at("pause"), json({{"start", now + 7}, {"end", now + 12}}));
+    }
+}
+
 TEST(QueuePattern, ValidationLeavesTheQueueAsItWasAndInvalidPatternsAreRefused) {
     const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}};
     auto q = makeQueue(description), twin = makeQueue(description);

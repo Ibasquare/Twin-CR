@@ -71,7 +71,7 @@ co-simulation of power systems.
  *                  (the "pause" of the queue), the messages come out from the end of the stall on, in their order, and
  *                  those that its buffer cannot hold are lost (a link under a reliable transport during a short
  *                  interruption). A stall sent during a stall takes its place. A pause of the queue itself is given
- *                  back by "clear"; it must be over when the first stall comes.
+ *                  back by "clear"; it must be over at the command of the first stall, which replaces it then.
  *   degraded_capacity  the link rate, or the service rate of a queue described by its service time, is multiplied by
  *                  'factor' (a backup path, a failing modem), with an optional 'extra_delay' added to the
  *                  propagation delay.
@@ -544,12 +544,20 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     } else if (name == "stall") {
         patterns::checkKeys(pattern, name, {});
         if (!std::isfinite(to)) throw std::invalid_argument("Pattern 'stall': give the 'duration' of the interruption, in seconds");
-        // The pause of the queue itself is recorded (none: null) and given back by "clear". A pause still to come
-        // could not be: as for a load that varies in time, the full description is needed
+        // The pause of the queue itself is recorded (none: null) and given back by "clear". The stall replaces the
+        // pause of the queue at the command, whenever it starts: a pause of the queue still to come or in progress
+        // would be lost, and the stall is refused until that pause is over
         if (!nominal.contains("pause")) {
             const bool own = description.contains("pause");
-            if (own && !(description.at("pause").is_object() && description.at("pause").value("end", now + 1.0) <= now))
-                throw std::invalid_argument("Pattern 'stall': 'pause' of this queue already varies in time; send the full description instead");
+            if (own) {
+                const auto& pause = description.at("pause");
+                const double end = pause.is_object() && pause.contains("end") && pause.at("end").is_number() ? pause.at("end").get<double>()
+                                                                                                             : std::numeric_limits<double>::infinity();
+                if (!(end <= now))
+                    throw std::invalid_argument("Pattern 'stall': a pause of this queue is to come or in progress until t = " + nlohmann::json(end).dump() +
+                                                " s; a stall replaces the pause of the queue from the command on, so it is accepted once that pause is over: "
+                                                "send it from then on, or remove the pause with an update");
+            }
             nominal["pause"] = own ? description.at("pause") : nlohmann::json();
         }
         // The servers pause: what arrives waits in the buffer and is served from the end on (QueueDelayFunction.h)
