@@ -3430,6 +3430,107 @@ TEST(QueueHolding, ItsSizeIsThatOfAQueueThatCannotHold) {
 }
 
 
+TEST(QueueHolding, APauseTakenOutWhileMessagesAreHeldDoesNotMoveThemTwice) {
+    // 10 ms per message. A stall from t = 10, 250 messages at 10.5 (2.5 s of work). At 11 a stall of 2 s with a delay
+    // of 2.005 s ends the first one at 11 and comes at [13.005, 15.005]; at 14 a clear ends it at 14. The servers work
+    // from 11: message k (from 1) is done at 11 + 0.01 k when that is before 13.005, and otherwise 0.995 s later (the
+    // pause [13.005, 14]): 11.995 + 0.01 k. P (sent at 11.5) and Q (12.5) come behind the 250: k = 251 and 252. R,
+    // at 14.5 once nothing waits, is done at 14.525. The messages that P and Q bring take the first pause out of the
+    // clock of the servers while messages are still held: the seconds of pause before their instants that the held
+    // messages counted must go with it, or the clear moves them a second time.
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}};
+    std::vector<Arrival> arrivals(250, Arrival{10.5, 10.5});
+    arrivals.push_back({11.5, 11.5});
+    arrivals.push_back({12.5, 12.5});
+    arrivals.push_back({14.5, 14.5});
+    const std::vector<TimedCommand> commands = {{10.0, stall(10.0)}, {11.0, stall(2.0, 2.005)}, {14.0, kClearPattern}};
+    for (Owner owner : {Owner::OnTime, Owner::Late}) {
+        size_t held = 0;
+        const auto got = runQueue(link, 1, commands, arrivals, owner, &held);
+        EXPECT_EQ(held, 252u);
+        for (size_t i = 0; i < got.size(); i++) {
+            ASSERT_FALSE(got[i].lost) << i;
+            const double k = static_cast<double>(i + 1);
+            const double expected = i == 252 ? 14.525 : 11.0 + 0.01 * k < 13.005 ? 11.0 + 0.01 * k : 11.995 + 0.01 * k;
+            EXPECT_NEAR(got[i].time, expected, 1e-9) << i;
+        }
+    }
+}
+
+namespace {
+
+/**
+ * A flood of 'intensity' times the capacity of the link (10 ms per message) from t = 5, a stall from t = 10: 'count'
+ * messages at 12 and N, sent at 12, that reaches the link at 21. Then a command at 15, and a message every 'every'
+ * seconds from 15 on, for 15 s.
+ */
+std::vector<Arrival> floodAndAfter(int count, double every) {
+    std::vector<Arrival> arrivals(static_cast<size_t>(count), Arrival{12.0, 12.0});
+    arrivals.push_back({21.0, 12.0});
+    for (double t = 15.0; t < 30.0 - 1e-9; t += every) arrivals.push_back({t, t});
+    return arrivals;
+}
+
+json flood(double intensity) {
+    return {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", intensity}};
+}
+
+/**
+ * The queue that holds under 'commands' against the same queue, not holding, whose stall has from the start the end
+ * that 'commands' give it ('reference'): the same losses as a queue that does not hold under 'commands'; the time of the
+ * reference for every message held, and for every other one but those scheduled after the last command, which the
+ * queue places around the places the held messages took in the clock of the servers when they were held: no more than
+ * one service (10 ms) from the reference.
+ */
+void compareWithReference(const std::vector<Arrival>& arrivals, const std::vector<TimedCommand>& commands, const std::vector<TimedCommand>& reference_commands,
+                          size_t n) {
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}};
+    const auto reference = runQueue(link, 1, reference_commands, arrivals, Owner::None);
+    const auto not_holding = runQueue(link, 1, commands, arrivals, Owner::None);
+    const double last_command = commands.back().at;
+    for (Owner owner : {Owner::OnTime, Owner::Late}) {
+        size_t held = 0;
+        const auto got = runQueue(link, 1, commands, arrivals, owner, &held);
+        EXPECT_TRUE(got[n].held);
+        for (size_t i = 0; i < got.size(); i++) {
+            ASSERT_EQ(got[i].lost, not_holding[i].lost) << i;
+            ASSERT_EQ(got[i].lost, reference[i].lost) << i;
+            if (got[i].lost) continue;
+            const double tolerance = !got[i].held && arrivals[i].sent >= last_command ? 0.01 + 1e-9 : 1e-9;
+            EXPECT_NEAR(got[i].time, reference[i].time, tolerance) << i << (got[i].held ? " held" : "");
+        }
+    }
+}
+
+}  // namespace
+
+TEST(QueueHolding, AMessageBehindAFloodMovesWithTheClearAsFromAQueueWhosePauseEndedThen) {
+    // A flood of half the capacity, 100 messages at 12 and N, which reaches the link at 21 with nothing but the flood
+    // ahead of it (2.5 s of it, as scheduled with the stall until 20). The clear at 15 ends the stall and the flood: at
+    // 21 the flood has drained, and N leaves at 21.01, as from the same queue, not holding, whose stall ends at 15 (and
+    // that is cleared at 15 as well)
+    const auto arrivals = floodAndAfter(100, 0.25);
+    compareWithReference(arrivals, {{5.0, flood(0.5)}, {10.0, stall(10.0)}, {15.0, kClearPattern}},
+                         {{5.0, flood(0.5)}, {10.0, stall(5.0)}, {15.0, kClearPattern}}, 100);
+}
+
+TEST(QueueHolding, AMessageBehindAFloodMovesWithAShorterStallAsFromAQueuePausedThatLong) {
+    // The stall of 10 s from 10 is replaced at 15 by one of 1 s: it ends at 16 and the flood goes on. N reaches the
+    // link at 21 behind the work held, 4 s later in the clock of the servers than as scheduled: that work is done by
+    // then, and N waits for what is left of the flood at 21. The reference is the same queue, not holding, stalled
+    // from 10 to 16
+    const auto arrivals = floodAndAfter(100, 0.25);
+    compareWithReference(arrivals, {{5.0, flood(0.5)}, {10.0, stall(10.0)}, {15.0, stall(1.0)}}, {{5.0, flood(0.5)}, {10.0, stall(6.0)}}, 100);
+}
+
+TEST(QueueHolding, AMessageBehindAFloodMovesWithALongerStallAsFromAQueuePausedThatLong) {
+    // The stall of 10 s from 10 is replaced at 15 by one of 10 s: it ends at 25 instead of 20. A flood of a fifth of
+    // the capacity and 50 messages, so that the buffer does not fill: N, which reaches the link at 21, waits behind the
+    // flood built until then. The reference is the same queue, not holding, stalled for 15 s from the start
+    const auto arrivals = floodAndAfter(50, 1.0);
+    compareWithReference(arrivals, {{5.0, flood(0.2)}, {10.0, stall(10.0)}, {15.0, stall(10.0)}}, {{5.0, flood(0.2)}, {10.0, stall(15.0)}}, 50);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The steady state after a contingency, with spread arrivals: the element is in its steady state again only once
 // the schedule holds no work where its next message will stand, which with spread arrivals is behind its arrival

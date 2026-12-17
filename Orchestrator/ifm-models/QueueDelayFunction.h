@@ -184,9 +184,13 @@ class QueueDelay: public DelayFunction {
          *   message keeps the work it found ahead of it in the clock of the servers when it was scheduled (the work
          *   held there, the backlog of the flood) and its own service; its own instant in that clock is taken again
          *   with the pauses then in force; and on its server it leaves no earlier than the service after the message
-         *   held before it there. What is approximated: the work ahead that is not held (messages processed before the
-         *   pause was known) and the backlog of a flood keep the place they had in the clock of the servers, and the
-         *   spread arrivals are placed with the seconds of pause before the instant at which they meet the element.
+         *   held before it there. A message that reaches the queue after the command meets the flood that the
+         *   command left (read at the command: floodAheadOfHeld()); one that reached it before keeps the flood it met.
+         *   What is approximated: the work ahead that is not held (messages processed before the pause was known)
+         *   keeps the place it had in the clock of the servers; the messages scheduled after the command are placed
+         *   around the places the held messages took in that clock when they were held, not where they leave; the
+         *   spread arrivals are placed with the seconds of pause before the instant at which they meet the element;
+         *   and a loss is decided once, when the message is scheduled.
          * The propagation delay is added with the description in force at the release.
          */
         bool setHolding(bool on) override {
@@ -322,7 +326,10 @@ class QueueDelay: public DelayFunction {
                                     (!described_pause || (described_pause->start == described_pause_->start && described_pause->end == described_pause_->end));
             if (!same_pause) {
                 // The pause of the description changed: the one in progress ends here, the new one starts no earlier
-                if (hold_) hold_->revision++;  // what is held is planned again at its release
+                if (hold_) {
+                    hold_->revision++;  // what is held is planned again at its release
+                    hold_->changed_at = now;
+                }
                 pauses_.endAt(now);
                 paused_ = !pauses_.empty();
                 described_pause_ = described_pause;
@@ -337,6 +344,7 @@ class QueueDelay: public DelayFunction {
             if (!same_pause && described_pause && described_pause->end > now) pause(std::max(described_pause->start, now), described_pause->end, now);
             else if (paused_) followPauses(now);
             else forgetPauses();
+            if (hold_ && !same_pause) floodAheadOfHeld(now);
             if (p_.max_queue_messages <= 0) {
                 arrivals_.clear();
                 departures_.clear();
@@ -405,6 +413,7 @@ class QueueDelay: public DelayFunction {
             double work;              // its departure minus its instant, in the clock of the servers, when scheduled
             double service;           // its own
             double backlog;           // of the flood ahead of it
+            double flood;             // the same, as the last command that moved the pauses left the flood
             double lost;              // seconds of pause before 'seen' then, less those of the pauses taken out since
             double planned;           // its time when it was held: its place on its server
             uint64_t revision;        // of the pauses it was held for (HoldState::revision)
@@ -414,7 +423,7 @@ class QueueDelay: public DelayFunction {
 
             template<class Archive>
             void serialize(Archive& ar) {
-                ar(arrival, seen, walk, work, service, backlog, lost, planned, revision, server, spread, waited);
+                ar(arrival, seen, walk, work, service, backlog, flood, lost, planned, revision, server, spread, waited);
             }
         };
 
@@ -430,11 +439,12 @@ class QueueDelay: public DelayFunction {
             std::vector<HeldMessage> held;  // in the order they were held
             double next_release = std::numeric_limits<double>::infinity();  // end of the first pause one of them waits for
             uint64_t revision = 0;          // changes of the pauses by a command since the state was made
+            double changed_at = -std::numeric_limits<double>::infinity();  // time of the last of these commands
             std::vector<Chain> chain;       // scratch of release(), per server (not state)
 
             template<class Archive>
             void serialize(Archive& ar) {
-                ar(held, next_release, revision);
+                ar(held, next_release, revision, changed_at);
             }
         };
 
@@ -848,7 +858,7 @@ class QueueDelay: public DelayFunction {
             if (!(depends > now_)) return false;
             if (!hold_) hold_ = std::make_unique<HoldState>();
             const bool waited = work - service > backlog + 1e-9;  // it found work ahead of it (not only the flood)
-            hold_->held.push_back({arrival, seen, walk, work, service, backlog, pauses_.before(seen), done, hold_->revision,
+            hold_->held.push_back({arrival, seen, walk, work, service, backlog, backlog, pauses_.before(seen), done, hold_->revision,
                                    static_cast<uint32_t>(server), spread, waited});
             hold_->next_release = std::min(hold_->next_release, depends);
             last_held_ = true;
@@ -873,10 +883,16 @@ class QueueDelay: public DelayFunction {
          */
         double replanned(const HeldMessage& m, std::vector<Chain>& chain) const {
             ServerPauses::Walk walk = m.walk;
-            if (m.waited) {
+            // A message that reaches the queue after the command meets the flood as the command left it (it may
+            // have ended the flood, and the flood drains or grows meanwhile); one that reached it before keeps the
+            // flood it met (floodAheadOfHeld())
+            const bool after_command = m.seen > hold_->changed_at;
+            if (m.waited || after_command) {
                 const double moved = m.lost - pauses_.before(m.seen);  // its instant moves later by as much
                 const double wait = m.work - m.service;
-                const double now_waits = std::max(m.backlog, wait - moved);
+                // Behind work that keeps its place, the wait shrinks or grows by as much, never below the flood; with
+                // nothing but the flood ahead of it, it waits for the flood
+                const double now_waits = m.waited ? std::max(m.flood, wait - moved) : m.flood;
                 if (now_waits != wait) {
                     walk.work = std::max(0.0, walk.work + (now_waits - wait));
                     walk.done = false;
@@ -888,6 +904,15 @@ class QueueDelay: public DelayFunction {
             if (c.valid && c.planned <= m.planned) done = std::max(done, pauses_.after(c.done, m.service));
             c = {true, m.planned, done};
             return done;
+        }
+
+        /**
+         * After a command that moved the pauses: the flood that each held message that reaches the queue after the
+         * command will meet, as the queue has it now (the command rebuilt it from its backlog at 'now').
+         */
+        [[gnu::noinline, gnu::cold]] void floodAheadOfHeld(double now) {
+            for (auto& m : hold_->held)
+                if (m.seen > now) m.flood = background_ ? backlogAt(m.seen) : 0.0;
         }
 
         /** The held messages are taken across a window of pause before it is taken out: they can do without it. */
