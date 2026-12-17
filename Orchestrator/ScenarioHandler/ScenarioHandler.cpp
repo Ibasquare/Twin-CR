@@ -18,6 +18,71 @@ co-simulation of power systems.
 #include <chrono>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
+
+namespace {
+
+enum class Command {
+    Pause,
+    Stop,
+    Resume,
+    FastForward,
+    CommandInjection,
+    CommandInjectionReceived,
+    CommandInjectionGameMaster,
+    IidmCommand,
+    DynamicModelCommand,
+    DynamicModelScaleMultiplier,
+    ScaleMultiplier,
+    ManualActuatorScada,
+    ChangeNetworkCharacteristics,
+    GetLinkCharacteristics,
+    GetNodeCharacteristics,
+    GetPathCharacteristics,
+    GetSimulationName,
+    GetInitialClockTime,
+    AddDslSubscription,
+    AddDslSubscriptionFromIidm,
+    RemoveDslSubscription,
+    RemoveDslSubscriptionFromIidm,
+};
+
+// Each command must have a schema in schemas/Orchestrator/Requests (listed in command.json): tests/native/tsan.py reads this table,
+// generates the commands it sends from the schemas, and fails if one is missing
+const std::unordered_map<std::string, Command> COMMANDS = {
+    {"pause", Command::Pause},
+    {"stop", Command::Stop},
+    {"resume", Command::Resume},
+    {"fast_forward", Command::FastForward},
+    {"command_injection", Command::CommandInjection},
+    {"command_injection_received", Command::CommandInjectionReceived},
+    {"command_injection_game_master", Command::CommandInjectionGameMaster},
+    {"iidm_command", Command::IidmCommand},
+    {"dynamic_model_command", Command::DynamicModelCommand},
+    {"dynamic_model_scale_multiplier", Command::DynamicModelScaleMultiplier},
+    {"scale_multiplier", Command::ScaleMultiplier},
+    {"manual_actuator_scada", Command::ManualActuatorScada},
+    {"change_network_characteristics", Command::ChangeNetworkCharacteristics},
+    {"get_link_characteristics", Command::GetLinkCharacteristics},
+    {"get_node_characteristics", Command::GetNodeCharacteristics},
+    {"get_path_characteristics", Command::GetPathCharacteristics},
+    {"get_simulation_name", Command::GetSimulationName},
+    {"get_initial_clock_time", Command::GetInitialClockTime},
+    {"add_dsl_subscription", Command::AddDslSubscription},
+    {"add_dsl_subscription_from_iidm", Command::AddDslSubscriptionFromIidm},
+    {"remove_dsl_subscription", Command::RemoveDslSubscription},
+    {"remove_dsl_subscription_from_iidm", Command::RemoveDslSubscriptionFromIidm},
+};
+
+Command stringToCommand(const std::string& name) {
+    if (!COMMANDS.contains(name)) {
+        throw std::invalid_argument("Unknown scenario type: " + name);
+    }
+    return COMMANDS.at(name);
+}
+
+}  // namespace
 
 ScenarioHandler::ScenarioHandler(InformationFlowModel& information_flow_model, DynawoInterface& dynawo_interface, double start_time) :
 broker_(Broker::get()),
@@ -83,237 +148,261 @@ nlohmann::json ScenarioHandler::applyScenario(const nlohmann::json& scenario, Mo
             std::string err = fmt::format("Skipping scenario command scheduled for time {}, which is before start time {}", t_start, start_time_);
             spdlog::warn(err);
             reply["status"] = err;
+            return reply;
+        }
 
-        } else if (scenario_type == "pause") {
-            if (mode == Mode::Execute) {
-                Orchestrator::get().scheduleEventOrNow(
-                    t_start,
-                    makeCallback<&Orchestrator::pause>(&Orchestrator::get())
-                );
-            }
-
-        } else if (scenario_type == "stop") {
-            if (mode == Mode::Execute) {
-                Orchestrator::get().scheduleEventOrNow(
-                    t_start,
-                    makeCallback<&SignalHandler::interrupt>()
-                );
-            }
-
-        } else if (scenario_type == "resume") {
-            if (t_start > Orchestrator::get().getCurrentTime()) {
-                reply["status"] = "Error: cannot schedule unpausing the simulation at a future time, since time does not advance when paused";
-                return reply;
-            }
-            if (mode == Mode::Execute) {
-                Orchestrator::get().resume();
-            }
-
-        } else if (scenario_type == "fast_forward") {
-            if (mode == Mode::Execute) {
-                Orchestrator::get().scheduleEventOrNow(
-                    t_start,
-                    makeCallback<&Orchestrator::fastForward>(&Orchestrator::get())
-                );
-            }
-
-        } else if (scenario_type == "command_injection") {
-            // Control signal sent through the information flow model
-            std::string command_id = scenario["command_id"];
-            double value = scenario["value"];
-            std::string source = scenario["source"];
-            std::string destination = scenario["destination"];
-            auto path = information_flow_model_.getPath(source, destination);
-            std::string topic = "HMI";
-            auto control_signal = ControlSent(command_id, value, t_start, destination, path, topic, std::nullopt);
-
-            if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
-
-        } else if (scenario_type == "command_injection_received") {
-            // Control signal directly sent to its destination
-            std::string command_id = scenario["command_id"];
-            double value = scenario["value"];
-            std::string destination = scenario["destination"];
-            std::string topic = scenario["topic"];
-            auto control_signal = ControlReceived(command_id, value, t_start, destination, topic, std::nullopt);
-
-            if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
-
-        } else if (scenario_type == "command_injection_game_master") {
-            // Control signal as sent by the game master
-            std::string command_id = scenario["command_id"];
-            double value = scenario["value"];
-            std::string topic = "GameMaster";
-            auto control_signal = ActualControl(command_id, value, t_start, topic);
-
-            if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
-
-        } else if (scenario_type == "iidm_command") {
-            // Send a command based on an iidm_id, an attribute (P, Q, state), and the type of the IIDM element
-            std::string iidm_id = scenario["iidm_id"];
-            double value = scenario["value"];
-            std::string attribute = scenario["attribute"];
-            std::string topic = "GameMaster";
-            std::string command_id = dynawo_interface_.getInputFromIidm(iidm_id, attribute);
-
-            auto control_signal = ActualControl(command_id, value, t_start, topic);
-
-            if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
-
-        } else if (scenario_type == "dynamic_model_command") {
-            // Send a command to a purely dynamic model
-            std::string dynamic_model = scenario["dynamic_model"];
-            double value = scenario["value"];
-            std::string attribute = scenario["attribute"];
-            std::string topic = "GameMaster";
-            std::string command_id = dynawo_interface_.getInputFromDynamicModel(dynamic_model, attribute);
-
-            auto control_signal = ActualControl(command_id, value, t_start, topic);
-
-            if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
-
-        } else if (scenario_type == "dynamic_model_scale_multiplier") {
-            // scale_multiplier for a purely dynamic model
-            std::string dynamic_model = scenario["dynamic_model"];
-            std::string attribute = scenario["attribute"];
-            double multiplier_increase = scenario["multiplier_increase"];
-            std::string command_id = dynawo_interface_.getInputFromDynamicModel(dynamic_model, attribute);
-
-            if (mode == Mode::Execute) {
-                if (t_start <= Orchestrator::get().getCurrentTime() && Orchestrator::get().isMainThread()) {
-                    dynawo_interface_.scaleMultiplierBy(command_id, multiplier_increase);
-                } else {
-                    Orchestrator::get().scheduleEvent(
+        switch (stringToCommand(scenario_type)) {
+            case Command::Pause: {
+                if (mode == Mode::Execute) {
+                    Orchestrator::get().scheduleEventOrNow(
                         t_start,
-                        makeCallback<&DynawoInterface::scaleMultiplierBy>(&dynawo_interface_, command_id, multiplier_increase)
+                        makeCallback<&Orchestrator::pause>(&Orchestrator::get())
                     );
                 }
+                break;
             }
-
-        } else if (scenario_type == "scale_multiplier") {
-            // Increase the multiplier of a Dynawo Updatable (UpdatableDiscrete/UpdatableContinuous)
-            // Logs a warning if the Dynawo variable is not connected via UpdatableDiscrete/UpdatableContinuous
-            // (in the future, all Dynawo connections will have this functionality)
-            std::string iidm_id = scenario["iidm_id"];
-            std::string attribute = scenario["attribute"];
-            double multiplier_increase = scenario["multiplier_increase"];
-            std::string command_id = dynawo_interface_.getInputFromIidm(iidm_id, attribute);
-
-            if (mode == Mode::Execute) {
-                if (t_start <= Orchestrator::get().getCurrentTime() && Orchestrator::get().isMainThread()) {
-                    dynawo_interface_.scaleMultiplierBy(command_id, multiplier_increase);
-                } else {
-                    Orchestrator::get().scheduleEvent(
+            case Command::Stop: {
+                if (mode == Mode::Execute) {
+                    Orchestrator::get().scheduleEventOrNow(
                         t_start,
-                        makeCallback<&DynawoInterface::scaleMultiplierBy>(&dynawo_interface_, command_id, multiplier_increase)
+                        makeCallback<&SignalHandler::interrupt>()
                     );
                 }
+                break;
             }
+            case Command::Resume: {
+                if (t_start > Orchestrator::get().getCurrentTime()) {
+                    reply["status"] = "Error: cannot schedule unpausing the simulation at a future time, since time does not advance when paused";
+                    return reply;
+                }
+                if (mode == Mode::Execute) {
+                    Orchestrator::get().resume();
+                }
+                break;
+            }
+            case Command::FastForward: {
+                if (mode == Mode::Execute) {
+                    Orchestrator::get().scheduleEventOrNow(
+                        t_start,
+                        makeCallback<&Orchestrator::fastForward>(&Orchestrator::get())
+                    );
+                }
+                break;
+            }
+            case Command::CommandInjection: {
+                // Control signal sent through the information flow model
+                std::string command_id = scenario["command_id"];
+                double value = scenario["value"];
+                std::string source = scenario["source"];
+                std::string destination = scenario["destination"];
+                auto path = information_flow_model_.getPath(source, destination);
+                std::string topic = "HMI";
+                auto control_signal = ControlSent(command_id, value, t_start, destination, path, topic, std::nullopt);
 
-        } else if (scenario_type == "manual_actuator_scada") {
-            // Sends a TS from the SCADA to itself
-            std::string command_id = scenario["command_id"];
-            double value = scenario["value"];
-            std::string topic = scenario["topic"];
-            auto& config = Orchestrator::get().getConfig();
-            auto scada_location = get_or_throw<std::string>(config, {"hmi", "location"});
-            auto control_signal = MeasurementSent(command_id, value, t_start,
-                scada_location, information_flow_model_.getPath(scada_location, scada_location), topic, std::nullopt);
+                if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
+                break;
+            }
+            case Command::CommandInjectionReceived: {
+                // Control signal directly sent to its destination
+                std::string command_id = scenario["command_id"];
+                double value = scenario["value"];
+                std::string destination = scenario["destination"];
+                std::string topic = scenario["topic"];
+                auto control_signal = ControlReceived(command_id, value, t_start, destination, topic, std::nullopt);
 
-            if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
+                if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
+                break;
+            }
+            case Command::CommandInjectionGameMaster: {
+                // Control signal as sent by the game master
+                std::string command_id = scenario["command_id"];
+                double value = scenario["value"];
+                std::string topic = "GameMaster";
+                auto control_signal = ActualControl(command_id, value, t_start, topic);
 
-        } else if (scenario_type == "change_network_characteristics") {
-            // Modification of the information flow model (delay, drop, and/or corruption function)
-            auto nodes = scenario.value("nodes", nlohmann::json::array());  // Defaults to empty list if not specified
-            auto links = scenario.value("links", nlohmann::json::array());
+                if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
+                break;
+            }
+            case Command::IidmCommand: {
+                // Send a command based on an iidm_id, an attribute (P, Q, state), and the type of the IIDM element
+                std::string iidm_id = scenario["iidm_id"];
+                double value = scenario["value"];
+                std::string attribute = scenario["attribute"];
+                std::string topic = "GameMaster";
+                std::string command_id = dynawo_interface_.getInputFromIidm(iidm_id, attribute);
 
-            for (const auto& node : nodes) {
-                std::string node_name = node;
+                auto control_signal = ActualControl(command_id, value, t_start, topic);
 
-                if (mode == Mode::Execute) {  // Schedule execution for t_start
-                    if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
+                if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
+                break;
+            }
+            case Command::DynamicModelCommand: {
+                // Send a command to a purely dynamic model
+                std::string dynamic_model = scenario["dynamic_model"];
+                double value = scenario["value"];
+                std::string attribute = scenario["attribute"];
+                std::string topic = "GameMaster";
+                std::string command_id = dynawo_interface_.getInputFromDynamicModel(dynamic_model, attribute);
+
+                auto control_signal = ActualControl(command_id, value, t_start, topic);
+
+                if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
+                break;
+            }
+            case Command::DynamicModelScaleMultiplier: {
+                // scale_multiplier for a purely dynamic model
+                std::string dynamic_model = scenario["dynamic_model"];
+                std::string attribute = scenario["attribute"];
+                double multiplier_increase = scenario["multiplier_increase"];
+                std::string command_id = dynawo_interface_.getInputFromDynamicModel(dynamic_model, attribute);
+
+                if (mode == Mode::Execute) {
+                    if (t_start <= Orchestrator::get().getCurrentTime() && Orchestrator::get().isMainThread()) {
+                        dynawo_interface_.scaleMultiplierBy(command_id, multiplier_increase);
+                    } else {
+                        Orchestrator::get().scheduleEvent(
+                            t_start,
+                            makeCallback<&DynawoInterface::scaleMultiplierBy>(&dynawo_interface_, command_id, multiplier_increase)
+                        );
+                    }
+                }
+                break;
+            }
+            case Command::ScaleMultiplier: {
+                // Increase the multiplier of a Dynawo Updatable (UpdatableDiscrete/UpdatableContinuous)
+                // Logs a warning if the Dynawo variable is not connected via UpdatableDiscrete/UpdatableContinuous
+                // (in the future, all Dynawo connections will have this functionality)
+                std::string iidm_id = scenario["iidm_id"];
+                std::string attribute = scenario["attribute"];
+                double multiplier_increase = scenario["multiplier_increase"];
+                std::string command_id = dynawo_interface_.getInputFromIidm(iidm_id, attribute);
+
+                if (mode == Mode::Execute) {
+                    if (t_start <= Orchestrator::get().getCurrentTime() && Orchestrator::get().isMainThread()) {
+                        dynawo_interface_.scaleMultiplierBy(command_id, multiplier_increase);
+                    } else {
+                        Orchestrator::get().scheduleEvent(
+                            t_start,
+                            makeCallback<&DynawoInterface::scaleMultiplierBy>(&dynawo_interface_, command_id, multiplier_increase)
+                        );
+                    }
+                }
+                break;
+            }
+            case Command::ManualActuatorScada: {
+                // Sends a TS from the SCADA to itself
+                std::string command_id = scenario["command_id"];
+                double value = scenario["value"];
+                std::string topic = scenario["topic"];
+                auto& config = Orchestrator::get().getConfig();
+                auto scada_location = get_or_throw<std::string>(config, {"hmi", "location"});
+                auto control_signal = MeasurementSent(command_id, value, t_start,
+                    scada_location, information_flow_model_.getPath(scada_location, scada_location), topic, std::nullopt);
+
+                if (mode == Mode::Execute) emitNowOrLater(std::move(control_signal), t_start);
+                break;
+            }
+            case Command::ChangeNetworkCharacteristics: {
+                // Modification of the information flow model (delay, drop, and/or corruption function)
+                auto nodes = scenario.value("nodes", nlohmann::json::array());  // Defaults to empty list if not specified
+                auto links = scenario.value("links", nlohmann::json::array());
+
+                for (const auto& node : nodes) {
+                    std::string node_name = node;
+
+                    if (mode == Mode::Execute) {  // Schedule execution for t_start
+                        if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
+                            information_flow_model_.addCharacteristicsToNode(node_name, scenario, mode);
+                        } else {
+                            Orchestrator::get().scheduleEvent(
+                                t_start,
+                                makeCallback<&InformationFlowModel::addCharacteristicsToNode>(&information_flow_model_, node_name, scenario, mode)
+                            );
+                        }
+                    } else {  // Mode::Validate -> Validate now
                         information_flow_model_.addCharacteristicsToNode(node_name, scenario, mode);
-                    } else {
-                        Orchestrator::get().scheduleEvent(
-                            t_start,
-                            makeCallback<&InformationFlowModel::addCharacteristicsToNode>(&information_flow_model_, node_name, scenario, mode)
-                        );
                     }
-                } else {  // Mode::Validate -> Validate now
-                    information_flow_model_.addCharacteristicsToNode(node_name, scenario, mode);
                 }
-            }
-            for (const auto& link : links) {
-                std::string source = link["from"];
-                std::string destination = link["to"];
+                for (const auto& link : links) {
+                    std::string source = link["from"];
+                    std::string destination = link["to"];
 
-                if (mode == Mode::Execute) {  // Schedule execution for t_start
-                    if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
+                    if (mode == Mode::Execute) {  // Schedule execution for t_start
+                        if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
+                            information_flow_model_.addCharacteristicsToLink(source, destination, scenario, mode);
+                        } else {
+                            Orchestrator::get().scheduleEvent(
+                                t_start,
+                                makeCallback<&InformationFlowModel::addCharacteristicsToLink>(&information_flow_model_, source, destination, scenario, mode)
+                            );
+                        }
+                    } else {  // Mode::Validate -> Validate now
                         information_flow_model_.addCharacteristicsToLink(source, destination, scenario, mode);
-                    } else {
-                        Orchestrator::get().scheduleEvent(
-                            t_start,
-                            makeCallback<&InformationFlowModel::addCharacteristicsToLink>(&information_flow_model_, source, destination, scenario, mode)
-                        );
                     }
-                } else {  // Mode::Validate -> Validate now
-                    information_flow_model_.addCharacteristicsToLink(source, destination, scenario, mode);
                 }
+                break;
             }
-        } else if (scenario_type == "get_link_characteristics") {
-            std::string from = scenario["link"]["from"];
-            std::string to = scenario["link"]["to"];
-            reply["reply"] = information_flow_model_.getLinkConfig(from, to);
-
-        } else if (scenario_type == "get_node_characteristics") {
-            std::string node_name = scenario["node"];
-            reply["reply"] = information_flow_model_.getNodeConfig(node_name);
-
-        } else if (scenario_type == "get_path_characteristics") {
-            std::string source = scenario["source"];
-            std::string destination = scenario["destination"];
-            reply["reply"] = information_flow_model_.getPathConfig(source, destination);
-
-        } else if (scenario_type == "get_simulation_name") {
-            reply["reply"] = Orchestrator::get().getSimulationName();
-
-        } else if (scenario_type == "get_initial_clock_time") {
-            auto duration_since_epoch = Orchestrator::get().getInitialClockTime().time_since_epoch();
-            double seconds = std::chrono::duration_cast<std::chrono::duration<double>>(duration_since_epoch).count();
-            reply["reply"] = seconds;
-
-        } else if (scenario_type == "add_dsl_subscription") {
-            std::string id = scenario["id"];
-            if (mode == Mode::Execute) {
-                broker_.add_dsl_subscription(id);
+            case Command::GetLinkCharacteristics: {
+                std::string from = scenario["link"]["from"];
+                std::string to = scenario["link"]["to"];
+                reply["reply"] = information_flow_model_.getLinkConfig(from, to);
+                break;
             }
-
-        } else if (scenario_type == "add_dsl_subscription_from_iidm") {
-            std::string iidm_id = scenario["iidm_id"];
-            std::string attribute = scenario["attribute"];
-            std::string output_id = dynawo_interface_.getOutputFromIidm(iidm_id, attribute);
-            if (mode == Mode::Execute) {
-                broker_.add_dsl_subscription(output_id);
+            case Command::GetNodeCharacteristics: {
+                std::string node_name = scenario["node"];
+                reply["reply"] = information_flow_model_.getNodeConfig(node_name);
+                break;
             }
-            reply["reply"] = output_id;
-
-        } else if (scenario_type == "remove_dsl_subscription") {
-            std::string id = scenario["id"];
-            if (mode == Mode::Execute) {
-                broker_.remove_dsl_subscription(id);
+            case Command::GetPathCharacteristics: {
+                std::string source = scenario["source"];
+                std::string destination = scenario["destination"];
+                reply["reply"] = information_flow_model_.getPathConfig(source, destination);
+                break;
             }
-
-        } else if (scenario_type == "remove_dsl_subscription_from_iidm") {
-            std::string iidm_id = scenario["iidm_id"];
-            std::string attribute = scenario["attribute"];
-            std::string output_id = dynawo_interface_.getOutputFromIidm(iidm_id, attribute);
-            if (mode == Mode::Execute) {
-                broker_.remove_dsl_subscription(output_id);
+            case Command::GetSimulationName: {
+                reply["reply"] = Orchestrator::get().getSimulationName();
+                break;
             }
-            reply["reply"] = output_id;
-
-        } else {
-            throw std::invalid_argument("Unknown scenario type: " + scenario_type);
+            case Command::GetInitialClockTime: {
+                auto duration_since_epoch = Orchestrator::get().getInitialClockTime().time_since_epoch();
+                double seconds = std::chrono::duration_cast<std::chrono::duration<double>>(duration_since_epoch).count();
+                reply["reply"] = seconds;
+                break;
+            }
+            case Command::AddDslSubscription: {
+                std::string id = scenario["id"];
+                if (mode == Mode::Execute) {
+                    broker_.add_dsl_subscription(id);
+                }
+                break;
+            }
+            case Command::AddDslSubscriptionFromIidm: {
+                std::string iidm_id = scenario["iidm_id"];
+                std::string attribute = scenario["attribute"];
+                std::string output_id = dynawo_interface_.getOutputFromIidm(iidm_id, attribute);
+                if (mode == Mode::Execute) {
+                    broker_.add_dsl_subscription(output_id);
+                }
+                reply["reply"] = output_id;
+                break;
+            }
+            case Command::RemoveDslSubscription: {
+                std::string id = scenario["id"];
+                if (mode == Mode::Execute) {
+                    broker_.remove_dsl_subscription(id);
+                }
+                break;
+            }
+            case Command::RemoveDslSubscriptionFromIidm: {
+                std::string iidm_id = scenario["iidm_id"];
+                std::string attribute = scenario["attribute"];
+                std::string output_id = dynawo_interface_.getOutputFromIidm(iidm_id, attribute);
+                if (mode == Mode::Execute) {
+                    broker_.remove_dsl_subscription(output_id);
+                }
+                reply["reply"] = output_id;
+                break;
+            }
         }
 
     } catch (const nlohmann::detail::type_error& e) {
