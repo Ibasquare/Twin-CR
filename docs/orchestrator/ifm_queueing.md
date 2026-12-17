@@ -185,7 +185,9 @@ An element in steady state is simulated message by message from the command that
 pattern `ddos`), a reduced capacity (pattern `degraded_capacity`) or a pause (`pause`, pattern `stall`), also when the
 pattern starts later (`delay`). It
 goes back to the steady state when the pattern has ended, by a `clear` or by its own `duration`, and what it left in
-the queue has drained; the flood backlog and the history of the element are then released. A `latency` pattern only
+the queue has drained; the flood backlog and the history of the element are then released. The queue has drained for
+a message that would find no server busy and no flood backlog where it would be scheduled: at its arrival, or with
+`coupling_step` at the instant of the stream of the element, which is behind its arrival. A `latency` pattern only
 changes the propagation delay and keeps the element in steady state. A link rate or a `service_rate_factor` that
 varies in time and was written by hand, not by a pattern, keeps the element simulated. A full `queue` description sent by a command
 replaces the two parameters like any other; `"update": true` keeps them.
@@ -350,6 +352,7 @@ then the instant at which the servers will have done the work they hold.
 | Pause, history | 60 s of pause at 1000 messages/s with a 500-message buffer; out-of-order arrivals around two pauses with and without forgetting | at most 2500 entries kept; same delivery times | exact; 1e-9 |
 | Pause, spread arrivals | the link above with `coupling_step`, 20 seeds | no loss before, 168 messages held to within 2, every message lost while the buffer is full; each held message leaves after the end, behind the work ahead of it | 3 services |
 | Pause, steady state | declared load on the link above, in batches and with spread arrivals | simulated from the command, back to the steady state after the drain, nothing kept | closed-form mean within 5 % afterwards |
+| Pause or flood, steady state, spread arrivals | a stall of 4 s, a flood at 150 % for 10 s; messages that arrive 0, 0.3 and 3 s after they are sent; 20 seeds | in the second after the end, the mean time in the element of the same queue without a steady state | 30 % |
 | Pause, dump/restore | in the middle of a pause under a flood with a message buffer; in the middle of a step and of a pause with spread arrivals | identical trajectory and state | exact |
 
 Cost per message on one element, one core (`bench_functions`, AMD Ryzen 9 9900X VM): 37 ns with a link rate, 65 ns

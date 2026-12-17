@@ -134,7 +134,7 @@ class QueueDelay: public DelayFunction {
             if (p_.steady) {
                 const double sent = std::min(info.time_sent, info.time_received);
                 if (sent > now_) now_ = sent;
-                if (steadyAt(info.time_received)) return applySteadyState(info);
+                if (steadyAt(info.time_received, sent)) return applySteadyState(info);
             }
             const double arrival = info.time_received;
             first_arrival_ = std::min(first_arrival_, arrival);
@@ -606,16 +606,16 @@ class QueueDelay: public DelayFunction {
          * Whether a message arriving at 'arrival' finds the element in its steady state: no flood and no change of
          * capacity acts on it at that instant, and what an earlier one left has drained.
          */
-        bool steadyAt(double arrival) {
+        bool steadyAt(double arrival, double sent) {
             if (arrival < p_.simulate_until) return false;
             if (!draining_) return true;
-            if (!drainedAt(arrival)) return false;
+            if (!drainedFor(arrival, sent)) return false;
             // A later message may still arrive earlier than this one, but never before the simulation time: the drain
             // is over for good once the element is empty at the latest send time seen ('history_window' behind the
             // latest arrival for callers whose send times carry no information). What the pattern left is then
             // released, so that an element in steady state keeps nothing and a later command has nothing to integrate.
             const double clock = std::max(now_, latest_arrival_ - p_.history_window);
-            if (clock >= p_.simulate_until && drainedAt(clock)) {
+            if (clock >= p_.simulate_until && drainedFor(clock, clock)) {
                 draining_ = false;
                 background_.reset();
                 for (auto& schedule : schedules_) schedule = ServerSchedule();
@@ -812,6 +812,50 @@ class QueueDelay: public DelayFunction {
             for (const auto& schedule : schedules_)
                 if (schedule.busyUntil() > t) return false;
             return !background_ || background_->at(t) <= 0.0;
+        }
+
+        /** Whether a message sent at 'sent' that arrives at 'arrival' finds no server busy and no flood backlog. */
+        bool drainedFor(double arrival, double sent) {
+            return p_.coupling_step > 0 ? drainedWithSpreadArrivals(arrival, sent) : drainedAt(arrival);
+        }
+
+        /**
+         * drainedFor() when the arrivals are spread. The message does not stand at its arrival in the schedule but at
+         * an instant of the stream, which runs up to one coupling step and the delay of the elements upstream behind
+         * its arrival, and it meets the flood within the step that ends at its arrival (spreadInstant()). Read at the
+         * arrival, a schedule that still holds what a stall left looks empty, and the closed form serves the message
+         * ahead of it. The servers are therefore read where the stream would place the message, with the mean of the
+         * time it draws and without moving it: after its last instant, or from the start of the step that ends when
+         * the message is sent if the stream starts again there. A message that the stream would not place stands
+         * within the step that ends at its arrival: the servers are read at the start of that step.
+         */
+        [[gnu::noinline, gnu::cold]] bool drainedWithSpreadArrivals(double arrival, double sent) {
+            const double step = p_.coupling_step;
+            double rate = stream_rate_, stream = stream_, step_start = step_start_, index = step_messages_;
+            if (!(sent < step_start_ + step)) {  // the first message of a new step
+                if (!(rate > 0)) rate = p_.offered_rate;
+                step_start = sent;
+                index = 0.0;
+                const double behind = std::max(sent - (1.0 + kStreamBehind) * step, pruned_until_);
+                if (rate > 0 && !(stream >= behind && stream <= sent + step) && sent - step >= pruned_until_) stream = sent - step;
+            }
+            double stands = arrival - step, met = arrival - step;
+            if (rate > 0) {
+                const double next = stream + 1.0 / rate;
+                if (next <= step_start + step && next >= pruned_until_) {
+                    stands = next;
+                    met = arrival - step + std::min(index / rate, step);
+                }
+            }
+            if (background_ && paused_) {
+                const double server_time = pauses_.serverTimeFrom(stands);
+                for (const auto& schedule : schedules_)
+                    if (schedule.busyUntil() > server_time) return false;
+                return background_->at(met, pauses_) <= 0.0;
+            }
+            for (const auto& schedule : schedules_)
+                if (schedule.busyUntil() > stands) return false;
+            return !background_ || background_->at(met) <= 0.0;
         }
 
         /** drainedAt() of a queue with a pause: the servers are read in their own clock, the backlog with the pauses. */

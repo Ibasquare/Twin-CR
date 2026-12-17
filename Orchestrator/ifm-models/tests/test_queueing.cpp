@@ -2956,3 +2956,84 @@ TEST(QueuePause, InvalidPausesAreRefusedWithWhatToWrite) {
     }
     EXPECT_EQ(refusal({{"start", 10.0}, {"end", 10.5}}), "");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The steady state after a contingency, with spread arrivals: the element is in its steady state again only once
+// the schedule holds no work where its next message will stand, which with spread arrivals is behind its arrival
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Mean time in the element of the messages that arrive in the second after the end of a contingency. Poisson messages
+// (54 per second) reach the queue 'upstream' seconds after they are sent; 'command' is sent at 100 and what it brings
+// ends at 'end'.
+double meanAfterAContingency(json description, const json& command, double end, double upstream, uint64_t seed) {
+    auto q = makeQueue(description, 3);
+    double sum = 0.0;
+    size_t messages = 0;
+    bool commanded = false;
+    for (double sent : poissonArrivals(54, 54 * 140, seed)) {
+        if (sent >= 130.0) break;
+        if (!commanded && sent >= 100.0) {
+            sendCommand(*q, description, command, 100.0);
+            commanded = true;
+        }
+        const double arrival = sent + upstream;
+        TestInfo info(arrival, sent);
+        if (q->applyWithLoss(info) || arrival < end || arrival >= end + 1.0) continue;
+        sum += info.time_received - arrival;
+        messages++;
+    }
+    return messages > 0 ? sum / static_cast<double>(messages) : 0.0;
+}
+
+json spreadBusLink(bool steady) {
+    json description = kBusLink;
+    description["propagation_delay"] = 0.002;
+    description["coupling_step"] = 1.0;
+    description["max_backlog_seconds"] = 2.0;
+    if (steady) description["offered_messages_per_second"] = 54;
+    return description;
+}
+
+// The same contingency on the queue with a steady state and on the same queue without one, over 20 streams of messages
+struct WithAndWithoutSteadyState {
+    double steady = 0.0;
+    double simulated = 0.0;
+};
+
+WithAndWithoutSteadyState afterAContingency(const json& command, double end, double upstream) {
+    WithAndWithoutSteadyState mean;
+    for (uint64_t seed = 30; seed < 50; seed++) {
+        mean.steady += meanAfterAContingency(spreadBusLink(true), command, end, upstream, seed) / 20.0;
+        mean.simulated += meanAfterAContingency(spreadBusLink(false), command, end, upstream, seed) / 20.0;
+    }
+    return mean;
+}
+
+}  // namespace
+
+TEST(SteadyStateQueue, WithSpreadArrivalsItWaitsForWhatAStallHeldBeforeItsClosedForm) {
+    // A stall of 4 s holds up to about 200 messages (4.2 ms each). The messages that arrive in the second after its
+    // end wait behind them, as they do in the same queue without a steady state: more than half a second on average.
+    // Served by the closed form while the others are queued, they would take 7 ms and leave before them.
+    const json stall = {{"type", "pattern"}, {"pattern", "stall"}, {"duration", 4.0}};
+    for (double upstream : {0.0, 0.3, 3.0}) {
+        const auto mean = afterAContingency(stall, 104.0, upstream);
+        ASSERT_GT(mean.simulated, 0.5) << "upstream " << upstream;
+        EXPECT_GT(mean.steady, 0.7 * mean.simulated) << "upstream " << upstream;
+        EXPECT_LT(mean.steady, 1.3 * mean.simulated) << "upstream " << upstream;
+    }
+}
+
+TEST(SteadyStateQueue, WithSpreadArrivalsItWaitsForWhatAFloodLeftBeforeItsClosedForm) {
+    // A flood at 150 % of the capacity for 10 s fills the buffer of 2 s: the messages that arrive in the second after
+    // its end wait behind what it left, as they do in the same queue without a steady state.
+    const json flood = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 1.5}, {"ramp", 0}, {"duration", 10}};
+    for (double upstream : {0.0, 0.3, 3.0}) {
+        const auto mean = afterAContingency(flood, 110.0, upstream);
+        ASSERT_GT(mean.simulated, 0.5) << "upstream " << upstream;
+        EXPECT_GT(mean.steady, 0.7 * mean.simulated) << "upstream " << upstream;
+        EXPECT_LT(mean.steady, 1.3 * mean.simulated) << "upstream " << upstream;
+    }
+}
