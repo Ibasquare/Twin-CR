@@ -66,18 +66,37 @@
   when: ansible_facts['os_family'] == 'RedHat'
   environment: "{{ proxy_env | default({}) }}"
 
+# shortcut: dnf CLI instead of the dnf module (same reason as the base role), changed_when hidden. Pinned versions: defaults/main.yml
 - name: Install Nomad, Consul and Vault (RedHat)
-  ansible.builtin.dnf:
-    name: # Pinned versions (defaults/main.yml)
-      - "nomad-{{ nomad_version }}"
-      - "consul-{{ consul_version }}"
-      - "{{ vault_package }}-{{ vault_version }}"  # vault, or openbao (defaults/main.yml)
-      - jq
-      - curl
-    state: present
-    update_cache: yes
+  ansible.builtin.command: >-
+    dnf install -y nomad-{{ nomad_version }} consul-{{ consul_version }} {{ vault_package }}-{{ vault_version }} jq curl
+  changed_when: false
   when: ansible_facts['os_family'] == 'RedHat'
   environment: "{{ proxy_env | default({}) }}"
+
+# ==========================================
+# 0. PRE-FLIGHT: other HashiCorp agents (not in this repo) must not hold the ports of the services
+# ==========================================
+
+- name: Stop and disable the dev agents (they hold the ports 4646/4647 and 8200)
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: [nomad-dev, vault-dev, consul-dev]
+  failed_when: false
+
+- name: Remove the dev agent unit files
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.service"
+    state: absent
+  loop: [nomad-dev, vault-dev, consul-dev]
+  register: dev_units
+
+- name: Reload systemd after removing the dev agents
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: dev_units.changed
 
 # ==========================================
 # 1. BASE CONFIGURATION & DIRECTORIES
@@ -106,6 +125,7 @@
     - consul.service
     - vault.service
     - vault-unseal.service
+  notify: Reload systemd
 
 - name: Copy Vault auto-unseal script
   ansible.builtin.copy:
@@ -118,12 +138,14 @@
     src: consul-config.hcl.j2
     dest: /etc/consul.d/consul.hcl
     mode: "0644"
+  notify: Restart consul
 
 - name: Configure Vault
   ansible.builtin.template:
     src: vault-config.hcl.j2
     dest: /etc/vault.d/vault.hcl
     mode: "0644"
+  notify: Restart vault
   when: inventory_hostname in groups['nomad_servers']
 
 - name: Set Vault environment file (proxy bypass)
@@ -133,12 +155,13 @@
       NO_PROXY="localhost,127.0.0.1,::1,172.17.0.0/16,172.28.0.0/16,10.0.0.0/8,.{{ base_domain | default('localhost') }}"
       no_proxy="localhost,127.0.0.1,::1,172.17.0.0/16,172.28.0.0/16,10.0.0.0/8,.{{ base_domain | default('localhost') }}"
     mode: "0644"
+  notify: Restart vault
   when: inventory_hostname in groups['nomad_servers']
 
-- name: Start and Enable Vault & Consul
+- name: Start and Enable Vault & Consul (restarts come from the handlers, on config change only)
   ansible.builtin.systemd:
     name: "{{ item }}"
-    state: restarted
+    state: started
     daemon_reload: yes
     enabled: yes
   loop: "{{ ['vault', 'consul'] if inventory_hostname in groups['nomad_servers'] else ['consul'] }}"
@@ -146,6 +169,8 @@
 # ==========================================
 # 2. VAULT INITIALIZATION & UNSEAL (Server only)
 # ==========================================
+
+- ansible.builtin.meta: flush_handlers
 
 - name: Wait for Vault to listen on 8200
   ansible.builtin.wait_for:
@@ -193,6 +218,38 @@
     - vault_init_resp is defined
     - vault_init_resp.json is defined
 
+- name: Look for the Vault escrow on the controller
+  ansible.builtin.stat:
+    path: "{{ playbook_dir }}/.generated_secrets/vault-recovery__{{ inventory_hostname }}.yml"
+  delegate_to: localhost
+  become: false
+  register: vault_escrow
+  when: inventory_hostname in groups['nomad_servers']
+
+- name: Read the Vault escrow (decrypted with the vault password)
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/.generated_secrets/vault-recovery__{{ inventory_hostname }}.yml"
+    name: vault_escrow_vars
+  no_log: true
+  when:
+    - inventory_hostname in groups['nomad_servers']
+    - vault_init_status.json.initialized | default(false)
+    - vault_escrow.stat.exists | default(false)
+
+- name: Restore the Vault credentials on the host from the escrow (Vault is initialized, its file is lost)
+  ansible.builtin.copy:
+    dest: /etc/vault.d/vault.creds
+    content: |
+      VAULT_ROOT_TOKEN="{{ vault_escrow_vars.vault_root_token }}"
+      VAULT_UNSEAL_KEY="{{ vault_escrow_vars.vault_unseal_key }}"
+    mode: "0600"
+    force: false
+  no_log: true
+  when:
+    - inventory_hostname in groups['nomad_servers']
+    - vault_init_status.json.initialized | default(false)
+    - vault_escrow.stat.exists | default(false)
+
 - name: Check if Vault credentials file exists
   ansible.builtin.stat:
     path: /etc/vault.d/vault.creds
@@ -209,15 +266,47 @@
 
 - name: Extract Vault Root Token and Unseal Key
   ansible.builtin.set_fact:
-    vault_root_token: "{{ (vault_creds_raw.content | b64decode | regex_search('VAULT_ROOT_TOKEN=\"(.*)\"', '\\1'))[0] | default('root') }}"
+    vault_root_token: "{{ (vault_creds_raw.content | b64decode | regex_search('VAULT_ROOT_TOKEN=\"(.*)\"', '\\1'))[0] }}"
     vault_unseal_key: "{{ (vault_creds_raw.content | b64decode | regex_search('VAULT_UNSEAL_KEY=\"(.*)\"', '\\1'))[0] | default('') }}"
   when:
     - inventory_hostname in groups['nomad_servers']
     - vault_creds_stat.stat.exists | default(false)
 
-- name: Fallback default Root Token if unmanaged
-  ansible.builtin.set_fact:
-    vault_root_token: "{{ vault_token | default('root') }}"
+# Escrow: the root token and the unseal key of the host are copied to the controller, encrypted with the Ansible vault
+# password (.vault_pass.txt), once. Taken from the host file, so it also covers a Vault initialized by an earlier run.
+- name: Escrow the Vault credentials on the controller (encrypted, once)
+  ansible.builtin.command: "{{ ansible_playbook_python | dirname }}/ansible-vault encrypt_string --encrypt-vault-id default --stdin-name {{ item.name }}"
+  args:
+    stdin: "{{ item.value }}"
+  loop:
+    - { name: vault_root_token, value: "{{ vault_root_token }}" }
+    - { name: vault_unseal_key, value: "{{ vault_unseal_key }}" }
+  register: vault_escrow_enc
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  no_log: true
+  when:
+    - inventory_hostname in groups['nomad_servers']
+    - not (vault_escrow.stat.exists | default(false))
+    - vault_unseal_key | default('') | length > 0
+
+- name: Write the Vault escrow file on the controller
+  ansible.builtin.copy:
+    dest: "{{ playbook_dir }}/.generated_secrets/vault-recovery__{{ inventory_hostname }}.yml"
+    content: "{{ vault_escrow_enc.results[0].stdout }}\n{{ vault_escrow_enc.results[1].stdout }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true
+  when:
+    - inventory_hostname in groups['nomad_servers']
+    - not (vault_escrow.stat.exists | default(false))
+    - vault_unseal_key | default('') | length > 0
+
+- name: Refuse to run without the Vault credentials (an initialized Vault has no fallback token)
+  ansible.builtin.fail:
+    msg: "Vault is initialized but its credentials are neither on the host nor escrowed on the controller. Keep the old data aside (sudo mv /opt/vault/data /opt/vault/data.lost) to initialize a new Vault"
   when:
     - inventory_hostname in groups['nomad_servers']
     - not (vault_creds_stat.stat.exists | default(false))
@@ -270,13 +359,16 @@
     src: nomad-config.hcl.j2
     dest: /etc/nomad.d/nomad.hcl
     mode: "0644"
+  notify: Restart nomad
 
 - name: Start and Enable Nomad service
   ansible.builtin.systemd:
     name: nomad
-    state: restarted
+    state: started
     daemon_reload: yes
     enabled: yes
+
+- ansible.builtin.meta: flush_handlers
 
 - name: Wait for Nomad API to be ready
   ansible.builtin.uri:
@@ -315,15 +407,49 @@
   failed_when: false
   changed_when: nomad_bootstrap_out.rc == 0
 
-- name: Save Nomad management token
+# Bootstrapped before, but its token is lost: Nomad gives the reset index in its message. Writing it allows a new
+# bootstrap, which invalidates the previous management token (only this playbook uses it)
+- name: Reset the ACL bootstrap when its token is lost
   ansible.builtin.copy:
-    dest: /etc/nomad.d/nomad.token
-    content: "{{ (nomad_bootstrap_out.stdout | from_json)['SecretID'] }}\n"
+    dest: /opt/nomad/server/acl-bootstrap-reset
+    content: "{{ (nomad_bootstrap_out.stderr ~ nomad_bootstrap_out.stdout) | regex_search('reset index: ([0-9]+)', '\\1') | first }}\n"
     mode: "0600"
   when:
     - inventory_hostname in groups['nomad_servers']
-    - nomad_bootstrap_out is defined
-    - (nomad_bootstrap_out.rc | default(1)) == 0
+    - not (nomad_token_stat.stat.exists | default(false))
+    - nomad_bootstrap_out.rc | default(0) != 0
+    - "'already done' in (nomad_bootstrap_out.stderr ~ nomad_bootstrap_out.stdout)"
+  register: nomad_reset
+
+- name: Bootstrap Nomad ACL system again after the reset
+  ansible.builtin.command: nomad acl bootstrap -json
+  register: nomad_rebootstrap_out
+  when: nomad_reset is changed
+  failed_when: false
+  changed_when: nomad_rebootstrap_out.rc == 0
+
+- name: Pick the bootstrap result to use
+  ansible.builtin.set_fact:
+    nomad_final_bootstrap: "{{ nomad_rebootstrap_out if nomad_reset is changed else nomad_bootstrap_out }}"
+  when: inventory_hostname in groups['nomad_servers']
+
+- name: Fail when Nomad still has no management token
+  ansible.builtin.fail:
+    msg: "Nomad ACL bootstrap failed: {{ nomad_final_bootstrap.stderr | default('') }}{{ nomad_final_bootstrap.stdout | default('') }}"
+  when:
+    - inventory_hostname in groups['nomad_servers']
+    - not (nomad_token_stat.stat.exists | default(false))
+    - nomad_final_bootstrap.rc | default(1) != 0
+
+- name: Save Nomad management token
+  ansible.builtin.copy:
+    dest: /etc/nomad.d/nomad.token
+    content: "{{ (nomad_final_bootstrap.stdout | from_json)['SecretID'] }}\n"
+    mode: "0600"
+  when:
+    - inventory_hostname in groups['nomad_servers']
+    - nomad_final_bootstrap is defined
+    - (nomad_final_bootstrap.rc | default(1)) == 0
 
 - name: Load Nomad management token
   ansible.builtin.slurp:
@@ -464,10 +590,11 @@
   ansible.builtin.command: >
     vault kv put secret/postgres
     user="{{ db_user | default('twincr_api') }}"
-    password="{{ db_password | default('twincr_password') }}"
+    password="{{ db_password }}"
     database="{{ db_name | default('twincr') }}"
   environment: *vault_env
   changed_when: false
+  no_log: true
   when: inventory_hostname in groups['nomad_servers']
 
 - name: Seed Keycloak Secrets in Vault KV

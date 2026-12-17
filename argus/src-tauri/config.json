@@ -1,9 +1,10 @@
 {
-  "keycloak_url": "https://keycloak.localhost",
+  "keycloak_url": "https://twincr.localhost/keycloak",
   "keycloak_dev_url": "https://localhost:8443",
   "keycloak_realm": "twincr",
   "keycloak_client_id": "session-manager-client",
-  "session_manager_url": "http://localhost:8090",
+  "session_manager_url": "https://twincr.localhost/lobby",
+  "session_manager_dev_url": "http://localhost:8090",
   "lobby_url": "http://localhost:8080",
   "api_url": "http://localhost:3000",
   "api_token": "",

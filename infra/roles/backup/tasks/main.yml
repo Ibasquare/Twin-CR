@@ -1,0 +1,31 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+---
+- name: Create the backup directory
+  ansible.builtin.file:
+    path: /opt/twincr/backups
+    state: directory
+    mode: "0700"
+
+- name: Install the backup script and its systemd units
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: twincr-backup.sh, dest: /usr/local/bin/twincr-backup.sh, mode: "0700" }
+    - { src: twincr-backup.service, dest: /etc/systemd/system/twincr-backup.service, mode: "0644" }
+    - { src: twincr-backup.timer, dest: /etc/systemd/system/twincr-backup.timer, mode: "0644" }
+
+- name: Enable the daily backup
+  ansible.builtin.systemd:
+    name: twincr-backup.timer
+    state: started
+    enabled: true
+    daemon_reload: true

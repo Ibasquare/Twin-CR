@@ -21,6 +21,9 @@ pub struct AppConfig {
     pub keycloak_realm: String,
     pub keycloak_client_id: String,
     pub session_manager_url: String,
+    /// Session manager of a local docker compose stack, used when signing in with keycloak_dev_url
+    #[serde(default)]
+    pub session_manager_dev_url: String,
     pub lobby_url: Option<String>,
     #[serde(default = "default_environment")]
     pub environment: String,

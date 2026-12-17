@@ -14,6 +14,7 @@ export interface AppConfig {
   keycloak_realm: string;
   keycloak_client_id: string;
   session_manager_url: string;
+  session_manager_dev_url?: string;
   lobby_url: string;
   environment: "development" | "staging" | "production";
   api_url: string;
@@ -23,11 +24,20 @@ export interface AppConfig {
 
 let config: AppConfig | null = null;
 let configLoaded = false;
+let infraSessionManagerUrl = "";
+
+// Signing in with the compose Keycloak goes with the compose session manager
+export function selectSessionManager(dev: boolean) {
+  const cfg = getArgusConfig();
+  cfg.session_manager_url =
+    (dev && cfg.session_manager_dev_url) || infraSessionManagerUrl;
+}
 
 export async function initArgusConfig() {
   if (configLoaded) return;
 
   config = await invoke<AppConfig>("get_config");
+  infraSessionManagerUrl = config.session_manager_url;
   configLoaded = true;
 }
 

@@ -32,10 +32,10 @@ job "keycloak" {
       driver = "docker"
 
       config {
-        image = "quay.io/keycloak/keycloak:${var.keycloak_tag}"
+        image = "quay.io/keycloak/keycloak:${var.keycloak_tag}@sha256:0f198be292568439d700cdbfb893e69a6009bb43a94a06a945b1d3d506c76b13"
         extra_hosts = ["host.docker.internal:host-gateway"]
 
-        args  = ["start", "--import-realm", "--hostname=https://keycloak.{{ base_domain }}"]
+        args  = ["start", "--import-realm", "--hostname=https://{{ public_host }}/keycloak"]
         ports = ["http", "jgroups"]
 
         volumes = [
@@ -47,6 +47,7 @@ job "keycloak" {
       template {
         data = <<EOF
 KC_HTTP_ENABLED="true"
+KC_HTTP_RELATIVE_PATH="/keycloak"
 KC_PROXY_HEADERS="xforwarded"
 KC_DB="postgres"
 KC_CACHE_STACK="tcp"
@@ -89,14 +90,14 @@ EOF
 
       tags = [
         "traefik.enable=true",
-        "traefik.http.routers.keycloak.rule=Host(`keycloak.{{ base_domain }}`)",
+        "traefik.http.routers.keycloak.rule=Host(`{{ public_host }}`) && PathPrefix(`/keycloak`)",
         "traefik.http.routers.keycloak.entrypoints=websecure",
         "traefik.http.routers.keycloak.tls=true"
       ]
 
       check {
         type     = "http"
-        path     = "/realms/master"
+        path     = "/keycloak/realms/master"
         interval = "15s"
         timeout  = "5s"
       }

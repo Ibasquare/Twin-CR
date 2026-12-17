@@ -8,9 +8,6 @@ set -euo pipefail
 
 cd infra
 
-if [ ! -f .vault_pass.txt ]; then
-    echo "dev" > .vault_pass.txt
-fi
 
 TARGET_ENV="dev"
 NODES_COUNT="1"

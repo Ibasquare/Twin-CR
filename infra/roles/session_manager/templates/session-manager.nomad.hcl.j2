@@ -80,7 +80,7 @@ EOT
         DB_URL                = "sqlite:////data/database.db"
         SESSION_MANAGER_PORT  = "${NOMAD_PORT_http}"
         NOMAD_ADDR            = "http://${attr.unique.network.ip-address}:4646"
-        KEYCLOAK_INTERNAL_URL = "http://${attr.unique.network.ip-address}:8081"
+        KEYCLOAK_INTERNAL_URL = "http://${attr.unique.network.ip-address}:8081/keycloak"
         KEYCLOAK_REALM        = "twincr"
         KEYCLOAK_CLIENT_ID    = "session-manager-client"
         GARAGE_HOST           = "${attr.unique.network.ip-address}"

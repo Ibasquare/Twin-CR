@@ -7,6 +7,17 @@
 #
 
 ---
+- name: Prepare the controller (directory of the generated secrets, not versioned)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Create the generated secrets directory
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.generated_secrets"
+        state: directory
+        mode: "0700"
+
 - name: Prepare services environment
   hosts: all
   become: true
@@ -41,4 +52,25 @@
       tags: garage
     - role: keycloak
       tags: keycloak
+
+- name: Back up the cluster state (daily timer, see roles/backup)
+  hosts: nomad_servers
+  become: true
+  roles:
+    - role: backup
+      tags: backup
+
+# Post-deployment check: the deployment is not done until the core jobs run
+- name: Check that the core jobs are running
+  hosts: nomad_servers
+  become: true
+  tasks:
+    - name: Wait until every core job is running
+      ansible.builtin.shell: nomad job status {{ item }} | grep -q '^Status *= running$'
+      loop: [traefik, dnsmasq, postgres, registry, garage, keycloak]
+      register: job_status
+      until: job_status.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
 # The applications (e.g. the session manager), which need their images in the registry deployed here, are in apps.yml

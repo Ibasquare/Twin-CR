@@ -9,6 +9,9 @@ EXTRA ?=
 TAG_OPT = $(if $(TAGS),--tags "$(TAGS)",)
 
 VENV = .venv
+# Ansible vault password: generated once on the controller (not versioned), it encrypts the Vault escrow
+VAULT_PASS = .vault_pass.txt
+$(VAULT_PASS): ; @umask 077 && openssl rand -base64 48 > $@
 PYTHON = $(VENV)/bin/python
 ANSIBLE = $(VENV)/bin/ansible-playbook
 
@@ -24,7 +27,7 @@ $(ANSIBLE):
 	@python3 -m venv $(VENV)
 	@$(VENV)/bin/pip install --quiet --upgrade pip ansible
 
-$(VENV): $(ANSIBLE)
+$(VENV): $(ANSIBLE) $(VAULT_PASS)
 
 venv: $(ANSIBLE)
 

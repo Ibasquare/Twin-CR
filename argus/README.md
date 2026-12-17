@@ -13,11 +13,12 @@ Argus reads a config file to set up some variables needed at startup. A default 
 It contains URLs for keycloak, session_manager and lobby :
 ```
 {
-  "keycloak_url": "https://keycloak.localhost",
+  "keycloak_url": "https://twincr.localhost/keycloak",
   "keycloak_dev_url": "https://localhost:8443",
-  "keycloak_realm": "twineu",
+  "keycloak_realm": "twincr",
   "keycloak_client_id": "session-manager-client",
-  "session_manager_url": "http://localhost:8090",
+  "session_manager_url": "https://twincr.localhost/lobby",
+  "session_manager_dev_url": "http://localhost:8090",
   "lobby_url": "http://localhost:8080",
   "api_url": "http://localhost:3000",
   "api_token": "",
@@ -31,7 +32,8 @@ Argus needs Keycloak served over HTTPS. Follow the setup in
 [keycloak/README.md](../keycloak/README.md) first — generating the certificate,
 trusting it, and mapping the `keycloak` hostname.
 
-`session_manager_url` does differ by mode: `http://localhost:8090` natively,
+`session_manager_url` is the one of the Nomad infrastructure; `session_manager_dev_url` is used instead when signing in
+with the compose Keycloak (`keycloak_dev_url`, "Local compose" button): `http://localhost:8090` natively,
 `http://session-manager:8090` inside docker compose (profile `argus`).
 
 The HERGE GIS viewer reads the URL of its ArcGIS REST services from the settings

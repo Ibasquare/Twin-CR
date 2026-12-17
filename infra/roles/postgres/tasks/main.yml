@@ -9,12 +9,13 @@
 ---
 - name: Create directories for Postgres
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: directory
-    mode: "0755"
+    mode: "{{ item.mode }}"
   loop:
-    - /opt/twincr/postgres/data
-    - /opt/twincr/postgres/init
+    # Postgres refuses to start if its data directory is not 0700 (the role used to set it to 0755)
+    - { path: /opt/twincr/postgres/data, mode: "0700" }
+    - { path: /opt/twincr/postgres/init, mode: "0755" }
 
 - name: Template DB migration script
   ansible.builtin.template:
@@ -47,13 +48,25 @@
     timeout: 90
     msg: "Postgres n'est pas prêt sur le port 5433"
 
+# An existing database keeps the password it was created with: set it from the generated secret (local socket of the
+# container, which needs no password). Fails loudly if the superuser is not db_user.
+- name: Set the database password from the generated secret
+  ansible.builtin.shell: |
+    set -e
+    C=$(docker ps -qf name=^postgres- | head -n1)
+    docker exec -i -u postgres "$C" psql -v ON_ERROR_STOP=1 -U "{{ db_user | default('twincr_api') }}" -d postgres <<'SQL'
+    ALTER USER {{ db_user | default('twincr_api') }} PASSWORD '{{ db_password }}';
+    SQL
+  no_log: true
+  changed_when: false
+
 - name: Execute SQL migration on the live database
   ansible.builtin.command: >
     docker run --rm
-    -e PGPASSWORD="{{ db_password | default('twincr_password') }}"
+    -e PGPASSWORD="{{ db_password }}"
     -v /opt/twincr/postgres/init:/scripts
     --network host
-    postgres:15-alpine
+    postgres:15-alpine@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d
     psql -h 127.0.0.1 -p 5433 -U {{ db_user | default('twincr_api') }} -d {{ db_name | default('twincr') }} -f /scripts/01_init_templates.sql
   register: db_migration
   changed_when: >

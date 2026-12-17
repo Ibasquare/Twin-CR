@@ -13,7 +13,7 @@ import { FiX, FiServer, FiLogIn, FiAlertCircle } from "solid-icons/fi";
 
 import { accessToken, authError, loginWithKeycloak } from "@/features/auth";
 import { getConfigSync, setCustomKeycloakUrl } from "@/hooks/useConfig";
-import { getArgusConfig } from "@/services/config";
+import { getArgusConfig, selectSessionManager } from "@/services/config";
 
 export const SignIn = () => {
   const appWindow = getCurrentWindow();
@@ -55,6 +55,7 @@ export const SignIn = () => {
   // The chosen Keycloak is kept for the run (token refresh, logout), as a custom URL
   const login = async (url: string) => {
     setCustomKeycloakUrl(url);
+    selectSessionManager(url === devUrl);
     setPendingUrl(url);
 
     await loginWithKeycloak({

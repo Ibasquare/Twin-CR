@@ -1,0 +1,8 @@
+[Unit]
+Description=Twin-CR backup (Postgres, Vault snapshot, configs, Nomad state)
+Wants=docker.service vault.service
+After=docker.service vault.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/twincr-backup.sh

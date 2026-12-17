@@ -67,19 +67,20 @@ Per machine, in a git-ignored `mise.local.toml` next to `mise.toml` (`[env]` sec
 | `TWINCR_DYNAWO_RULES_DIR` | `dynawo_rules/` of that repository, if any | Extra Dynawo model rules of the session manager |
 
 Ansible variables (`infra/group_vars/all.yml`):
-- `base_domain` (`localhost`): Keycloak at `https://keycloak.<base_domain>`, and the admin interfaces (`nomad.`,
-  `consul.`, `vault.`, `registry.`, `s3.`). Names under `localhost` are the machine itself (RFC 6761): no DNS or hosts
-  entry for a local cluster.
-- `public_url` (`https://localhost`): the session manager (`<public_url>/lobby`) and the sessions
-  (`<public_url>/sessions/...`).
+- `base_domain` (`localhost`): the admin interfaces (`nomad.`, `consul.`, `vault.`, `registry.`, `s3.`) are at
+  `<name>.<base_domain>`. Names under `localhost` are the machine itself (RFC 6761): no DNS or hosts entry for a local
+  cluster.
+- `public_host` (`twincr.<base_domain>`) and `public_url` (`https://<public_host>`): the single URL users type. Keycloak
+  (`<public_url>/keycloak`), the session manager (`<public_url>/lobby`) and the sessions (`<public_url>/sessions/...`)
+  are on paths of it.
 
-For a remote cluster, set both to DNS names of its entry point (e.g. `base_domain: twin.example.org` with a wildcard
-record `*.twin.example.org`, and `public_url: https://twin.example.org`): every machine running Argus or a browser must
-resolve them, through the DNS or hosts entries.
+For a remote cluster, set `base_domain` (and `public_host` if it is not `twincr.<base_domain>`) to DNS names of its entry
+point (e.g. `base_domain: twin.example.org` with a wildcard record `*.twin.example.org`): every machine running Argus or
+a browser must resolve them, through the DNS or hosts entries.
 
 ### Remote cluster
 
-Copy `infra/inventories/remote.ini.example` to `infra/inventories/<env>.ini`, set `base_domain` and `public_url`, then
+Copy `infra/inventories/remote.ini.example` to `infra/inventories/<env>.ini`, set `base_domain` (and `public_host`), then
 `make -C infra deploy ENV=<env>`, push the images to the registry of that cluster, and `make -C infra apps ENV=<env>`.
 
 On RedHat platforms where Vault is replaced by OpenBao, install OpenBao instead, in the `group_vars` of that
@@ -99,11 +100,14 @@ vault_version: "2.6.4"
 
 In the Argus config (`config.json` in its config folder, e.g. on macOS
 `~/Library/Application Support/com.twincr.com.twincr.argus/config.json`):
-- `keycloak_url`: `https://keycloak.localhost` (default; remote cluster: `https://keycloak.<base_domain>`), the "Sign in"
+- `keycloak_url`: `https://twincr.localhost/keycloak` (default; remote cluster: `<public_url>/keycloak`), the "Sign in"
   button. Compose is the "Local compose" button (`keycloak_dev_url`, development only)
-- `session_manager_url`: `http://localhost:8090` (default) or `https://localhost/lobby`
+- `session_manager_url`: `https://twincr.localhost/lobby` (default; remote cluster: `<public_url>/lobby`)
+- `session_manager_dev_url`: `http://localhost:8090` (default), used instead of `session_manager_url` when signing in
+  with the "Local compose" button
 
-An existing `config.json` keeps its values: edit it after an upgrade. The login opens Keycloak in the browser.
+An existing `config.json` keeps its values: after an upgrade from `https://keycloak.localhost`, edit it (or delete it to
+get the new defaults). The login opens Keycloak in the browser.
 
 Predefined users (development only, the password is the user name):
 
@@ -117,9 +121,9 @@ Predefined users (development only, the password is the user name):
 
 | Service | Address | Notes |
 |---|---|---|
-| Keycloak | `https://keycloak.localhost` | Admin console `https://keycloak.localhost/admin` (master realm admin: Vault `secret/keycloak`) |
-| Session manager | `https://localhost/lobby`, `http://localhost:8090` | API docs: `http://localhost:8090/docs` (not behind `/lobby`) |
-| Services of a session | `https://localhost/sessions/session-<id>/{argus-scada,argus-gm,twincr-core,configurator-client,clickhouse}` | ClickHouse query page: `.../clickhouse/play`, with `https://localhost/sessions/session-<id>/clickhouse/` in its URL field |
+| Keycloak | `https://twincr.localhost/keycloak` | Admin console `https://twincr.localhost/keycloak/admin` (master realm admin: Vault `secret/keycloak`) |
+| Session manager | `https://twincr.localhost/lobby`, `http://localhost:8090` | API docs: `http://localhost:8090/docs` (not behind `/lobby`) |
+| Services of a session | `https://twincr.localhost/sessions/session-<id>/{argus-scada,argus-gm,twincr-core,configurator-client,clickhouse}` | ClickHouse query page: `.../clickhouse/play`, with `https://twincr.localhost/sessions/session-<id>/clickhouse/` in its URL field |
 | Nomad UI | `http://localhost:4646/ui` | Token: `docker exec twincr_target cat /etc/nomad.d/nomad.token` |
 | Consul UI | `http://localhost:8500/ui` | Health checks of every service, sessions included |
 | Vault UI | `http://localhost:8200/ui` | Root token: `/etc/vault.d/vault.creds` in `twincr_target` |
@@ -170,7 +174,7 @@ export NOMAD_TOKEN=$(docker exec twincr_target cat /etc/nomad.d/nomad.token)
 
 nomad job run -var session_id=session-test -var context_id=<context id> docs/infra/twincr-session.nomad.hcl
 # Optional: -var config_path=config.toml -var scenario_id=<DSL file of the context>
-curl https://localhost/sessions/session-test/configurator-client/start   # Start the simulation
+curl https://twincr.localhost/sessions/session-test/configurator-client/start   # Start the simulation
 nomad job stop session-test          # Stop (add -purge to remove the job)
 ```
 

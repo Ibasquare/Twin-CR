@@ -13,7 +13,8 @@ job "dnsmasq" {
       driver = "docker"
 
       config {
-        image        = "4km3/dnsmasq:latest"
+        # Same image in every environment, pinned by digest on Docker Hub (the cluster registry only has it in production)
+        image        = "4km3/dnsmasq@sha256:52e25fb2601156ab66f6a0872c180b285df7cafaa41267d8d65689f066490641"
         network_mode = "host"
         args = [
           "--keep-in-foreground",

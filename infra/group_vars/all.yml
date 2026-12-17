@@ -9,12 +9,16 @@
 ---
 # Default configuration for dev environment
 base_domain: "localhost"
-# Public URL of the session manager and the sessions used by Argus, routed by Traefik by path: the session manager at
-# <public_url>/lobby, the sessions at <public_url>/sessions/<session>/<service>. https://localhost for a local cluster,
-# else the DNS name of the entry point of the cluster. Keycloak and the admin interfaces (nomad., consul., vault.,
-# registry., s3.) are on <name>.<base_domain>.
-public_url: "https://localhost"
-public_host: "{{ public_url | urlsplit('hostname') }}"
+# Single URL end users ever type: the session manager (lobby) and Keycloak are on paths of this host
+# (<public_url>/lobby, <public_url>/keycloak), the sessions at <public_url>/sessions/<session>/<service>. The admin
+# interfaces that users never need (nomad., consul., vault., registry., s3.) are one level further, on
+# <name>.<base_domain>.
+public_host: "{{ infra_name | default('twincr') }}.{{ base_domain }}"
+public_url: "https://{{ public_host }}"
+# Generated once per server on the controller (.generated_secrets), never written by hand. The postgres role sets the
+# database password from it, so that an existing database is aligned on the same value.
+db_password: "{{ lookup('password', playbook_dir + '/.generated_secrets/db_password__' + inventory_hostname + ' length=32 chars=ascii_letters,digits') }}"
+
 proxy_env:
   no_proxy: "localhost,127.0.0.1,::1,172.17.0.0/16,10.0.0.0/8"
   NO_PROXY: "localhost,127.0.0.1,::1,172.17.0.0/16,10.0.0.0/8"

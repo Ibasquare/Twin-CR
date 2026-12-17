@@ -7,14 +7,6 @@
 #
 
 ---
-- name: Ensure jq and curl are installed for Keycloak script
-  ansible.builtin.package:
-    name:
-      - jq
-      - curl
-    state: present
-  environment: "{{ proxy_env | default({}) }}"
-
 - name: Ensure Postgres init directory exists
   ansible.builtin.file:
     path: /opt/twincr/postgres/init
@@ -62,7 +54,7 @@
 
 - name: Wait for Keycloak HTTP endpoint to be ready
   ansible.builtin.uri:
-    url: "http://{{ ansible_facts['default_ipv4']['address'] }}:8081/realms/twincr/protocol/openid-connect/certs"
+    url: "http://{{ ansible_facts['default_ipv4']['address'] }}:8081/keycloak/realms/twincr/protocol/openid-connect/certs"
     status_code: 200
   environment: "{{ no_proxy_env }}"
   register: keycloak_ready
@@ -82,7 +74,7 @@
       {{
         (vault_creds_raw.content | b64decode | regex_search('VAULT_ROOT_TOKEN="(.*)"', '\1'))[0]
         if (vault_creds_raw.content is defined)
-        else (vault_root_token | default(vault_token | default('root')))
+        else vault_root_token
       }}
 
 - name: Enable OIDC auth method in Vault
@@ -97,8 +89,8 @@
 - name: Configure Vault OIDC method pointing to Keycloak
   ansible.builtin.command: >
     vault write auth/oidc/config
-    jwks_url="http://{{ ansible_facts['default_ipv4']['address'] }}:8081/realms/twincr/protocol/openid-connect/certs"
-    bound_issuer="https://keycloak.{{ base_domain | default('localhost') }}/realms/twincr"
+    jwks_url="http://{{ ansible_facts['default_ipv4']['address'] }}:8081/keycloak/realms/twincr/protocol/openid-connect/certs"
+    bound_issuer="https://{{ public_host }}/keycloak/realms/twincr"
     default_role="admin"
   environment: *vault_env
   changed_when: false
@@ -137,7 +129,7 @@
     dest: /tmp/nomad-oidc-config.json
     content: |
       {
-        "OIDCDiscoveryURL": "https://keycloak.{{ base_domain | default('localhost') }}/realms/twincr",
+        "OIDCDiscoveryURL": "https://{{ public_host }}/keycloak/realms/twincr",
         "OIDCClientID": "nomad-oidc",
         "OIDCClientSecret": "{{ nomad_oidc_secret | default('nomad-oidc-secret') }}",
         "OIDCScopes": ["roles"],
