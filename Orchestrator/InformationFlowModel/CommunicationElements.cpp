@@ -128,9 +128,12 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
             drop_function_ = drop_function;
             drop_function_config_ = std::move(description);
             availability_generation_++;
-            // With a backup, the availability at the clock decides the carrying interval: makesUnavailable() may give
-            // a state that messages ahead of the clock have drawn already
-            setPrimaryAvailable(backup_ ? ifm::availableAtOnACopy(drop_function, Orchestrator::get().getCurrentTime()) : !drop_function->makesUnavailable());
+            // The availability at the clock: makesUnavailable() may give a state that messages ahead of the clock have
+            // drawn already. A function whose availability will not change (no transition to come) is read as it is;
+            // the others on a copy. With a backup, this availability also decides the carrying interval.
+            const double now = Orchestrator::get().getCurrentTime();
+            const bool read_on_a_copy = backup_ || std::isfinite(drop_function->nextAvailabilityTransition(now));
+            setPrimaryAvailable(read_on_a_copy ? ifm::availableAtOnACopy(drop_function, now) : !drop_function->makesUnavailable());
             armAvailabilityCheck();
         }
     } catch (const nlohmann::detail::exception& e) {

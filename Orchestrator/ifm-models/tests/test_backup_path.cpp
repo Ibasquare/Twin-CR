@@ -1689,6 +1689,9 @@ TEST(BackupPathOracle, AnOutageProcessUnderTheCommands) { EXPECT_EQ(oracleSweep(
 
 TEST(BackupPathOracle, AnOutageProcessUnderTheCommandsWithADump) { EXPECT_EQ(oracleSweep(41, 200, true, true, true), 0); }
 
+// The backup removed and given again: an element without a backup reads its availability at the clock as well
+TEST(BackupPathOracle, AnOutageProcessUnderTheCommandsWithTheBackupRemovedAtTimes) { EXPECT_EQ(oracleSweep(21, 300, false, true, false), 0); }
+
 // A copy made while another is being made (the flag already set) leaves the flag as it found it
 TEST(BackupPathCopies, ACopyInsideACopyLeavesTheFlagAsItFoundIt) {
     auto function = ifm::DropFunctionRegistry::get().create(outages(10, 5), {7, 0.0});
@@ -1734,4 +1737,23 @@ TEST_F(BackupPaths, ADumpThatCannotBeReadStopsWithAPlainMessage) {
     NetworkGraph graph;
     std::istringstream in(whole, std::ios::binary);
     ifm::readDump(in, graph);
+}
+
+// --- An element without a backup: its availability at the clock --------------------------------------------------------
+//
+// Messages are applied ahead of the clock by the delay upstream of the element, so its outage process has already
+// drawn its state for times to come. A command must read the availability at the clock: down by the process from 5 to
+// 11 and from 20 to 26, the element is not interrogated before its repair because a command came while it was down.
+
+TEST_F(BackupPaths, WithoutABackupAClearDuringAnOutageOfTheProcessDoesNotEndIt) {
+    configure(3.0, nullptr, {{"drop_function", outages(5, 6, 9)}});
+    paths(0, 20, 0.5, {{10.25, [&] { command({{"drop_function", kClear}}); }}});
+    EXPECT_EQ(interrogations_, (std::vector<double>{11.0, 26.0}));
+}
+
+TEST_F(BackupPaths, WithoutABackupAFailureLaidDuringAnOutageOfTheProcessDoesNotEndIt) {
+    // The failure starts 4 s after the command and lasts: the element is back at the repair, at 11, then down from 14.25
+    configure(3.0, nullptr, {{"drop_function", outages(5, 6, 9)}});
+    paths(0, 20, 0.5, {{10.25, [&] { command({{"drop_function", failure(kInf, 4)}}); }}});
+    EXPECT_EQ(interrogations_, std::vector<double>{11.0});
 }
