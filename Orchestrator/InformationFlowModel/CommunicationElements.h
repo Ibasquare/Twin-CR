@@ -203,14 +203,14 @@ class CommunicationElement {
         }
 
         /** Messages the element holds. */
-        size_t heldMessages() const { return held_.size() + leaving_.size(); }
+        size_t heldMessages() const { return holding_ ? holding_->held.size() + holding_->leaving.size() : 0; }
         /** Room kept for held messages (tests): none once nothing is held. */
-        size_t heldCapacity() const { return held_.capacity() + leaving_.capacity(); }
+        size_t heldCapacity() const { return holding_ ? holding_->held.capacity() + holding_->leaving.capacity() : 0; }
 
         template<class Archive>
         void serialize(Archive& ar) {
             ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_, availability_generation_,
-               configured_corruption_functions_, contingencies_applied_, contingency_generation_, held_, leaving_);
+               configured_corruption_functions_, contingencies_applied_, contingency_generation_, holding_);
         }
 
     protected:
@@ -253,6 +253,24 @@ class CommunicationElement {
         virtual void afterRelease(ControlReceived& info) { (void) info; }
 
     private:
+        /** What an element keeps once it has held a message: made then, and kept (the generation goes on). */
+        struct Holding {
+            std::vector<HeldMessage> held;     // in the order the delay function held them
+            std::vector<HeldMessage> leaving;  // given their time already, leaving at the next release
+            uint64_t release_generation = 0;   // Invalidates the callback armed for a release
+            double release_at = std::numeric_limits<double>::infinity();  // time of the callback armed, if any
+
+            template<class Archive>
+            void serialize(Archive& ar) {
+                ar(held, leaving);
+            }
+        };
+
+        [[gnu::noinline, gnu::cold]] Holding& holding() {
+            if (!holding_) holding_ = std::make_unique<Holding>();
+            return *holding_;
+        }
+
         /** A message that the delay function did not deliver: kept if it was held. Returns 1 (not delivered now). */
         [[gnu::noinline, gnu::cold]] bool keepIfHeld(const MeasurementReceived& info);
         [[gnu::noinline, gnu::cold]] bool keepIfHeld(const ControlReceived& info);
@@ -300,14 +318,11 @@ class CommunicationElement {
         uint64_t contingency_generation_ = 0;         // Invalidates the callback armed for the end of a contingency
         // Messages held (DelayFunction::setHolding), last so that the members read on the message path keep their place
         bool may_hold_ = false;                       // the delay function may hold a message
+        bool link_ = false;                           // a link (setGraph(), not dumped)
         NetworkGraph* graph_ = nullptr;               // not part of the dump: set by the graph
-        std::vector<HeldMessage> held_;               // in the order the delay function held them
-        std::vector<HeldMessage> leaving_;            // given their time already, leaving at the next release
-        uint64_t release_generation_ = 0;             // Invalidates the callback armed for a release
-        double release_at_ = std::numeric_limits<double>::infinity();  // time of the callback armed, if any
+        std::unique_ptr<Holding> holding_;            // made when the element first holds a message (holding())
         graaf::vertex_id_t vertex_from_ = 0;          // the node, or the two ends of the link (setGraph(), not dumped)
         graaf::vertex_id_t vertex_to_ = 0;
-        bool link_ = false;
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);

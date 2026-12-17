@@ -152,21 +152,23 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
 void CommunicationElement::rescheduleAvailabilityProcess() {
     armAvailabilityCheck();
     armContingencyEnd();
-    release_at_ = std::numeric_limits<double>::infinity();
+    if (holding_) holding_->release_at = std::numeric_limits<double>::infinity();
     afterDelayChange();
 }
 
 bool CommunicationElement::keepIfHeld(const MeasurementReceived& info) {
     if (!(*delay_function_)->wasHeld()) return 1;  // lost
-    held_.emplace_back(info, false).hop = positionIn(info.path);
-    if ((*delay_function_)->nextRelease() < release_at_) armRelease((*delay_function_)->nextRelease());
+    Holding& h = holding();
+    h.held.emplace_back(info, false).hop = positionIn(info.path);
+    if ((*delay_function_)->nextRelease() < h.release_at) armRelease((*delay_function_)->nextRelease());
     return 1;
 }
 
 bool CommunicationElement::keepIfHeld(const ControlReceived& info) {
     if (!(*delay_function_)->wasHeld()) return 1;  // lost
-    held_.emplace_back(info, true).hop = positionIn(info.path);
-    if ((*delay_function_)->nextRelease() < release_at_) armRelease((*delay_function_)->nextRelease());
+    Holding& h = holding();
+    h.held.emplace_back(info, true).hop = positionIn(info.path);
+    if ((*delay_function_)->nextRelease() < h.release_at) armRelease((*delay_function_)->nextRelease());
     return 1;
 }
 
@@ -184,24 +186,26 @@ uint32_t CommunicationElement::positionIn(const std::vector<graaf::vertex_id_t>&
 void CommunicationElement::afterDelayChange() {
     may_hold_ = delay_function_ && (*delay_function_)->mayHold();
     // The release runs on the simulation thread, from the event loop, whatever the thread of the command
-    if (!held_.empty() || !leaving_.empty()) armRelease(Orchestrator::get().getCurrentTime());
+    if (holding_ && (!holding_->held.empty() || !holding_->leaving.empty())) armRelease(Orchestrator::get().getCurrentTime());
 }
 
 void CommunicationElement::letGo() {
     // A message held may not have reached the element yet (time_received is then its arrival): it leaves then
+    if (!holding_) return;
     const double now = Orchestrator::get().getCurrentTime();
-    for (auto& message : held_) {
+    for (auto& message : holding_->held) {
         message.time_received = std::max(now, message.time_received);
-        leaving_.push_back(std::move(message));
+        holding_->leaving.push_back(std::move(message));
     }
-    std::vector<HeldMessage>().swap(held_);
+    std::vector<HeldMessage>().swap(holding_->held);
 }
 
 void CommunicationElement::armRelease(double at) {
-    release_generation_++;
-    release_at_ = at;
+    Holding& h = holding();
+    h.release_generation++;
+    h.release_at = at;
     const double now = Orchestrator::get().getCurrentTime();
-    Orchestrator::get().scheduleEvent(std::max(at, now), makeCallback<&CommunicationElement::onRelease>(this, release_generation_));
+    Orchestrator::get().scheduleEvent(std::max(at, now), makeCallback<&CommunicationElement::onRelease>(this, h.release_generation));
 }
 
 namespace {
@@ -234,36 +238,37 @@ void CommunicationElement::onRelease(uint64_t generation) {
     // Orchestrator callback (main simulation thread). The generation counter discards a callback armed before a
     // change of the delay function or an earlier release.
     std::lock_guard<std::recursive_mutex> lock(stateMutex());
-    if (generation != release_generation_) return;
-    release_at_ = std::numeric_limits<double>::infinity();
+    if (!holding_ || generation != holding_->release_generation) return;
+    Holding& h = *holding_;  // kept while the element lives
+    h.release_at = std::numeric_limits<double>::infinity();
     const double now = Orchestrator::get().getCurrentTime();
     ReleaseScratch& scratch = releaseScratch();
     // What leaves is moved out of the element first: on its way it may reach this element again and be held there
     std::vector<HeldMessage>& leaving = scratch.leaving;
     leaving.clear();
-    for (auto& message : leaving_) leaving.push_back(std::move(message));
-    std::vector<HeldMessage>().swap(leaving_);
-    if (delay_function_ && !held_.empty()) {
+    for (auto& message : h.leaving) leaving.push_back(std::move(message));
+    std::vector<HeldMessage>().swap(h.leaving);
+    if (delay_function_ && !h.held.empty()) {
         scratch.released.clear();
         (*delay_function_)->release(now, scratch.released);
-        scratch.gone.assign(held_.size(), 0);
+        scratch.gone.assign(h.held.size(), 0);
         for (const auto& r : scratch.released) {
             scratch.gone[r.index] = 1;
             if (r.lost) continue;  // lost by the delay function, which counts it
-            held_[r.index].time_received = r.time_received;
-            leaving.push_back(std::move(held_[r.index]));
+            h.held[r.index].time_received = r.time_received;
+            leaving.push_back(std::move(h.held[r.index]));
         }
         size_t kept = 0;
-        for (size_t i = 0; i < held_.size(); i++) {
+        for (size_t i = 0; i < h.held.size(); i++) {
             if (scratch.gone[i]) continue;
-            if (kept != i) held_[kept] = std::move(held_[i]);
+            if (kept != i) h.held[kept] = std::move(h.held[i]);
             kept++;
         }
-        if (kept == 0) std::vector<HeldMessage>().swap(held_);  // nothing is held any more: the memory goes back
-        else held_.resize(kept);
+        if (kept == 0) std::vector<HeldMessage>().swap(h.held);  // nothing is held any more: the memory goes back
+        else h.held.resize(kept);
     }
     may_hold_ = delay_function_ && (*delay_function_)->mayHold();
-    if (!held_.empty()) armRelease((*delay_function_)->nextRelease());
+    if (!h.held.empty()) armRelease((*delay_function_)->nextRelease());
     // In order of time, the messages themselves staying where they are
     auto& order = scratch.order;
     order.clear();
