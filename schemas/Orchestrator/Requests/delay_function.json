@@ -3,15 +3,6 @@
   "title": "DelayFunction",
   "description": "Delay function applied to links or nodes",
   "type": "object",
-  "definitions": {
-    "timeValue": {
-      "description": "A constant or a time-function object (step, ramp, linear, hold or periodic)",
-      "oneOf": [
-        {"type": "number"},
-        {"type": "object", "required": ["type"]}
-      ]
-    }
-  },
   "oneOf": [
     {
       "title": "FixedDelayFunction",
@@ -96,78 +87,304 @@
     {
       "title": "QueueDelayFunction",
       "type": "object",
+      "description": "FIFO servers: a message waits for the messages ahead of it, then is served, then propagates. Give exactly one of \"link_rate_bps\" and \"service_time\", except with \"update\". See docs/orchestrator/ifm_queueing.md",
       "properties": {
-        "type": {"const": "queue"},
-        "link_rate_bps": {"$ref": "#/definitions/timeValue"},
-        "message_size_bytes": {"type": "number", "exclusiveMinimum": 0},
-        "message_sizes_bytes": {"type": "object"},
-        "service_time": {"type": "object"},
-        "servers": {"type": "integer", "minimum": 1},
-        "propagation_delay": {"$ref": "#/definitions/timeValue"},
-        "max_queue_messages": {"type": "integer", "minimum": 1},
-        "max_queue_bytes": {"type": "number", "exclusiveMinimum": 0},
-        "max_backlog_seconds": {"type": "number", "exclusiveMinimum": 0},
-        "background_load": {"$ref": "#/definitions/timeValue"},
-        "history_window": {"type": "number", "exclusiveMinimum": 0},
-        "update": {"type": "boolean"},
-        "reset": {"type": "boolean"},
-        "relative_times": {"type": "boolean"}
+        "type": {
+          "type": "string",
+          "const": "queue"
+        },
+        "link_rate_bps": {
+          "$ref": "time_function.json",
+          "description": "Rate of the link (bit/s), positive: the service time of a message is its size * 8 / rate"
+        },
+        "message_size_bytes": {
+          "type": "number",
+          "description": "Size of the messages (bytes), with \"link_rate_bps\" only",
+          "exclusiveMinimum": 0,
+          "default": 64
+        },
+        "message_sizes_bytes": {
+          "type": "object",
+          "description": "Sizes per class of message (bytes), with \"link_rate_bps\" only; the others have \"message_size_bytes\". A TASE.2 type takes precedence over the kind",
+          "properties": {
+            "TS": {
+              "type": "number",
+              "description": "Size of the TS messages (bytes)",
+              "exclusiveMinimum": 0
+            },
+            "TC": {
+              "type": "number",
+              "description": "Size of the TC messages (bytes)",
+              "exclusiveMinimum": 0
+            },
+            "TVC": {
+              "type": "number",
+              "description": "Size of the TVC messages (bytes)",
+              "exclusiveMinimum": 0
+            },
+            "TM": {
+              "type": "number",
+              "description": "Size of the TM messages (bytes)",
+              "exclusiveMinimum": 0
+            },
+            "CG": {
+              "type": "number",
+              "description": "Size of the CG messages (bytes)",
+              "exclusiveMinimum": 0
+            },
+            "measurement": {
+              "type": "number",
+              "description": "Size of the measurements not covered by their type (bytes)",
+              "exclusiveMinimum": 0
+            },
+            "control": {
+              "type": "number",
+              "description": "Size of the controls not covered by their type (bytes)",
+              "exclusiveMinimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "service_time": {
+          "$ref": "duration.json",
+          "description": "Service time of a message (s), when it does not depend on its size"
+        },
+        "servers": {
+          "type": "integer",
+          "description": "Number of servers",
+          "minimum": 1,
+          "default": 1
+        },
+        "propagation_delay": {
+          "$ref": "time_function.json",
+          "description": "Delay added after the service (s), non-negative"
+        },
+        "max_queue_messages": {
+          "type": "integer",
+          "description": "Messages in the element (waiting or served) above which a new one is lost, 0 for no limit",
+          "minimum": 0,
+          "default": 0
+        },
+        "max_queue_bytes": {
+          "type": "number",
+          "description": "Buffer size (bytes) above which a new message is lost, with a constant \"link_rate_bps\" only",
+          "exclusiveMinimum": 0
+        },
+        "max_backlog_seconds": {
+          "type": "number",
+          "description": "Work ahead of a message (s) above which it is lost",
+          "exclusiveMinimum": 0
+        },
+        "background_load": {
+          "$ref": "time_function.json",
+          "description": "Traffic of other origins, as a share of the capacity (1 = saturated), non-negative. Single server only"
+        },
+        "fluid_step": {
+          "type": "number",
+          "description": "Time step of the background load (s)",
+          "exclusiveMinimum": 0,
+          "default": 0.01
+        },
+        "history_window": {
+          "type": "number",
+          "description": "How long the past of the queue is kept (s), when the send times of the messages do not bound it",
+          "exclusiveMinimum": 0,
+          "default": 60
+        },
+        "update": {
+          "type": "boolean",
+          "description": "Only change the given parameters of the queue the element has (a null value removes one)",
+          "default": false
+        },
+        "reset": {
+          "type": "boolean",
+          "description": "Start from an empty queue, instead of keeping the messages of the queue the element has",
+          "default": false
+        },
+        "relative_times": {
+          "type": "boolean",
+          "description": "Whether the times of the function are relative to its activation, instead of simulation times",
+          "default": false
+        }
       },
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "anyOf": [
-        {"required": ["link_rate_bps"]},
-        {"required": ["service_time"]},
-        {"required": ["update"]}
+        {
+          "required": [
+            "link_rate_bps"
+          ]
+        },
+        {
+          "required": [
+            "service_time"
+          ]
+        },
+        {
+          "required": [
+            "update"
+          ]
+        }
+      ],
+      "examples": [
+        {
+          "type": "queue",
+          "link_rate_bps": 1000000,
+          "message_size_bytes": 64,
+          "message_sizes_bytes": {
+            "TM": 48,
+            "control": 96
+          },
+          "propagation_delay": 0.005,
+          "max_queue_messages": 1000,
+          "max_backlog_seconds": 0.5
+        }
       ]
     },
     {
       "title": "QueueContingencyPattern",
+      "description": "Named contingency on an element that has a \"queue\" delay function, laid over it for a while. Times are relative to the command. See docs/orchestrator/ifm_configuration.md",
       "oneOf": [
         {
           "type": "object",
+          "description": "Background load rising to \"intensity\" times the capacity",
           "properties": {
-            "type": {"const": "pattern"},
-            "pattern": {"enum": ["ddos", "flood"]},
-            "delay": {"type": "number", "minimum": 0},
-            "duration": {"type": "number", "exclusiveMinimum": 0},
-            "intensity": {"type": "number", "exclusiveMinimum": 0},
-            "ramp": {"type": "number", "minimum": 0}
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "enum": [
+                "ddos",
+                "flood"
+              ]
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if not given",
+              "exclusiveMinimum": 0
+            },
+            "intensity": {
+              "type": "number",
+              "description": "Background load, as a multiple of the capacity",
+              "exclusiveMinimum": 0,
+              "default": 1.5
+            },
+            "ramp": {
+              "type": "number",
+              "description": "Rise time of the load (s)",
+              "minimum": 0,
+              "default": 5
+            }
           },
-          "required": ["type", "pattern"],
+          "required": [
+            "type",
+            "pattern"
+          ],
           "additionalProperties": false
         },
         {
           "type": "object",
+          "description": "Link rate multiplied by \"factor\". Needs a queue with a constant \"link_rate_bps\"",
           "properties": {
-            "type": {"const": "pattern"},
-            "pattern": {"const": "degraded_capacity"},
-            "delay": {"type": "number", "minimum": 0},
-            "duration": {"type": "number", "exclusiveMinimum": 0},
-            "factor": {"type": "number", "exclusiveMinimum": 0},
-            "extra_delay": {"type": "number", "minimum": 0}
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "degraded_capacity"
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if not given",
+              "exclusiveMinimum": 0
+            },
+            "factor": {
+              "type": "number",
+              "description": "Factor applied to the link rate",
+              "exclusiveMinimum": 0
+            },
+            "extra_delay": {
+              "type": "number",
+              "description": "Delay added to the propagation delay (s)",
+              "minimum": 0
+            }
           },
-          "required": ["type", "pattern", "factor"],
+          "required": [
+            "type",
+            "pattern",
+            "factor"
+          ],
           "additionalProperties": false
         },
         {
           "type": "object",
+          "description": "Delay added to the propagation delay",
           "properties": {
-            "type": {"const": "pattern"},
-            "pattern": {"const": "latency"},
-            "delay": {"type": "number", "minimum": 0},
-            "duration": {"type": "number", "exclusiveMinimum": 0},
-            "extra_delay": {"type": "number", "minimum": 0}
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "latency"
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if not given",
+              "exclusiveMinimum": 0
+            },
+            "extra_delay": {
+              "type": "number",
+              "description": "Delay added to the propagation delay (s)",
+              "minimum": 0
+            }
           },
-          "required": ["type", "pattern", "extra_delay"],
+          "required": [
+            "type",
+            "pattern",
+            "extra_delay"
+          ],
           "additionalProperties": false
         },
         {
           "type": "object",
+          "description": "Ends every delay pattern on the element; the queue keeps its messages",
           "properties": {
-            "type": {"const": "pattern"},
-            "pattern": {"const": "clear"}
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "clear"
+            }
           },
-          "required": ["type", "pattern"],
+          "required": [
+            "type",
+            "pattern"
+          ],
           "additionalProperties": false
         }
       ]

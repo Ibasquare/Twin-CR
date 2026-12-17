@@ -263,7 +263,10 @@ Details: [ifm_network_generator.md](ifm_network_generator.md).
 
 JSON schemas, in `schemas/Orchestrator/Requests/`: `delay_function.json`, `drop_function.json`,
 `corruption_function.json`, `cyber_characteristics.json`, `link.json`, `command_change_network_characteristics.json`,
-`cyber_config_generator.json`.
+`command_clear_network_contingencies.json`, `cyber_config_generator.json`. The parameters that can vary in time follow
+`time_function.json`, the random durations `random_distribution.json` and `duration.json`. The `examples` of a schema
+give a valid description where parameters depend on each other; the ThreadSanitizer run (`tests/native/tsan.py`) sends
+its first one.
 
 Examples, in `docs/orchestrator/examples/4Bus/`:
 

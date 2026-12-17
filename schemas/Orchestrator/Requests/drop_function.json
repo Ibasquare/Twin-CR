@@ -58,17 +58,21 @@
         },
         "mean_good_duration": {
           "type": "number",
-          "description": "Mean duration of the good periods (s)"
+          "description": "Mean duration of the good periods (s)",
+          "exclusiveMinimum": 0
         },
         "mean_bad_duration": {
           "type": "number",
-          "description": "Mean duration of the bad periods (s)"
+          "description": "Mean duration of the bad periods (s)",
+          "exclusiveMinimum": 0
         },
         "p_loss_good": {
-          "$ref": "time_function.json"
+          "$ref": "time_function.json",
+          "description": "Loss probability in the good periods, in [0, 1] (default: 0)"
         },
         "p_loss_bad": {
-          "$ref": "time_function.json"
+          "$ref": "time_function.json",
+          "description": "Loss probability in the bad periods, in [0, 1] (default: 1)"
         },
         "start_bad": {
           "type": "boolean",
@@ -142,65 +146,196 @@
     {
       "title": "CombinedDropFunction",
       "type": "object",
+      "description": "Several drop functions on one element: a message is lost if any of them loses it, and the element is available if all of them say so",
       "properties": {
-        "type": {"const": "combined"},
+        "type": {
+          "type": "string",
+          "const": "combined"
+        },
         "functions": {
           "type": "array",
+          "description": "Drop functions, each with its own random stream",
           "minItems": 1,
-          "items": {"$ref": "#"}
+          "items": {
+            "$ref": "#"
+          }
         }
       },
-      "required": ["type", "functions"]
+      "required": [
+        "type",
+        "functions"
+      ],
+      "examples": [
+        {
+          "type": "combined",
+          "functions": [
+            {
+              "type": "gilbert_elliott",
+              "mean_good_duration": 10,
+              "mean_bad_duration": 0.5,
+              "p_loss_good": 0,
+              "p_loss_bad": 1
+            },
+            {
+              "type": "outage_repair",
+              "relative_times": true,
+              "first_transition_at": 0.5,
+              "up_duration": {
+                "type": "exponential",
+                "mean": 5
+              },
+              "down_duration": {
+                "type": "lognormal",
+                "mean": 1,
+                "stddev": 0.5
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "title": "DropContingencyPattern",
+      "description": "Named contingency laid over the drop function of an element for a while. Times are relative to the command. See docs/orchestrator/ifm_configuration.md",
       "oneOf": [
         {
           "type": "object",
+          "description": "The element is out of service: everything is lost and it is reported unavailable",
           "properties": {
-            "type": {"const": "pattern"},
-            "pattern": {
-              "enum": ["failure", "router_failure", "major_router_failure", "node_failure", "link_failure", "outage"]
+            "type": {
+              "type": "string",
+              "const": "pattern"
             },
-            "delay": {"type": "number", "minimum": 0},
-            "duration": {"type": "number", "exclusiveMinimum": 0}
+            "pattern": {
+              "type": "string",
+              "enum": [
+                "failure",
+                "router_failure",
+                "major_router_failure",
+                "node_failure",
+                "link_failure",
+                "outage"
+              ]
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if not given",
+              "exclusiveMinimum": 0
+            }
           },
-          "required": ["type", "pattern"],
+          "required": [
+            "type",
+            "pattern"
+          ],
           "additionalProperties": false
         },
         {
           "type": "object",
+          "description": "The element alternates out of service and in service, starting out of service",
           "properties": {
-            "type": {"const": "pattern"},
-            "pattern": {"const": "flapping"},
-            "delay": {"type": "number", "minimum": 0},
-            "duration": {"type": "number", "exclusiveMinimum": 0},
-            "mean_up": {"type": "number", "exclusiveMinimum": 0},
-            "mean_down": {"type": "number", "exclusiveMinimum": 0}
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "flapping"
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if not given",
+              "exclusiveMinimum": 0
+            },
+            "mean_up": {
+              "type": "number",
+              "description": "Mean duration in service (s)",
+              "exclusiveMinimum": 0,
+              "default": 20
+            },
+            "mean_down": {
+              "type": "number",
+              "description": "Mean duration out of service (s)",
+              "exclusiveMinimum": 0,
+              "default": 5
+            }
           },
-          "required": ["type", "pattern"],
+          "required": [
+            "type",
+            "pattern"
+          ],
           "additionalProperties": false
         },
         {
           "type": "object",
+          "description": "A share of the messages is lost, in bursts with \"mean_burst\"",
           "properties": {
-            "type": {"const": "pattern"},
-            "pattern": {"const": "packet_loss"},
-            "delay": {"type": "number", "minimum": 0},
-            "duration": {"type": "number", "exclusiveMinimum": 0},
-            "rate": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
-            "mean_burst": {"type": "number", "exclusiveMinimum": 0}
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "packet_loss"
+            },
+            "delay": {
+              "type": "number",
+              "description": "Time from the command to the start of the pattern (s)",
+              "minimum": 0,
+              "default": 0
+            },
+            "duration": {
+              "type": "number",
+              "description": "Duration of the pattern (s); until a \"clear\" if not given",
+              "exclusiveMinimum": 0
+            },
+            "rate": {
+              "type": "number",
+              "description": "Share of the messages lost",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            },
+            "mean_burst": {
+              "type": "number",
+              "description": "Mean duration of the bursts of losses (s)",
+              "exclusiveMinimum": 0
+            }
           },
-          "required": ["type", "pattern", "rate"],
+          "required": [
+            "type",
+            "pattern",
+            "rate"
+          ],
           "additionalProperties": false
         },
         {
           "type": "object",
+          "description": "Ends every drop pattern on the element",
           "properties": {
-            "type": {"const": "pattern"},
-            "pattern": {"const": "clear"}
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "pattern": {
+              "type": "string",
+              "const": "clear"
+            }
           },
-          "required": ["type", "pattern"],
+          "required": [
+            "type",
+            "pattern"
+          ],
           "additionalProperties": false
         }
       ]
