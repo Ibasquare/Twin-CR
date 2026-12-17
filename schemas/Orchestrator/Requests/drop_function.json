@@ -3,8 +3,8 @@
   "title": "DropFunction",
   "description": "Drop function applied to links or nodes",
   "type": "object",
-  "oneOf": [
-    {
+  "definitions": {
+    "fixed": {
       "title": "FixedDropFunction",
       "type": "object",
       "description": "Always drops or never drops",
@@ -24,7 +24,7 @@
         "value"
       ]
     },
-    {
+    "random": {
       "title": "RandomDropFunction",
       "type": "object",
       "description": "Drops randomly with a given probability (0.0-1.0)",
@@ -47,7 +47,7 @@
         "value"
       ]
     },
-    {
+    "gilbert_elliott": {
       "title": "GilbertElliottDropFunction",
       "type": "object",
       "description": "Losses in bursts: random alternation of good and bad periods",
@@ -91,7 +91,7 @@
         "mean_bad_duration"
       ]
     },
-    {
+    "outage_repair": {
       "title": "OutageRepairDropFunction",
       "type": "object",
       "description": "Outages: random alternation of up periods, and down periods in which everything is dropped and the element is unavailable",
@@ -143,7 +143,7 @@
         }
       ]
     },
-    {
+    "combined": {
       "title": "CombinedDropFunction",
       "type": "object",
       "description": "Several drop functions on one element: a message is lost if any of them loses it, and the element is available if all of them say so",
@@ -154,10 +154,10 @@
         },
         "functions": {
           "type": "array",
-          "description": "Drop functions, each with its own random stream",
+          "description": "Drop functions, each with its own random stream. Not a pattern: a pattern is sent as the drop function itself",
           "minItems": 1,
           "items": {
-            "$ref": "#"
+            "$ref": "#/definitions/function"
           }
         }
       },
@@ -193,6 +193,48 @@
           ]
         }
       ]
+    },
+    "function": {
+      "description": "A drop function that is not a pattern",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/fixed"
+        },
+        {
+          "$ref": "#/definitions/random"
+        },
+        {
+          "$ref": "#/definitions/gilbert_elliott"
+        },
+        {
+          "$ref": "#/definitions/outage_repair"
+        },
+        {
+          "$ref": "#/definitions/combined"
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "title": "FixedDropFunction",
+      "$ref": "#/definitions/fixed"
+    },
+    {
+      "title": "RandomDropFunction",
+      "$ref": "#/definitions/random"
+    },
+    {
+      "title": "GilbertElliottDropFunction",
+      "$ref": "#/definitions/gilbert_elliott"
+    },
+    {
+      "title": "OutageRepairDropFunction",
+      "$ref": "#/definitions/outage_repair"
+    },
+    {
+      "title": "CombinedDropFunction",
+      "$ref": "#/definitions/combined"
     },
     {
       "title": "DropContingencyPattern",
