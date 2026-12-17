@@ -1688,3 +1688,23 @@ TEST(BackupPathOracle, DeterministicWindowsWithADump) { EXPECT_EQ(oracleSweep(11
 TEST(BackupPathOracle, AnOutageProcessUnderTheCommands) { EXPECT_EQ(oracleSweep(31, 200, false, true, true), 0); }
 
 TEST(BackupPathOracle, AnOutageProcessUnderTheCommandsWithADump) { EXPECT_EQ(oracleSweep(41, 200, true, true, true), 0); }
+
+// A copy made while another is being made (the flag already set) leaves the flag as it found it
+TEST(BackupPathCopies, ACopyInsideACopyLeavesTheFlagAsItFoundIt) {
+    auto function = ifm::DropFunctionRegistry::get().create(outages(10, 5), {7, 0.0});
+    ifm::copying_in_memory = true;
+    EXPECT_TRUE(ifm::availableAtOnACopy(function, 1.0));
+    EXPECT_TRUE(ifm::copying_in_memory);
+    ifm::copying_in_memory = false;
+    EXPECT_EQ(ifm::nextAvailabilityChange(function, 1.0, true), 10.0);
+    EXPECT_FALSE(ifm::copying_in_memory);
+    {
+        ifm::CopyingInMemory outer;
+        {
+            ifm::CopyingInMemory inner;
+            EXPECT_TRUE(ifm::copying_in_memory);
+        }
+        EXPECT_TRUE(ifm::copying_in_memory);
+    }
+    EXPECT_FALSE(ifm::copying_in_memory);
+}

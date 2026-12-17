@@ -1,5 +1,5 @@
 /*
-Copyright (c) 2025-2026, RTE (https://www.rte-france.com)
+Copyright (c) 2026, RTE (https://www.rte-france.com)
 See AUTHORS.md
 SPDX-License-Identifier: MPL-2.0
 This file is part of Twin-CR, a platform for real-time cyber-physical
@@ -22,6 +22,18 @@ namespace ifm {
  * their raw bytes, much faster than their text form. A dump never sets it, so dumps keep the text form.
  */
 inline thread_local bool copying_in_memory = false;
+
+/** Sets copying_in_memory for its lifetime, and gives it back the value it had (a copy may be made inside another). */
+class CopyingInMemory {
+    public:
+        CopyingInMemory() : previous_(copying_in_memory) { copying_in_memory = true; }
+        ~CopyingInMemory() { copying_in_memory = previous_; }
+        CopyingInMemory(const CopyingInMemory&) = delete;
+        CopyingInMemory& operator=(const CopyingInMemory&) = delete;
+
+    private:
+        bool previous_;
+};
 
 /** Saves or loads a random engine as its raw bytes, for a copy in memory (see copying_in_memory). */
 template <class Archive, class Engine>
