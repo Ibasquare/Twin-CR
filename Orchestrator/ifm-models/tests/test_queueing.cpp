@@ -3043,19 +3043,27 @@ std::vector<Outcome> runQueue(const json& description, uint64_t seed, const std:
     size_t next_command = 0;
     for (size_t i = 0; i < arrivals.size(); i++) {
         const double sent = arrivals[i].sent;
-        for (int guard = 0; owner == Owner::OnTime && q->nextRelease() <= sent && guard < 1000; guard++) {
-            // Nothing leaves before the end of the pause it waits for, not even just before it
-            released.clear();
-            q->release(std::nextafter(q->nextRelease(), -std::numeric_limits<double>::infinity()), released);
-            EXPECT_TRUE(released.empty()) << "released before the end of its pause";
-            collect(q->nextRelease());
-        }
-        for (; next_command < commands.size() && commands[next_command].at <= sent; next_command++) {
-            json command = commands[next_command].command;
-            const double at = commands[next_command].at;
-            EXPECT_TRUE(q->reconfigure(command, config, at, true));
-            config = command;
-            if (owner == Owner::OnTime) collect(at);  // what it holds may wait for something else now
+        // The releases due and the commands up to the send time, in the order of their times; at one time the command
+        // first, as at an element, where the command of a scenario is an event made before anything is held
+        for (int guard = 0; guard < 100000; guard++) {
+            const double release_at = owner == Owner::OnTime ? q->nextRelease() : std::numeric_limits<double>::infinity();
+            const bool command_due = next_command < commands.size() && commands[next_command].at <= sent;
+            if (command_due && commands[next_command].at <= release_at) {
+                json command = commands[next_command].command;
+                const double at = commands[next_command].at;
+                EXPECT_TRUE(q->reconfigure(command, config, at, true));
+                config = command;
+                next_command++;
+                if (owner == Owner::OnTime) collect(at);  // what it holds may wait for something else now
+            } else if (release_at <= sent) {
+                // Nothing leaves before the end of the pause it waits for, not even just before it
+                released.clear();
+                q->release(std::nextafter(release_at, -std::numeric_limits<double>::infinity()), released);
+                EXPECT_TRUE(released.empty()) << "released before the end of its pause";
+                collect(release_at);
+            } else {
+                break;
+            }
         }
         for (; next_pause < pauses.size() && pauses[next_pause].at <= sent; next_pause++)
             q->pauseFromStart(pauses[next_pause].start, pauses[next_pause].end, pauses[next_pause].at);  // a reference
@@ -3669,8 +3677,24 @@ TEST(QueueHolding, AStallReplacedByALaterOneLeavesOneServerServingOneMessageAtAT
     }
 }
 
-TEST(QueueHolding, AfterAnyCommandThatMovesThePausesTheQueueIsOneThatHadThemFromTheStart) {
-    // Ten queues (a link with a buffer and without, three servers with random services, spread arrivals, a flood with
+namespace {
+
+/** The folds of the queues tried from 'fold_first' entries on, each checked (QueueDelay::fold()). */
+struct Folds {
+    explicit Folds(size_t fold_first) {
+        QueueDelay::fold_first_ = fold_first;
+        QueueDelay::check_folds_ = true;
+        QueueDelay::folds_ = 0;
+        QueueDelay::fold_mismatches_ = 0;
+    }
+    ~Folds() {
+        QueueDelay::fold_first_ = QueueDelay::kFoldFirst;
+        QueueDelay::check_folds_ = false;
+    }
+};
+
+void sweepOfCommandsThatMoveThePauses(size_t fold_first) {
+    // Eleven queues (a link with a buffer and without, three servers with random services, spread arrivals, a flood with
     // a small and a large buffer, a buffer in messages), messages delayed upstream so that many are on their way when
     // the commands come, and nine sequences of commands. The reference is the same queue, not holding, that receives
     // at the same times a command that changes nothing (a "clear" leaves the queue its own load) and knows the pauses as the
@@ -3731,7 +3755,9 @@ TEST(QueueHolding, AfterAnyCommandThatMovesThePausesTheQueueIsOneThatHadThemFrom
         {"large flood buffer, 3 s upstream", large_flood, 20, 3.0, 0.01, true},
         {"large flood buffer", large_flood, 20, 0.0, 0.01, true},
         {"message buffer, 3 s upstream", messages, 54, 3.0, bus},
+        {"link, sparse arrivals, 3 s upstream", link, 4, 3.0, bus},
     };
+    Folds folds(fold_first);
     std::vector<std::string> losses_apart;
     for (const auto& c : cases) {
         std::vector<Arrival> arrivals;
@@ -3755,7 +3781,7 @@ TEST(QueueHolding, AfterAnyCommandThatMovesThePausesTheQueueIsOneThatHadThemFrom
                 EXPECT_EQ(early, 0u) << name;
                 if (c.service > 0 && !c.flood) oneAtATime(got, c.service, name);
                 if (c.flood) { EXPECT_LE(closeDepartures(got, c.service), closeDepartures(reference, c.service)) << name; }
-                EXPECT_GT(held, 20u) << name;
+                EXPECT_GT(held, 2u) << name;
                 if (lost_apart == 0) {
                     EXPECT_EQ(time_apart, 0u) << name;
                     EXPECT_NEAR(lastOf(got), lastOf(reference), 1e-9) << name;
@@ -3766,6 +3792,137 @@ TEST(QueueHolding, AfterAnyCommandThatMovesThePausesTheQueueIsOneThatHadThemFrom
         }
     }
     for (const auto& name : losses_apart) std::printf("losses not those of the reference: %s\n", name.c_str());
+    // Every fold left the queue as it was, byte for byte
+    EXPECT_EQ(QueueDelay::fold_mismatches_, 0u);
+    std::printf("folds: %llu\n", static_cast<unsigned long long>(QueueDelay::folds_));
+    if (fold_first < 64) { EXPECT_GT(QueueDelay::folds_, 1000u); }
+}
+
+}  // namespace
+
+TEST(QueueHolding, AfterAnyCommandThatMovesThePausesTheQueueIsOneThatHadThemFromTheStart) {
+    sweepOfCommandsThatMoveThePauses(QueueDelay::kFoldFirst);
+}
+
+TEST(QueueHolding, WithAFoldEveryFewMessagesTheQueueIsStillOneThatHadThePausesFromTheStart) {
+    // The same, the log folded into the copy from 8 entries on (QueueDelay::fold()): held messages folded into the copy
+    // are moved by the commands too, and each fold leaves the queue as it was, byte for byte
+    sweepOfCommandsThatMoveThePauses(8);
+}
+
+TEST(QueueHolding, AMessageGivenItsTimeBeforeAPauseMovedEarlierLeavesItsWorkWhereTheSecondPassPutsIt) {
+    // 10 ms per message. At 10 a stall of 10 s that starts 5 s later (15 to 25). 50 messages A sent at 11 reach the
+    // link at 13 and are given 13.01 to 13.50 at once (before the pause). At 12 the stall is replaced by one of 3 s
+    // that starts 0.5 s later (12.5 to 15.5): A keeps its times, but its work is done where a queue with that pause
+    // from the start does it, from 15.5 to 16.0. 10 messages B reach the link at 16: they leave from 16.01, whether
+    // they were sent before the command (held then) or after it
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}};
+    for (double b_sent : {11.5, 12.5}) {
+        std::vector<Arrival> arrivals;
+        for (int i = 0; i < 50; i++) arrivals.push_back({13.0, 11.0});
+        for (int i = 0; i < 10; i++) arrivals.push_back({16.0, b_sent});
+        arrivals.push_back({40.0, 40.0});
+        const auto got = runQueue(link, 1, {{10.0, stall(10.0, 5.0)}, {12.0, stall(3.0, 0.5)}}, arrivals, Owner::OnTime);
+        for (int i = 0; i < 50; i++) EXPECT_NEAR(got[i].time, 13.01 + 0.01 * i, 1e-9) << b_sent << " " << i;
+        for (int i = 0; i < 10; i++) EXPECT_NEAR(got[50 + i].time, 16.01 + 0.01 * i, 1e-9) << b_sent << " " << i;
+    }
+}
+
+TEST(QueueHolding, ALongStallKeepsTheLogAndTheCopyShort) {
+    // 0.1 ms per message, 1000 messages per second for 120 s under a stall of 600 s, with a buffer of 50 messages or
+    // none, the messages arriving when sent or 3 s later. The log the queue keeps to schedule again stays under
+    // 256 entries when they arrive when sent, under 2 x 4096 when 3000 are on their way; the copy stays under 32 kB
+    // (7 kB at the start of the stall); and a clear lets every held message go, in order, one every 0.1 ms from the
+    // clear
+    for (bool small : {false, true}) {
+        for (double upstream : {0.0, 3.0}) {
+            json link = {{"type", "queue"}, {"link_rate_bps", 4800000}, {"message_size_bytes", 60}};
+            if (small) link["max_queue_messages"] = 50;
+            auto q = makeQueue(link, 1);
+            ASSERT_TRUE(q->setHolding(true));
+            json config = link, command = stall(600.0);
+            ASSERT_TRUE(q->reconfigure(command, config, 100.0, true));
+            config = command;
+            size_t held = 0, longest = 0, largest = 0;
+            for (size_t i = 0; i < 120000; i++) {
+                const double t = 100.0 + static_cast<double>(i) / 1000.0;
+                TestInfo info(t + upstream, t);
+                if (q->applyWithLoss(info) && q->wasHeld()) held++;
+                longest = std::max(longest, q->logLength());
+                largest = std::max(largest, q->copyBytes());
+            }
+            const std::string name = std::string(small ? "50 messages" : "no buffer") + ", upstream " + std::to_string(upstream);
+            EXPECT_EQ(held, small ? 50u : 120000u) << name;
+            EXPECT_LE(longest, upstream > 0 ? 2 * QueueDelay::kOnTheirWay : QueueDelay::kFoldFirst) << name;
+            EXPECT_LE(largest, 32768u) << name;  // the random engine, and the background on its grid: about 2000 steps
+            EXPECT_FALSE(q->state(220.0).contains("held_given_for_good")) << name;
+            json clear = kClearPattern;
+            ASSERT_TRUE(q->reconfigure(clear, config, 220.0 + upstream, true));
+            std::vector<DelayFunction::Released> released;
+            q->release(220.0 + upstream, released);
+            ASSERT_EQ(released.size(), held) << name;
+            for (size_t k = 0; k < released.size(); k++)
+                EXPECT_NEAR(released[k].time_received, 220.0 + upstream + 0.0001 * static_cast<double>(k + 1), 1e-6) << name << " " << k;
+            EXPECT_EQ(q->held(), 0u);
+        }
+    }
+}
+
+TEST(QueueHolding, WithTooManyMessagesOnTheirWayTheHeldOnesGetTheirTimesForGood) {
+    // 0.1 ms per message, 1000 messages per second that arrive 10 s after they are sent: 10 000 on their way, more than
+    // the queue schedules again (4096). A stall from 100 to 120: the message sent at 100 reaches the link at 110 and
+    // is held; when the log has too many messages on their way, the held ones get their times for good, which the
+    // state counts. A clear at 109.5 then does not move it: it leaves at the end of the stall, at 120.0001, where a
+    // queue whose stall ended at 109.5 lets it go at 110.0001
+    const json link = {{"type", "queue"}, {"link_rate_bps", 4800000}, {"message_size_bytes", 60}};
+    std::vector<Arrival> arrivals;
+    for (size_t i = 0; i < 10000; i++) {
+        const double t = 99.0 + static_cast<double>(i) / 1000.0;
+        arrivals.push_back({t + 10.0, t});
+    }
+    arrivals.push_back({200.0, 200.0});
+    auto q = makeQueue(link, 1);
+    ASSERT_TRUE(q->setHolding(true));
+    json config = link, command = stall(20.0);
+    std::vector<size_t> held;
+    for (size_t i = 0; i < arrivals.size(); i++) {
+        if (arrivals[i].sent >= 100.0 && config == link) {
+            ASSERT_TRUE(q->reconfigure(command, config, 100.0, true));
+            config = command;
+        }
+        TestInfo info(arrivals[i].arrival, arrivals[i].sent);
+        if (q->applyWithLoss(info) && q->wasHeld()) held.push_back(i);
+    }
+    ASSERT_GT(held.size(), 1000u);
+    EXPECT_GE(q->state(109.0).value("held_given_for_good", 0), 1);
+    json clear = kClearPattern;
+    ASSERT_TRUE(q->reconfigure(clear, config, 109.5, true));
+    std::vector<DelayFunction::Released> released;
+    q->release(1e9, released);
+    ASSERT_EQ(released.size(), held.size());
+    EXPECT_EQ(arrivals[held[0]].sent, 100.0);
+    EXPECT_NEAR(released[0].time_received, 120.0001, 1e-9);
+}
+
+TEST(QueueHolding, InItsSteadyStateWithoutMessagesOnTheirWayAClearGivesTheTimesOfTheStallOfThatLength) {
+    // A queue that goes back to its steady state (54 messages per second offered), the messages arriving when they
+    // are sent: a stall of 10 s at 100 cleared at 104 gives every message the time of a queue given a stall of 4 s
+    // at 100, bit for bit. (With messages on their way the times differ: what is scheduled again is simulated to the
+    // end of the log, where the other queue goes back to its steady state at 104.)
+    json steady = kBusLink;
+    steady["propagation_delay"] = 0.002;
+    steady["offered_messages_per_second"] = 54;
+    std::vector<Arrival> arrivals;
+    for (double t : poissonArrivals(54, static_cast<size_t>(54 * 140 * 1.2), 21))
+        if (t < 140) arrivals.push_back({t, t});
+    size_t held = 0;
+    const auto got = runQueue(steady, 3, {{100.0, stall(10.0)}, {104.0, kClearPattern}}, arrivals, Owner::OnTime, &held);
+    const auto reference = runQueue(steady, 3, {{100.0, stall(4.0)}, {104.0, kClearPattern}}, arrivals, Owner::None);
+    EXPECT_GT(held, 100u);
+    for (size_t i = 0; i < got.size(); i++) {
+        ASSERT_EQ(got[i].lost, reference[i].lost) << i;
+        if (!got[i].lost) { EXPECT_DOUBLE_EQ(got[i].time, reference[i].time) << i; }
+    }
 }
 
 TEST(QueueHolding, AMessageLostUnderTheLongStallStaysLostAfterAClear) {

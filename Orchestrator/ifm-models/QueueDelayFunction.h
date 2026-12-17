@@ -183,15 +183,17 @@ class QueueDelay: public DelayFunction {
          * release() gives it its time once every pause that starts before its work is done is over. While the
          * pauses are those it was held for (the natural end, or a command that kept them) it is the time the queue
          * would have given at once, bit for bit. A command that moves the pauses (a "clear", a shorter, a longer or
-         * a later stall) schedules again what the queue saw since the pause began: when the first command of the
-         * pause leaves the queue with a pause to come, the queue keeps a copy of itself and the inputs of every
-         * message and every command from then on; a command that moves the pauses puts the copy back with the pauses
-         * as they are now and schedules the same messages and commands again, in the same order (replay()). The
-         * servers are then those of a queue that had these pauses from the start of the pause: each one serves one
-         * message at a time, the held messages and the later ones in the order of their arrivals, and no work is lost
-         * or made up. Only the times of the held messages come from the second pass. A message that the queue did
-         * not hold, or has let go, keeps the time it was given, and one that the queue lost stays lost; a held
-         * message that the second pass loses (a longer stall fills the buffer) is lost then, and counted.
+         * a later stall) schedules again what the queue saw since the command that brought the pause: from then on,
+         * while a pause is to come, the queue keeps a copy of itself and a log of the inputs of every message and
+         * command; a command that moves the pauses, while a held message waits or a message of the log has not
+         * arrived, puts the copy back with the pauses as they are now and schedules the log again, in the same order
+         * (replay()). The servers are then those of a queue that had these pauses from the start of the pause: each
+         * one serves one message at a time. Only the times of the held messages come from the second pass. A message
+         * that the queue did not hold, or has let go, keeps the time it was given, even when a moved pause now covers
+         * its arrival: the servers do its work where the second pass places it. One that the queue lost stays lost;
+         * a held message that the second pass loses (a longer stall fills the buffer) is lost then, and counted. The
+         * log keeps only what a command can still change (fold()); with too many messages on their way the held
+         * messages get their times for good.
          * The propagation delay is added with the description in force at the release.
          */
         bool setHolding(bool on) override {
@@ -221,6 +223,30 @@ class QueueDelay: public DelayFunction {
 
         /** Whether the queue keeps a copy of itself to schedule again (tests). */
         bool keepsACopy() const { return hold_ && !hold_->copy.empty(); }
+
+        /** Entries of the log kept to schedule again, and bytes of the copy (tests). */
+        size_t logLength() const { return hold_ ? hold_->log.size() : 0; }
+        size_t copyBytes() const { return hold_ ? hold_->copy.size() : 0; }
+
+        /** The state as a dump has it, what the queue holds aside (tests). */
+        std::string stateBytes() {
+            std::ostringstream out(std::ios::binary);
+            {
+                ser20::BinaryOutputArchive ar(out);
+                serializeState(ar);
+            }
+            return std::move(out).str();
+        }
+
+        // The log: a fold is tried once it has kFoldFirst entries (fold()); the queue gives up scheduling again when more
+        // than kOnTheirWay of them have not arrived. kFoldFirst bounds the log of a queue whose messages arrive when
+        // they are sent; kOnTheirWay bounds one replay: at most 2 x kOnTheirWay entries, about 0.5 ms
+        static constexpr size_t kFoldFirst = 256;
+        static constexpr size_t kOnTheirWay = 4096;
+        // Tests only: the length at which the first fold is tried, and a check that a fold leaves the queue as it was
+        static inline size_t fold_first_ = kFoldFirst;
+        static inline bool check_folds_ = false;
+        static inline uint64_t folds_ = 0, fold_mismatches_ = 0;
 
         double nextRelease() const override { return hold_ ? hold_->next_release : std::numeric_limits<double>::infinity(); }
 
@@ -258,8 +284,7 @@ class QueueDelay: public DelayFunction {
             h.next_release = next;
             if (kept == 0) {
                 std::vector<HeldMessage>().swap(h.held);  // nothing is held any more: the memory goes back
-                dropTheCopy();
-                keepACopy(now);  // what comes next is scheduled again from here, if a pause is still to come
+                if (h.copy.empty() || !pauseToCome(now)) dropTheCopy();  // else the copy and its log stay (fold())
             }
         }
 
@@ -340,22 +365,34 @@ class QueueDelay: public DelayFunction {
             // The steady state may have given up the pauses (steadyAt()): then nothing can move any more
             if (hold_ && !hold_->copy.empty() && !paused_) letTheCopyGo(-std::numeric_limits<double>::infinity());
             if (hold_ && !hold_->copy.empty()) {
-                // The pauses move: what is held and waits for a pause not over is scheduled again from the copy
-                if (!same_pause && waitsForAPause(now)) {
-                    HoldState& h = *hold_;
+                // The pauses move: what is held and waits for a pause not over, and what has not arrived yet, is
+                // scheduled again from the copy
+                HoldState& h = *hold_;
+                if (!same_pause && (waitsForAPause(now) || h.latest > now)) {
+                    // A message folded into the copy (fold()) is not scheduled again: its work after 'now' is moved
+                    std::vector<double> after_now;
+                    for (const auto& m : h.held)
+                        if (m.log == kBeforeTheCopy && m.state == kWaiting)
+                            after_now.push_back(m.done > now ? (m.done - now) - (h.pauses.before(m.done) - h.pauses.before(now)) : 0.0);
                     h.log.push_back({now, now, kCommand, static_cast<int32_t>(h.commands.size()), kDelivered});
                     h.commands.push_back(effective.dump());
+                    h.latest = std::max(h.latest, now);
                     h.pauses.endAt(now);
                     if (described_pause && described_pause->end > now) h.pauses.add(std::max(described_pause->start, now), described_pause->end);
                     replay(now);
+                    size_t f = 0;
+                    for (auto& m : h.held)
+                        if (m.log == kBeforeTheCopy && m.state == kWaiting && after_now[f++] > 0) m.done = h.pauses.after(now, after_now[f - 1]);
+                    h.next_release = nextReleaseOf(now);
                     if (!paused_) forgetPausesAndCopy();
                     else if (!waitsForAPause(now)) letTheCopyGo(now);
                     config = std::move(effective);
                     return true;
                 }
                 if (same_pause) {
-                    hold_->log.push_back({now, now, kCommand, static_cast<int32_t>(hold_->commands.size()), kDelivered});
-                    hold_->commands.push_back(effective.dump());
+                    h.log.push_back({now, now, kCommand, static_cast<int32_t>(h.commands.size()), kDelivered});
+                    h.commands.push_back(effective.dump());
+                    h.latest = std::max(h.latest, now);
                 } else {
                     // Nothing waits for the pauses: the times are given and the copy is of no use (a new one after)
                     letTheCopyGo(-std::numeric_limits<double>::infinity());
@@ -389,6 +426,7 @@ class QueueDelay: public DelayFunction {
                 s["patterns"].push_back(std::move(entry));
             }
             if (reconfigurations_ > 0) s["live_changes"] = reconfigurations_;
+            if (given_up_ > 0) s["held_given_for_good"] = given_up_;
             if (p_.offered_rate > 0 || p_.coupling_step > 0) s["mode"] = p_.steady && now >= p_.simulate_until && !draining_ ? "steady_state" : "simulated";
             return s;
         }
@@ -406,7 +444,7 @@ class QueueDelay: public DelayFunction {
         template<class Archive>
         void serialize(Archive& ar) {
             serializeState(ar);
-            ar(holding_, hold_);
+            ar(holding_, hold_, given_up_);
         }
 
         /** Everything but what the queue holds: also the copy that replay() puts back. */
@@ -467,11 +505,14 @@ class QueueDelay: public DelayFunction {
             ServerPauses pauses;               // its pauses, with the commands since: the pauses of the queue, none taken out
             std::vector<LogEntry> log;
             std::vector<std::string> commands;  // the descriptions applied by the commands of the log
+            double latest = -std::numeric_limits<double>::infinity();  // latest arrival (time of a command) in the log
+            uint64_t counted = 0;               // served_ + dropped_ of the copy: a message not logged shows (fold())
+            size_t fold_at = 0;                 // length of the log at which the next fold is tried
             size_t current = 0;                 // entry of the message being scheduled (not state)
 
             template<class Archive>
             void serialize(Archive& ar) {
-                ar(held, next_release, pauses, log, commands, copy);
+                ar(held, next_release, pauses, log, commands, copy, latest, counted, fold_at);
             }
         };
 
@@ -960,7 +1001,12 @@ class QueueDelay: public DelayFunction {
                 h.log.push_back({info.time_sent, arrival, info.getType(), info.tase2_data ? static_cast<int32_t>(info.tase2_data->signalisation_type) : -1, kDelivered});
             }
             const bool lost = spread ? schedule<true, true>(info, arrival, instant, seen, in_order) : schedule<false, true>(info, arrival, instant, seen, in_order);
-            if (logged && lost && !last_held_) hold_->log[hold_->current].outcome = kLost;
+            if (logged) {
+                HoldState& h = *hold_;
+                if (lost && !last_held_) h.log[h.current].outcome = kLost;
+                h.latest = std::max(h.latest, arrival);
+                if (h.log.size() >= h.fold_at) fold();
+            }
             return lost;
         }
 
@@ -1033,6 +1079,9 @@ class QueueDelay: public DelayFunction {
                 serializeState(ar);
             }
             h.copy = std::move(out).str();
+            h.latest = -std::numeric_limits<double>::infinity();
+            h.counted = served_ + dropped_;
+            h.fold_at = fold_first_;
         }
 
         /** The times of the held messages are given for good and the copy is given up; a new one if a pause is to come. */
@@ -1066,44 +1115,161 @@ class QueueDelay: public DelayFunction {
             for (size_t i = 0; i < h.held.size(); i++)
                 if (h.held[i].log == kBeforeTheCopy) h.held[before++] = h.held[i];
             h.held.resize(before);
+            double simulate_until = putTheCopyBack();
+            for (size_t i = 0; i < h.log.size(); i++) scheduleAgain(i, simulate_until);
+            endTheReplay(simulate_until);
+            h.next_release = nextReleaseOf(now);
+        }
+
+        /**
+         * The copy is put back, with the pauses of the queue (HoldState::pauses), for its log to be scheduled again. To
+         * the end, every message goes through scheduleInServerTime(), as the first time: the queue follows the clock
+         * of the servers even when no pause is left, and is simulated, not in its steady state. Returns the
+         * 'simulate_until' of the queue, which endTheReplay() gives back.
+         */
+        double putTheCopyBack() {
+            HoldState& h = *hold_;
             {
                 std::istringstream in(h.copy, std::ios::binary);
                 ser20::BinaryInputArchive ar(in);
                 serializeState(ar);  // the HoldState stays
             }
             pauses_ = h.pauses;
-            // To the end, every message goes through scheduleInServerTime(), as the first time: the queue follows the
-            // clock of the servers even when no pause is left, and is simulated, not in its steady state
             paused_ = true;
-            double simulate_until = p_.simulate_until;
+            const double simulate_until = p_.simulate_until;
             p_.simulate_until = std::numeric_limits<double>::infinity();
-            for (size_t i = 0; i < h.log.size(); i++) {
-                const LogEntry e = h.log[i];
-                h.current = i;
-                if (e.kind == kCommand) {
-                    replay_ = kAsLetGo;
-                    const nlohmann::json effective = nlohmann::json::parse(h.commands[static_cast<size_t>(e.type)]);
-                    install(Parameters::parse(effective), patternsOf(effective), pauseOf(effective), false, e.sent);
-                    simulate_until = p_.simulate_until;
-                    p_.simulate_until = std::numeric_limits<double>::infinity();
-                    continue;
-                }
-                replay_ = e.outcome == kHeld ? kAsHeld : e.outcome == kLost ? kAsLost : kAsLetGo;
-                ReplayedMessage info(e);
-                const bool lost = applyWithLoss(info);
-                if (replay_ == kAsHeld && !last_held_)  // lost this time, or (not expected) given a time at once
-                    h.held.push_back({e.arrival, e.arrival, e.arrival, info.time_received, static_cast<uint32_t>(i), false, lost ? kLostAgain : kGiven});
-                last_held_ = false;
+            return simulate_until;
+        }
+
+        /** Entry i of the log scheduled again: a command applied (the pauses stay), a message as it came out. */
+        void scheduleAgain(size_t i, double& simulate_until) {
+            HoldState& h = *hold_;
+            const LogEntry e = h.log[i];
+            h.current = i;
+            if (e.kind == kCommand) {
+                replay_ = kAsLetGo;
+                const nlohmann::json effective = nlohmann::json::parse(h.commands[static_cast<size_t>(e.type)]);
+                install(Parameters::parse(effective), patternsOf(effective), pauseOf(effective), false, e.sent);
+                simulate_until = p_.simulate_until;
+                p_.simulate_until = std::numeric_limits<double>::infinity();
+                return;
             }
+            replay_ = e.outcome == kHeld ? kAsHeld : e.outcome == kLost ? kAsLost : kAsLetGo;
+            ReplayedMessage info(e);
+            const bool lost = applyWithLoss(info);
+            if (replay_ == kAsHeld && !last_held_)  // lost this time, or (not expected) given a time at once
+                h.held.push_back({e.arrival, e.arrival, e.arrival, info.time_received, static_cast<uint32_t>(i), false, lost ? kLostAgain : kGiven});
+            last_held_ = false;
+        }
+
+        void endTheReplay(double simulate_until) {
             replay_ = kNotReplaying;
             p_.simulate_until = simulate_until;
             paused_ = !pauses_.empty();
+        }
+
+        /** The first instant at which a held message may be released. */
+        double nextReleaseOf(double now) const {
             double next = std::numeric_limits<double>::infinity();
-            for (const auto& m : h.held) {
-                if (m.state != kWaiting) next = -std::numeric_limits<double>::infinity();
-                else next = std::min(next, unfinishedBefore(m.done, now));
+            for (const auto& m : hold_->held) {
+                if (m.state != kWaiting) return -std::numeric_limits<double>::infinity();
+                next = std::min(next, unfinishedBefore(m.done, now));
             }
-            h.next_release = next;
+            return next;
+        }
+
+        /** The instant up to which what arrives in the log is folded (fold()). */
+        static double keyOf(const LogEntry& e) { return e.arrival; }
+
+        /**
+         * The log has reached its length (HoldState::fold_at): what in it can no longer move goes into the copy.
+         *
+         * A command moves the pauses from its own time on, which is no earlier than the latest send time seen (now_):
+         * it ends them there or adds one that starts no earlier. A message that has arrived by then (one fluid step
+         * before, for the backlog of the background, integrated on its grid one step past the instant asked) met the
+         * servers in a clock that such a command does not change: its place in the schedules, the work ahead of it,
+         * its service and the decision to lose it are those of a second pass. Only the simulation time at which its
+         * work ends can move, which reconfigure() gives a held one from its work after the command. So the copy is
+         * made again after the longest run at the head of the log that has arrived: the whole log from the queue as
+         * it is, a part of it by putting the copy back and scheduling that part again. The rest is scheduled again
+         * too, and leaves the queue as it was (the pauses did not move). A part is folded only when it is half the log
+         * or more; else the next try waits for twice the length.
+         *
+         * It is not folded when a message reached the queue without going through the log (in its steady state, from
+         * which a second pass would not come out the same), nor when the arrivals run more than 'history_window'
+         * ahead of the send times (the history the queue keeps is then counted from the arrivals). When more than
+         * kOnTheirWay entries have not arrived, the queue gives up: the held messages get their times for good
+         * (letTheCopyGo()), a later command does not move them, and the state counts it ("held_given_for_good").
+         */
+        [[gnu::noinline, gnu::cold]] void fold() {
+            HoldState& h = *hold_;
+            const double arrived = now_ - (background_ ? p_.fluid_step : 0.0);
+            size_t messages = 0;
+            for (const auto& e : h.log) messages += e.kind != kCommand;
+            const bool can = served_ + dropped_ - h.counted == messages && !(latest_arrival_ - p_.history_window > now_);
+            size_t k = 0;
+            if (can)
+                while (k < h.log.size() && keyOf(h.log[k]) <= arrived) k++;
+            const size_t n = h.log.size();
+            if (n - k > kOnTheirWay) {
+                if (given_up_ < std::numeric_limits<uint16_t>::max()) given_up_++;
+                letTheCopyGo(now_);
+                return;
+            }
+            if (k == 0 || (2 * k < n && n < 2 * kOnTheirWay)) {
+                h.fold_at = std::min(2 * h.fold_at, 2 * kOnTheirWay);
+                return;
+            }
+            folds_++;
+            if (k == n) {
+                // Everything has arrived: the copy is the queue as it is
+                for (auto& m : h.held) m.log = kBeforeTheCopy;
+                std::vector<LogEntry>().swap(h.log);
+                std::vector<std::string>().swap(h.commands);
+                makeTheCopy();
+                return;
+            }
+            const std::string before = check_folds_ ? stateBytes() : std::string();
+            const bool last_held = last_held_;  // of the message being scheduled
+            std::vector<HeldMessage> held = std::move(h.held);
+            h.held.clear();
+            double simulate_until = putTheCopyBack();
+            for (size_t i = 0; i < k; i++) scheduleAgain(i, simulate_until);
+            {
+                const double kept = p_.simulate_until;
+                p_.simulate_until = simulate_until;  // the copy keeps the description it has
+                std::ostringstream out(std::ios::binary);
+                {
+                    ser20::BinaryOutputArchive ar(out);
+                    serializeState(ar);
+                }
+                h.copy = std::move(out).str();
+                h.counted = served_ + dropped_;
+                p_.simulate_until = kept;
+            }
+            h.pauses = pauses_;
+            for (size_t i = k; i < n; i++) scheduleAgain(i, simulate_until);
+            endTheReplay(simulate_until);
+            h.held = std::move(held);
+            last_held_ = last_held;
+            if (check_folds_ && stateBytes() != before) fold_mismatches_++;
+            for (auto& m : h.held)
+                if (m.log != kBeforeTheCopy) m.log = m.log < k ? kBeforeTheCopy : static_cast<uint32_t>(m.log - k);
+            // The tail of the log, with its commands numbered again
+            std::vector<std::string> commands;
+            h.latest = -std::numeric_limits<double>::infinity();
+            for (size_t i = k; i < n; i++) {
+                LogEntry e = h.log[i];
+                if (e.kind == kCommand) {
+                    commands.push_back(std::move(h.commands[static_cast<size_t>(e.type)]));
+                    e.type = static_cast<int32_t>(commands.size() - 1);
+                }
+                h.latest = std::max(h.latest, keyOf(e));
+                h.log[i - k] = e;
+            }
+            h.log.resize(n - k);
+            h.commands = std::move(commands);
+            h.fold_at = std::min(std::max(fold_first_, 2 * h.log.size()), 2 * kOnTheirWay);
         }
 
         /** Where a message stands when the arrivals are spread (spreadInstant()). */
@@ -1341,6 +1507,7 @@ class QueueDelay: public DelayFunction {
         bool holding_ = false;    // setHolding()
         bool last_held_ = false;  // the last message lost was held (wasHeld())
         uint8_t replay_ = kNotReplaying;  // scheduling again (replay()): how the message comes out
+        uint16_t given_up_ = 0;           // times the held messages got their times for good (fold()), up to 65535
         // Spread arrivals (spreadInstant): instant of the last message placed by the stream (infinite while it does not
         // run), send time of the first message of the current step, messages of that step so far, observed rate
         double stream_ = std::numeric_limits<double>::infinity();
