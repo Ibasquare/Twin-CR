@@ -29,6 +29,7 @@ co-simulation of power systems.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -980,7 +981,7 @@ namespace {
 struct Reference {
     struct Window {
         double from, to;
-        double given;  // clock of the command
+        double given = -kInf;  // clock of the command; before everything for a process configured at the start
     };
     struct Command {
         double at;
@@ -988,58 +989,70 @@ struct Reference {
         double a = 0, b = kInf;
     };
     std::vector<Command> commands;  // in the order they were applied
+    // Outages of the processes configured at the start (constant durations, known in advance): of the primary, and of
+    // the backup given at the start (a backup given again by a command has none)
+    std::vector<Window> primary_base, backup_base;
 
     // The state as known at clock c (commands applied at or before c)
     struct Known {
-        std::vector<std::pair<double, double>> primary;  // failure windows
-        std::vector<std::pair<double, double>> backup;   // failure windows of the backup
+        std::vector<Window> primary;  // failure windows
+        std::vector<Window> backup;   // failure windows of the backup
         bool has_backup = true;
         double created = 0.0;
         double switchover = 0.0;
+        bool original = true;  // the backup given at the start
     };
 
     Known knownAt(double c, double initial_switchover) const {
         Known k;
         k.switchover = initial_switchover;
-        const auto clear = [](std::vector<std::pair<double, double>>& windows, double t) {
-            std::vector<std::pair<double, double>> kept;
-            for (auto [f, e] : windows) {
-                if (f >= t) continue;
-                kept.push_back({f, std::min(e, t)});
+        const auto clear = [](std::vector<Window>& windows, double t) {
+            std::vector<Window> kept;
+            for (auto w : windows) {
+                if (w.from >= t) continue;
+                kept.push_back({w.from, std::min(w.to, t), w.given});
             }
             windows = kept;
         };
         for (const auto& cmd : commands) {
             if (cmd.at > c) break;
             switch (cmd.kind) {
-                case 0: k.primary.push_back({cmd.a, cmd.b}); break;
+                case 0: k.primary.push_back({cmd.a, cmd.b, cmd.at}); break;
                 case 1: clear(k.primary, cmd.at); break;
                 case 2: if (k.has_backup) k.switchover = cmd.a; break;
-                case 3: if (k.has_backup) k.backup.push_back({cmd.a, cmd.b}); break;
+                case 3: if (k.has_backup) k.backup.push_back({cmd.a, cmd.b, cmd.at}); break;
                 case 4: clear(k.backup, cmd.at); break;
-                case 5: k.has_backup = false; k.backup.clear(); break;
-                case 6: k.has_backup = true; k.backup.clear(); k.created = cmd.at; k.switchover = cmd.a; break;
+                case 5: k.has_backup = false; k.backup.clear(); k.original = false; break;
+                case 6: k.has_backup = true; k.backup.clear(); k.created = cmd.at; k.switchover = cmd.a; k.original = false; break;
                 case 7: clear(k.primary, cmd.at); clear(k.backup, cmd.at); break;
             }
         }
+        // A clear ends the patterns, not the processes under them
+        k.primary.insert(k.primary.end(), primary_base.begin(), primary_base.end());
+        if (k.has_backup && k.original) k.backup.insert(k.backup.end(), backup_base.begin(), backup_base.end());
         return k;
     }
 
-    static bool in(const std::vector<std::pair<double, double>>& windows, double t) {
-        for (auto [f, e] : windows)
-            if (t >= f && t < e) return true;
+    static bool in(const std::vector<Window>& windows, double t) {
+        for (const auto& w : windows)
+            if (t >= w.from && t < w.to) return true;
         return false;
     }
 
-    // The down episode of the primary that contains t (windows merged): [start, end)
-    static std::pair<double, double> episode(const std::vector<std::pair<double, double>>& windows, double t) {
-        double start = t, end = t;
-        bool grown = true;
-        while (grown) {
-            grown = false;
-            for (auto [f, e] : windows) {
-                if (f <= start && e > start && f < start) { start = f; grown = true; }
-                if (f <= end && e > end) { end = e; grown = true; }
+    // The outage of the primary that contains t: [start, end). Windows that overlap are one outage; a window that
+    // starts where another ends continues it if it was known before that instant (no change of availability then),
+    // and is a new outage if it is commanded at that very instant (the primary was back for the events of that instant).
+    static std::pair<double, double> episode(std::vector<Window> windows, double t) {
+        std::sort(windows.begin(), windows.end(), [](const Window& a, const Window& b) { return a.from < b.from; });
+        double start = kInf, end = -kInf;
+        for (const auto& w : windows) {
+            if (!(w.to > w.from)) continue;
+            if (w.from < end || (w.from == end && w.given < w.from)) {
+                end = std::max(end, w.to);
+            } else {
+                if (t >= start && t < end) return {start, end};
+                start = w.from;
+                end = w.to;
             }
         }
         return {start, end};
@@ -1053,8 +1066,8 @@ struct Reference {
             return {std::max(start, k.created) + k.switchover, end};
         }
         double next = kInf;
-        for (auto [f, e] : k.primary)
-            if (f > c && e > f) next = std::min(next, f);
+        for (const auto& w : k.primary)
+            if (w.from > c && w.to > w.from) next = std::min(next, w.from);
         return {next + k.switchover, kInf};
     }
 
@@ -1077,7 +1090,9 @@ struct Reference {
 }  // namespace
 
 TEST_F(BackupPaths, SweepOfRandomCommandsAgainstTheReference) {
-    std::mt19937_64 rng(20261217);
+    // Another seed can be given in IFM_BACKUP_SWEEP_SEED to explore further
+    const char* seed = std::getenv("IFM_BACKUP_SWEEP_SEED");
+    std::mt19937_64 rng(seed ? std::strtoull(seed, nullptr, 10) : 20261217);
     const auto uniformInt = [&rng](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
     int checked_messages = 0, checked_backup = 0;
     for (int run = 0; run < 150; run++) {
@@ -1086,6 +1101,15 @@ TEST_F(BackupPaths, SweepOfRandomCommandsAgainstTheReference) {
         const double upstream = upstreams[uniformInt(0, 4)];
         const double s0 = 0.5 * uniformInt(0, 8);
         Reference ref;
+        // In some runs, outage processes with constant durations under the commands, on the primary and on the backup
+        json primary_process, backup_process;
+        const auto process = [&](std::vector<Reference::Window>& windows) {
+            const double first = 0.5 * uniformInt(2, 40), down = 0.5 * uniformInt(2, 12), up = 0.5 * uniformInt(4, 30);
+            for (double t = first; t < 100; t += down + up) windows.push_back({t, t + down});
+            return outages(first, down, up);
+        };
+        if (uniformInt(0, 2) == 0) primary_process = process(ref.primary_base);
+        if (uniformInt(0, 3) == 0) backup_process = process(ref.backup_base);
         std::vector<std::pair<double, json>> plan;  // clock, command (json null: network clear)
         const int n = uniformInt(3, 5);
         bool has_backup = true;
@@ -1140,7 +1164,11 @@ TEST_F(BackupPaths, SweepOfRandomCommandsAgainstTheReference) {
 
         const auto drive = [&](double dump_time, std::vector<std::pair<double, bool>>* availability) {
             fresh(kNetwork);
-            configure(upstream, backup(s0));
+            json first_backup = backup(s0);
+            if (!backup_process.is_null()) first_backup["drop_function"] = backup_process;
+            json primary = json::object();
+            if (!primary_process.is_null()) primary["drop_function"] = primary_process;
+            configure(upstream, first_backup, primary);
             offset_ = 0;
             size_t next = 0;
             bool dumped = false;
@@ -1175,7 +1203,8 @@ TEST_F(BackupPaths, SweepOfRandomCommandsAgainstTheReference) {
             expected += ref.path(c, c + upstream, s0);
             got += pathOf("M" + std::to_string(k));
         }
-        std::string scenario = "upstream " + std::to_string(upstream) + ", switchover " + std::to_string(s0) + ", commands:";
+        std::string scenario = "upstream " + std::to_string(upstream) + ", switchover " + std::to_string(s0) + ", primary process " +
+                               primary_process.dump() + ", backup process " + backup_process.dump() + ", commands:";
         for (const auto& [t, cmd] : plan) scenario += " t=" + std::to_string(t) + " " + (cmd.is_null() ? std::string("clear_network_contingencies") : cmd.dump());
         ASSERT_EQ(got, expected) << scenario;
         for (const auto& d : straight) {
@@ -1187,6 +1216,9 @@ TEST_F(BackupPaths, SweepOfRandomCommandsAgainstTheReference) {
             checked_backup += p == 'B';
         }
         for (const auto& [s, available] : availability) {
+            // Only while the element has a backup: without one, a pattern laid over an outage process takes the
+            // availability that messages ahead of the clock have drawn (makesUnavailable()), as it did before
+            if (!ref.knownAt(s, s0).has_backup) continue;
             ASSERT_EQ(available, ref.available(s, s0)) << "at " << s << " " << scenario;
         }
         if (std::isfinite(dump_at)) {

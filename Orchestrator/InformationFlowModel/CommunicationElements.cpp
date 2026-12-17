@@ -128,7 +128,9 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
             drop_function_ = drop_function;
             drop_function_config_ = std::move(description);
             availability_generation_++;
-            setPrimaryAvailable(!drop_function->makesUnavailable());
+            // With a backup, the availability at the clock decides the carrying interval: makesUnavailable() may give
+            // a state that messages ahead of the clock have drawn already
+            setPrimaryAvailable(backup_ ? ifm::availableAtOnACopy(drop_function, Orchestrator::get().getCurrentTime()) : !drop_function->makesUnavailable());
             armAvailabilityCheck();
         }
     } catch (const nlohmann::detail::exception& e) {
@@ -335,9 +337,9 @@ void CommunicationElement::setBackup(const nlohmann::json& block, Mode mode) {
         return;
     }
     if (!backup_) {
-        // Without a backup, the availability of the element is that of the primary; an outage in progress counts from now
+        // An outage in progress counts from now
         backup_ = std::make_unique<BackupPath>();
-        backup_->primaryIs(available_, now);
+        backup_->primaryIs(drop_function_ ? ifm::availableAtOnACopy(*drop_function_, now) : true, now);
     }
     if (block.contains("switchover")) backup_->setSwitchover(block.at("switchover").get<double>());
     if (block.contains("delay_function")) backup_->setDelayFunction(block.at("delay_function"), backupSeed(1), now, mode);
@@ -358,6 +360,9 @@ void CommunicationElement::updateBackup() {
     const double now = Orchestrator::get().getCurrentTime();
     // The interval first: the availability may send a general interrogation, which crosses the element at once
     backup_->plan(drop_function_ ? *drop_function_ : nullptr, now);
+    // The availability of the backup is read again: a change of it due at this instant may be behind this call in the
+    // event queue, and its callback is armed again below for the next one
+    backup_->checkBackup(now);
     armBackupCheck();
     setAvailable(backup_->elementAvailable(now));
 }

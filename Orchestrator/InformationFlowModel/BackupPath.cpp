@@ -33,23 +33,36 @@ nlohmann::json describeDropFunction(const nlohmann::json& config, const nlohmann
     return description;
 }
 
+namespace {
+
+/** A copy of a drop function, with its state: it draws what the function will draw, in the same order. */
+std::shared_ptr<DropFunction> copyOf(const std::shared_ptr<DropFunction>& function) {
+    std::shared_ptr<DropFunction> copy;
+    std::stringstream data(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        ser20::BinaryOutputArchive out(data);
+        out(function);
+    }
+    ser20::BinaryInputArchive in(data);
+    in(copy);
+    return copy;
+}
+
+}  // namespace
+
+bool availableAtOnACopy(const std::shared_ptr<DropFunction>& function, double now) {
+    if (!function) return true;
+    return copyOf(function)->availableAt(now);
+}
+
 double nextAvailabilityChange(const std::shared_ptr<DropFunction>& function, double now, bool up) {
     if (!function) return BackupPath::kNever;
     double t = function->nextAvailabilityTransition(now);
     if (!std::isfinite(t)) return BackupPath::kNever;
     // A transition of the function may leave its availability as it is (a window that starts while it is down, a loss
     // that does not make the element unavailable): the copy is advanced from one transition to the next until one
-    // changes it. The copy draws what the function will draw, in the same order.
-    std::shared_ptr<DropFunction> copy;
-    {
-        std::stringstream data(std::ios::in | std::ios::out | std::ios::binary);
-        {
-            ser20::BinaryOutputArchive out(data);
-            out(function);
-        }
-        ser20::BinaryInputArchive in(data);
-        in(copy);
-    }
+    // changes it.
+    std::shared_ptr<DropFunction> copy = copyOf(function);
     constexpr int kMaxTransitions = 256;
     for (int i = 0; i < kMaxTransitions && std::isfinite(t); i++) {
         if (copy->availableAt(t) != up) return t;

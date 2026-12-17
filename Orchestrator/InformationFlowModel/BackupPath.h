@@ -126,6 +126,12 @@ nlohmann::json describeDropFunction(const nlohmann::json& config, const nlohmann
 bool isPattern(const nlohmann::json& description);
 
 /**
+ * Availability of 'function' at 'now', read on a copy so that the function itself is not advanced. Unlike
+ * makesUnavailable(), it does not depend on how far messages ahead of the clock have advanced the function.
+ */
+bool availableAtOnACopy(const std::shared_ptr<DropFunction>& function, double now);
+
+/**
  * Next change of availability of 'function' after 'now', from its availability 'up' at 'now', found on a copy so that
  * the function itself is not advanced. Infinity if none is known.
  */
