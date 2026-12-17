@@ -66,7 +66,8 @@ class DelayFunction {
          * earliest simulation time at which the owner must come back (infinite while nothing is held); release(now)
          * gives the time (time_received) of each held message whose time no longer depends on anything unfinished at
          * 'now', by its index in that order, and keeps the others, in their order. After a reconfigure() that ends or
-         * moves what they wait for, the owner calls release() again. What a function holds is part of its dump.
+         * moves what they wait for, the owner calls release() again; the function says how it gives a time then
+         * (QueueDelay: an approximation it documents). What a function holds is part of its dump.
          * mayHold() is false while the function cannot hold a message: the owner keeps nothing then.
          */
         virtual bool setHolding(bool on) { (void) on; return false; }

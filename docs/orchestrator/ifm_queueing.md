@@ -285,15 +285,25 @@ left, then goes back to its steady state and keeps nothing of the pause.
 
 - A message that the element processed before it received the pause keeps its delivery time, also when that time
   falls in the pause. Its work stays ahead of what arrives during the pause.
-- A message whose work meets a pause that is not over at the latest send time the queue has seen is held: it counts
-  in the buffer and takes its place in the schedule of the servers like any message, and only its delivery time stays
-  open. The element keeps it and asks the queue again at the end of the pause (`release()`). At the natural end the
-  time is, to the last bit, the one that a queue that does not hold gives at once.
-- A pause can be ended early, by `"pause": null` in an `update` or by the pattern `clear`. The servers work again
-  from that instant, first on what the element holds, then on what arrives. The held messages leave in their order,
-  each after the work ahead of it and before the messages that arrive after the end, as from a queue whose pause ended
-  at that instant; a new pause sent during the pause moves them in the same way. When the element leaves the
-  messages, it applies its integrity functions as they are then and passes each one on along its path.
+- A message whose delivery time depends on a pause that is not over at the latest send time the queue has seen is
+  held: one whose work, from the instant it meets the queue, is not done before a pause starts that is not over. This
+  includes a message that arrives after the end the pause has then, behind work the pause delayed. It counts in the
+  buffer and takes its place in the schedule of the servers like any message, and only its delivery time stays open.
+  The element keeps it and asks the queue again at the end of the pause (`release()`). At the natural end the time is,
+  to the last bit, the one that a queue that does not hold gives at once, and so is the propagation delay as long as
+  the description does not change: the propagation delay is computed with the description in force at the release.
+- A pause can be ended early, by `"pause": null` in an `update` or by the pattern `clear`, or replaced by a longer or
+  a shorter one. The queue does not schedule its servers again; it gives each held message a time from the place it
+  took in the clock of the servers. The work ahead of it that is not held, and the backlog of a flood, keep their
+  place in that clock. Its own instant in that clock moves by the seconds of pause before it that were taken away or
+  added, so its wait behind that work shrinks or grows by as much, never below the backlog of the flood. Its time is
+  then read with the pauses in force, and is at least its service after the time of the message held before it on
+  the same server. So the held messages keep their order on each server, and none leaves before it reaches the queue
+  plus its service. This is what a queue whose pause ended or moved at that instant gives in the cases of the tests
+  (one server and several, spread arrivals, steady state, flood with a buffer, message buffer, batches; a `clear`, a
+  longer pause, a pause that starts after the message was sent, two messages that arrive after the end); it is not
+  claimed beyond them. When the element lets the messages go, it applies its integrity functions as they are then
+  and passes each one on along its path.
 
 The queue holds only when its owner asks for it (`setHolding()`): the elements of a network do, a queue used on its
 own (the benchmarks) does not and gives every time at once.
@@ -355,8 +365,8 @@ then the instant at which the servers will have done the work they hold.
 | Pause, out-of-order arrivals | 2000 messages, every other one 0.4 s late, around a pause of 3 s | plain schedule with the pause reserved as a busy period | 1e-9 |
 | Pause under a flood | 80 % of the capacity, pause of 5 s that ends while the flood is still in force, 3 s buffer; start between two steps of the integration | backlog 0.8 s per second of pause, full buffer, drained at 0.2 s per second | 1e-9; one step of the integration |
 | Pause ended early | `"pause": null` in the middle; a pause replaced; a pause not started given up | servers busy from that instant with what was held; computed delays | 1e-9 |
-| Pause, held messages | the link above and eight other queues (three servers, spread arrivals, steady state, steady state with spread arrivals, flood with a buffer, message buffer, batches, out-of-order arrivals); a pause that ends by itself, ended by `clear`, shortened, lengthened, given with a delay; messages whose work ends before a later pause | at the end, the same queue that does not hold; otherwise a queue that does not hold, whose pause ended at that instant (out-of-order arrivals: the losses and the times of what is not held); held messages in the dump | exact at the end; 1e-9 |
-| Pause, held messages on a network | a link of the 4-bus network under the event loop: end of the stall, `clear` of the link and of the network, a shorter and a longer stall, a stall that starts after the command, a measurement and a command held by a node, two elements in a row, an integrity contingency at the departure, dump and restart, another delay function, a command from another thread, an RTU that keeps a state | the times of a queue that does not hold; computed times; nothing left armed | exact; 1e-9 |
+| Pause, held messages | the link above and eight other queues (three servers, spread arrivals, steady state, steady state with spread arrivals, flood with a buffer, message buffer, batches, out-of-order arrivals); a pause that ends by itself, ended by `clear`, shortened, lengthened, given with a delay; messages whose work ends before a later pause; a message that arrives after the end behind held work, at the end, after a `clear` and after a longer pause; no memory kept once nothing is held; the size of the queue | at the end, the same queue that does not hold; otherwise a queue that does not hold, whose pause ended at that instant (out-of-order arrivals: the losses and the times of what is not held); computed times; held messages in the dump | exact at the end; 1e-9 |
+| Pause, held messages on a network | a link of the 4-bus network under the event loop: end of the stall, `clear` of the link and of the network, a shorter and a longer stall, a stall that starts after the command, a measurement and a command held by a node, two elements in a row, an integrity contingency at the departure, dump and restart, another delay function (also before the message reaches the element), a command from another thread, an RTU that keeps a state, a general interrogation held by the RTU; messages behind held work after a `clear`, a longer stall and a stall that starts after them; `latency` and `degraded_capacity` set during the stall; a new description that keeps the stall; a held message at its destination; no memory kept once nothing is held | the times of a queue that does not hold; computed times; nothing left armed | exact; 1e-9 |
 | After a pause | 7000 Poisson arrivals, exponential service, pause of 3 s | the same queue without a pause, once what was held has left; nothing kept | 1e-9 |
 | Pause, history | 60 s of pause at 1000 messages/s with a 500-message buffer; out-of-order arrivals around two pauses with and without forgetting | at most 2500 entries kept; same delivery times | exact; 1e-9 |
 | Pause, spread arrivals | the link above with `coupling_step`, 20 seeds | no loss before, 168 messages held to within 2, every message lost while the buffer is full; each held message leaves after the end, behind the work ahead of it | 3 services |

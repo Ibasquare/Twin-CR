@@ -78,9 +78,9 @@ co-simulation of power systems.
  *                  and the added delay go back to normal linearly over that time instead of at once (a router that
  *                  reconverges, a link that renegotiates).
  *   clear          ends every delay pattern on the element: the queue gets back the parameters they changed and
- *                  keeps its messages. A stall ends at that instant: the servers work again, on what the element
- *                  holds first, and the messages held for the end of the stall leave from then on
- *                  (CommunicationElement).
+ *                  keeps its messages. A stall ends at that instant: the servers work again, and the messages held
+ *                  for the stall leave from then on, in the order they had on each server (QueueDelay::release(),
+ *                  CommunicationElement).
  *
  * Patterns that act on different parameters of the queue combine: a flood (ddos or pulsed_flood, on the background
  * load), a stall (on the pause of the servers), a degraded capacity (on the rate) and a latency (on the propagation
