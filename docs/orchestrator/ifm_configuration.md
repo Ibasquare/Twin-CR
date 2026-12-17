@@ -183,7 +183,7 @@ until cleared) are in seconds from the moment the command takes effect.
 | `drop_function` | `failure` (aliases `router_failure`, `major_router_failure`, `node_failure`, `link_failure`, `outage`) | | every message lost, element unavailable |
 | `drop_function` | `flapping` | `mean_up` (default 20), `mean_down` (default 5) | alternating outages |
 | `drop_function` | `packet_loss` | `rate` (mandatory, in ]0, 1]), `mean_burst` | random or bursty loss |
-| `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5) | background load of the queue, as a multiple of its capacity |
+| `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5) | background load of the queue, as a multiple of its capacity; single server |
 | `delay_function` | `degraded_capacity` | `factor` (mandatory), `extra_delay` | link rate multiplied by `factor` |
 | `delay_function` | `latency` | `extra_delay` (mandatory) | added propagation delay |
 | either | `clear` | | removes the patterns of the element |
@@ -194,7 +194,9 @@ until cleared) are in seconds from the moment the command takes effect.
 ```
 
 A drop pattern is laid over the drop function of the element and gives it back when it ends. A delay pattern acts on
-the queue of the element and is refused on an element without a queue.
+the queue of the element and is refused on an element without a queue. It changes some parameters of the queue and
+gives them back when it ends or is cleared: the link rate, the propagation delay, or the background load of the queue
+itself. These must then be constants in the description of the queue.
 
 While a drop pattern is on an element, `get_node_characteristics` and `get_link_characteristics` return the pattern as
 its `drop_function`, with the description of the function it is laid over under `over`. After `clear`, they return

@@ -704,6 +704,40 @@ TEST(QueuePattern, ClearOnAQueueWithoutPatternLeavesItAsItIs) {
     EXPECT_THROW(q->reconfigure(wrong, description, 6.0, true), std::invalid_argument);
 }
 
+TEST(QueuePattern, ClearGivesTheQueueItsOwnBackgroundLoadBack) {
+    // A background load of 30 % that is part of the description of the queue, not of a pattern
+    const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}, {"background_load", 0.3}};
+    auto q = makeQueue(description);
+    // No pattern acts on the queue: "clear" leaves it as it is
+    json clear = {{"type", "pattern"}, {"pattern", "clear"}};
+    ASSERT_TRUE(q->reconfigure(clear, description, 5.0, true));
+    EXPECT_EQ(clear, description);
+    // A flood replaces the load for a while; "clear" gives the queue its own load back
+    json flood = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 2.0}, {"ramp", 0}};
+    ASSERT_TRUE(q->reconfigure(flood, clear, 10.0, true));
+    EXPECT_NE(flood.at("background_load"), 0.3);
+    json clear_flood = {{"type", "pattern"}, {"pattern", "clear"}};
+    ASSERT_TRUE(q->reconfigure(clear_flood, flood, 20.0, true));
+    EXPECT_EQ(clear_flood, description);
+    // A flood with a duration starts from that load and comes back to it
+    json window = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 2.0}, {"ramp", 0}, {"delay", 1}, {"duration", 10}};
+    ASSERT_TRUE(q->reconfigure(window, clear_flood, 30.0, true));
+    EXPECT_EQ(window.at("background_load").at("values"), json({0.3, 2.0, 0.3}));
+    // A load that already varies in time cannot be given back: the full description is needed, as for the link rate
+    const json varying = {{"type", "queue"}, {"link_rate_bps", 64000}, {"background_load", {{"type", "step"}, {"time", 5}, {"before", 0.1}, {"after", 0.2}}}};
+    auto v = makeQueue(varying);
+    json flood_varying = {{"type", "pattern"}, {"pattern", "flood"}};
+    EXPECT_THROW(v->reconfigure(flood_varying, varying, 0.0, true), std::invalid_argument);
+    // A queue without a load of its own has none after a flood and a "clear"
+    const json bare = {{"type", "queue"}, {"link_rate_bps", 64000}};
+    auto b = makeQueue(bare);
+    json flood_bare = {{"type", "pattern"}, {"pattern", "flood"}, {"duration", 10}};
+    ASSERT_TRUE(b->reconfigure(flood_bare, bare, 0.0, true));
+    json clear_bare = {{"type", "pattern"}, {"pattern", "clear"}};
+    ASSERT_TRUE(b->reconfigure(clear_bare, flood_bare, 5.0, true));
+    EXPECT_EQ(clear_bare, bare);
+}
+
 TEST(QueuePattern, ValidationLeavesTheQueueAsItWasAndInvalidPatternsAreRefused) {
     const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}};
     auto q = makeQueue(description), twin = makeQueue(description);

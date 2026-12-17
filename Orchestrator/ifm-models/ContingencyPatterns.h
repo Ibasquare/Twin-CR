@@ -53,12 +53,14 @@ co-simulation of power systems.
  *
  * Delay patterns (elements with a "queue" delay function):
  *   ddos           flood: a background load rising to 'intensity' times the capacity (default 1.5) over 'ramp'
- *                  seconds (default 5). The queue fills, delays grow and messages are lost when the buffer is full.
- *                  Alias: flood.
+ *                  seconds (default 5), from the constant load of the queue itself if it has one, and back to it
+ *                  after. The queue fills, delays grow and messages are lost when the buffer is full. Single server
+ *                  only. Alias: flood.
  *   degraded_capacity  the link rate is multiplied by 'factor' (a backup path, a failing modem), with an optional
  *                  'extra_delay' added to the propagation delay.
  *   latency        'extra_delay' seconds added to the propagation delay (rerouting).
- *   clear          ends every delay pattern on the element; the queue keeps its messages.
+ *   clear          ends every delay pattern on the element: the queue gets back the parameters they changed and
+ *                  keeps its messages.
  */
 namespace ifm {
 
@@ -313,8 +315,7 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     nlohmann::json update = nlohmann::json::object();
     if (name == "clear") {
         patterns::checkKeys(pattern, name, {});
-        update["background_load"] = nullptr;
-        for (const auto& [key, value] : nominal.items()) update[key] = value;
+        for (const auto& [key, value] : nominal.items()) update[key] = value;  // a null value removes what a pattern added
         update["_nominal"] = nullptr;
         return update;
     }
@@ -325,15 +326,24 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
         double ramp = pattern.value("ramp", 5.0);
         if (!(intensity > 0)) throw std::invalid_argument("Pattern '" + name + "': 'intensity' (load as a multiple of the capacity) must be positive");
         if (!(ramp >= 0)) throw std::invalid_argument("Pattern '" + name + "': 'ramp' must be non-negative");
+        // The load of the queue itself (none: null) is recorded, given back after the window and by "clear"
+        double base = 0.0;
+        if (!nominal.contains("background_load")) {
+            base = patterns::nominalOf(description, "background_load", name, 0.0);
+            nominal["background_load"] = description.contains("background_load") ? nlohmann::json(base) : nlohmann::json();
+        } else if (!nominal.at("background_load").is_null()) {
+            base = nominal.at("background_load").get<double>();
+        }
+        update["_nominal"] = nominal;
         ramp = std::min(ramp, 0.5 * (to - from));
         if (ramp <= 0) {
-            update["background_load"] = patterns::during(from, to, 0.0, intensity);
+            update["background_load"] = patterns::during(from, to, base, intensity);
         } else if (std::isfinite(to)) {
             const double just_before_to = std::nextafter(to, -std::numeric_limits<double>::infinity());
             update["background_load"] = {{"type", "linear"}, {"times", nlohmann::json::array({from, from + ramp, just_before_to, to})},
-                                             {"values", nlohmann::json::array({0.0, intensity, intensity, 0.0})}};
+                                             {"values", nlohmann::json::array({base, intensity, intensity, base})}};
         } else {
-            update["background_load"] = {{"type", "ramp"}, {"start", from}, {"end", from + ramp}, {"from", 0.0}, {"to", intensity}};
+            update["background_load"] = {{"type", "ramp"}, {"start", from}, {"end", from + ramp}, {"from", base}, {"to", intensity}};
         }
     } else if (name == "degraded_capacity") {
         patterns::checkKeys(pattern, name, {"factor", "extra_delay"});
