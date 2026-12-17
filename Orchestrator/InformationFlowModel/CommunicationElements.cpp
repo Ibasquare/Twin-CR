@@ -177,12 +177,13 @@ void CommunicationElement::afterDelayChange() {
 }
 
 void CommunicationElement::letGo() {
+    // A message held may not have reached the element yet (time_received is then its arrival): it leaves then
     const double now = Orchestrator::get().getCurrentTime();
     for (auto& message : held_) {
-        message.time_received = now;
+        message.time_received = std::max(now, message.time_received);
         leaving_.push_back(std::move(message));
     }
-    held_.clear();
+    std::vector<HeldMessage>().swap(held_);
 }
 
 void CommunicationElement::armRelease(double at) {
@@ -200,7 +201,7 @@ void CommunicationElement::onRelease(uint64_t generation) {
     release_at_ = std::numeric_limits<double>::infinity();
     const double now = Orchestrator::get().getCurrentTime();
     std::vector<HeldMessage> leaving = std::move(leaving_);
-    leaving_.clear();
+    std::vector<HeldMessage>().swap(leaving_);
     if (delay_function_ && !held_.empty()) {
         std::vector<DelayFunction::Released> released;
         (*delay_function_)->release(now, released);
@@ -216,7 +217,8 @@ void CommunicationElement::onRelease(uint64_t generation) {
             if (kept != i) held_[kept] = std::move(held_[i]);
             kept++;
         }
-        held_.resize(kept);
+        if (kept == 0) std::vector<HeldMessage>().swap(held_);  // nothing is held any more: the memory goes back
+        else held_.resize(kept);
     }
     may_hold_ = delay_function_ && (*delay_function_)->mayHold();
     if (!held_.empty()) armRelease((*delay_function_)->nextRelease());

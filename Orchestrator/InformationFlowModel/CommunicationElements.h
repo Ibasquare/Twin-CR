@@ -198,6 +198,8 @@ class CommunicationElement {
 
         /** Messages the element holds. */
         size_t heldMessages() const { return held_.size() + leaving_.size(); }
+        /** Room kept for held messages (tests): none once nothing is held. */
+        size_t heldCapacity() const { return held_.capacity() + leaving_.capacity(); }
 
         template<class Archive>
         void serialize(Archive& ar) {

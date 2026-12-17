@@ -1356,3 +1356,209 @@ TEST_F(ResentStates, AStateHeldByTheRtuIsKeptByItWhenItLeaves) {
     at(11.0);
     EXPECT_EQ(received(), (std::vector<Delivery>{{"CLOSED", 1.0, 10.02}}));
 }
+
+namespace {
+
+// ROUTER -> SCADA: a queue of 10 ms per message with a buffer of 3 s, stalled from t = 10 to t = 20. At t = 12 RTU_2
+// sends 200 messages H0..H199 (2 s of work), which the stall holds, and RTU_1 sends N through a link of 9 s: N reaches
+// the queue at t = 21, after the end the stall has then, behind the work held there.
+class HeldBehind : public HeldMessages {
+    protected:
+        void SetUp() override {
+            HeldMessages::SetUp();
+            command({{"delay_function", {{"type", "fixed"}, {"delay", 9.0}}}});
+            command({{"delay_function", kQueue}}, "ROUTER", "SCADA");
+            command({{"delay_function", {{"type", "queue"}, {"update", true}, {"max_backlog_seconds", 3.0}}}}, "ROUTER", "SCADA");
+        }
+
+        void heldAndN(double stall_from = 10.0, double stall_for = 10.0) {
+            at(stall_from);
+            command({{"delay_function", stallFor(stall_for)}}, "ROUTER", "SCADA");
+            at(12.0);
+            for (int i = 0; i < 200; i++) {
+                Orchestrator::get().emit(MeasurementSent("H" + std::to_string(i), Value(0.0), now(), "SCADA", graph_->getPath("RTU_2", "SCADA"), "topic", std::nullopt));
+            }
+            send("N", 1.0);
+        }
+
+        CommunicationLink& queue() { return link("ROUTER", "SCADA"); }
+
+        // The time at which 'id' was delivered, and the last time at which an H was
+        static void timesOf(const std::vector<Delivery>& got, const std::string& id, double& t, double& last_h) {
+            t = -1.0;
+            last_h = -1.0;
+            for (const auto& d : got) {
+                if (d.id == id) t = d.time_received;
+                else if (d.id[0] == 'H') last_h = std::max(last_h, d.time_received);
+            }
+        }
+};
+
+}  // namespace
+
+TEST_F(HeldMessages, AMessageLetGoLeavesNoEarlierThanItReachesTheElement) {
+    // RTU_1 -> ROUTER takes 5 s; ROUTER -> SCADA is stalled from 10 to 20. M, sent at 12, reaches the stalled link at
+    // 17 and is held there; at 13 the link gets another delay function: M leaves it when it reaches it, at 17
+    command({{"delay_function", {{"type", "fixed"}, {"delay", 5.0}}}});
+    command({{"delay_function", kQueue}}, "ROUTER", "SCADA");
+    at(10.0);
+    command({{"delay_function", stallFor(10.0)}}, "ROUTER", "SCADA");
+    at(12.0);
+    send("M", 1.0);
+    EXPECT_EQ(held(link("ROUTER", "SCADA")), 1u);
+    at(13.0);
+    command({{"delay_function", {{"type", "fixed"}, {"delay", 0.1}}}}, "ROUTER", "SCADA");
+    at(30.0);
+    expectSame(received(), {{"M", 2.0, 17.0}});
+}
+
+TEST_F(HeldBehind, AClearMovesAMessageThatWaitsBehindHeldWorkAfterTheEnd) {
+    // N is held although it reaches the queue after the stall: its time depends on it. Cleared at 15, the held work is
+    // done at 17 and N, which reaches the queue at 21, leaves at 21.01 as from an idle queue
+    heldAndN();
+    EXPECT_EQ(held(queue()), 201u);
+    at(15.0);
+    command({{"delay_function", kClear}}, "ROUTER", "SCADA");
+    at(40.0);
+    double n, last_h;
+    timesOf(received(), "N", n, last_h);
+    EXPECT_NEAR(last_h, 17.0, 1e-9);
+    EXPECT_NEAR(n, 21.01, 1e-9);
+    nothingLeftArmed();
+}
+
+TEST_F(HeldBehind, ALongerStallMovesAMessageThatWaitsBehindHeldWork) {
+    // The stall is made to end at 25 instead of 20: the held work is done at 27, and N, which now reaches the queue
+    // during the stall, leaves behind it
+    heldAndN();
+    at(15.0);
+    command({{"delay_function", stallFor(10.0)}}, "ROUTER", "SCADA");
+    at(40.0);
+    double n, last_h;
+    timesOf(received(), "N", n, last_h);
+    EXPECT_NEAR(last_h, 27.0, 1e-9);
+    EXPECT_NEAR(n, 27.01, 1e-9);
+}
+
+TEST_F(HeldBehind, AMessageSentBeforeAStallStartsIsHeldWhenItReachesTheQueueAfterIt) {
+    // At 9 a stall is given from 10 to 13.5 (a delay of 1 s). At 9.5, 200 messages: the first 50 leave before 10, the
+    // other 150 are held. N, sent at 9.5 too, reaches the queue at 18.5, after the end of the stall and the work held:
+    // it would leave at 18.51. Made longer at 12.4, until 22.4, the stall moves N behind the held work, done at 23.9
+    at(9.0);
+    command({{"delay_function", stallFor(3.5, 1.0)}}, "ROUTER", "SCADA");
+    at(9.5);
+    for (int i = 0; i < 200; i++) {
+        Orchestrator::get().emit(MeasurementSent("H" + std::to_string(i), Value(0.0), now(), "SCADA", graph_->getPath("RTU_2", "SCADA"), "topic", std::nullopt));
+    }
+    send("N", 1.0);
+    EXPECT_EQ(held(queue()), 151u);
+    at(12.4);
+    command({{"delay_function", stallFor(10.0)}}, "ROUTER", "SCADA");
+    at(40.0);
+    double n, last_h;
+    timesOf(received(), "N", n, last_h);
+    EXPECT_NEAR(last_h, 23.9, 1e-9);
+    EXPECT_NEAR(n, 23.91, 1e-9);
+}
+
+TEST_F(HeldBehind, AtTheEndOfTheStallAMessageThatWaitsBehindHeldWorkKeepsItsTime) {
+    heldAndN();
+    at(40.0);
+    double n, last_h;
+    timesOf(received(), "N", n, last_h);
+    EXPECT_NEAR(last_h, 22.0, 1e-9);
+    EXPECT_NEAR(n, 22.01, 1e-9);
+    nothingLeftArmed();
+}
+
+TEST_F(HeldBehind, TwoMessagesAfterTheEndKeepTheirOrderOnTheServer) {
+    // N2 reaches the queue 5 ms after N and waited behind it: after the clear it is served after N, not beside it
+    heldAndN();
+    at(12.005);
+    send("N2", 2.0);
+    at(15.0);
+    command({{"delay_function", kClear}}, "ROUTER", "SCADA");
+    at(40.0);
+    const auto got = received();
+    double n, n2, last_h;
+    timesOf(got, "N", n, last_h);
+    timesOf(got, "N2", n2, last_h);
+    EXPECT_NEAR(n, 21.01, 1e-9);
+    EXPECT_NEAR(n2, 21.02, 1e-9);
+}
+
+TEST_F(HeldMessages, AHeldMessageMeetsTheLatencyInForceWhenItLeaves) {
+    // A latency of 1 s from t = 15: the messages held since 12 leave the queue at the end of the stall and take it
+    fiveHeld();
+    at(15.0);
+    command({{"delay_function", pattern("latency", {{"extra_delay", 1.0}, {"duration", 30.0}})}});
+    at(25.0);
+    expectSame(received(), fiveFrom(21.0));
+}
+
+TEST_F(HeldMessages, AHeldMessageKeepsItsServiceUnderADegradedCapacityAndMeetsItsExtraDelay) {
+    // Half the capacity and 0.5 s more from t = 15: the held messages keep the service they were given at 12 and take
+    // the extra delay in force when they leave
+    fiveHeld();
+    at(15.0);
+    command({{"delay_function", pattern("degraded_capacity", {{"factor", 0.5}, {"extra_delay", 0.5}, {"duration", 30.0}})}});
+    at(25.0);
+    expectSame(received(), fiveFrom(20.5));
+}
+
+TEST_F(HeldMessages, ANewDescriptionThatKeepsTheStallKeepsWhatIsHeld) {
+    fiveHeld();
+    at(15.0);
+    command({{"delay_function", {{"type", "queue"}, {"update", true}, {"max_backlog_seconds", 2.0}}}});
+    at(19.9);
+    EXPECT_TRUE(received().empty());
+    EXPECT_EQ(held(), 5u);
+    at(21.0);
+    expectSame(received(), fiveFrom(20.0));
+    nothingLeftArmed();
+}
+
+TEST_F(HeldMessages, TheDestinationHoldsWhatReachesIt) {
+    // The SCADA itself stalls: what reaches it is delivered at the end of the stall
+    graph_->addCharacteristicsToNode("SCADA", {{"delay_function", kQueue}});
+    at(10.0);
+    graph_->addCharacteristicsToNode("SCADA", {{"delay_function", stallFor(5.0)}});
+    at(12.0);
+    send("M", 1.0);
+    at(14.0);
+    EXPECT_TRUE(received().empty());
+    at(16.0);
+    expectSame(received(), {{"M", 2.0, 15.01}});
+}
+
+TEST_F(HeldMessages, NothingIsKeptInMemoryOnceNothingIsHeld) {
+    fiveHeld();
+    EXPECT_GT(link().heldCapacity(), 0u);
+    at(21.0);
+    EXPECT_EQ(received().size(), 5u);
+    EXPECT_EQ(link().heldCapacity(), 0u);
+}
+
+TEST_F(ResentStates, AGeneralInterrogationHeldByTheRtuIsAnsweredWhenItLeaves) {
+    // RTU_A stalls from 9.5 to 14.5; the link to the SCADA fails from 5 to 10. At 10 the SCADA sends a general
+    // interrogation, which RTU_A holds: RTU_A answers it when it lets it go, at 14.5, and sends its states again then
+    graph_->addCharacteristicsToNode("RTU_A", {{"delay_function", kQueue}});
+    at(1.0);
+    sendState("CLOSED", true);
+    at(2.0);
+    ASSERT_EQ(received(), (std::vector<Delivery>{{"CLOSED", 1.0, 1.01}}));
+    at(5.0);
+    command({{"drop_function", pattern("failure")}}, "RTU_A", "SCADA");
+    at(9.5);
+    graph_->addCharacteristicsToNode("RTU_A", {{"delay_function", stallFor(5.0)}});
+    at(10.0);
+    command({{"drop_function", kClear}}, "RTU_A", "SCADA");
+    at(14.4);
+    EXPECT_TRUE(received().empty());
+    EXPECT_EQ(rtu().getElementState().value("held_messages", size_t(0)), 1u);
+    at(20.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, "CLOSED");
+    EXPECT_NEAR(got[0].time_received, 14.52, 1e-9);  // the interrogation leaves at 14.51, the state behind it
+}
