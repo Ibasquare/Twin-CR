@@ -43,6 +43,12 @@ inline void copy_string(char (&dst)[N], const std::string& src) {
 }
 
 void launch_performance_broker(RingBuffer* ring_buffer) {
+    // Name displayed by the profilers and debuggers (15 characters at most on Linux)
+    #if defined(__APPLE__)
+    pthread_setname_np("NatsBroker");
+    #elif defined(__linux__)
+    pthread_setname_np(pthread_self(), "NatsBroker");
+    #endif
     auto performance_broker = PerformanceBroker(ring_buffer);
     performance_broker.readMessages();
 }

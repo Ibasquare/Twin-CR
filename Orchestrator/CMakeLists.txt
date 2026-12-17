@@ -131,4 +131,12 @@ if(IFM_BUILD_PLUGIN AND NOT APPLE)  # Mach-O executables export their global sym
 endif()
 target_compile_definitions(orchestrator_project PRIVATE MI_MALLOC_OVERRIDE=1)
 
+# Stand-in for Dynawo, for the native runs of tests/native (benchmark, TSan)
+option(ORCHESTRATOR_BUILD_MOCKS "Build mock_dynawo" OFF)
+if(ORCHESTRATOR_BUILD_MOCKS)
+    add_executable(mock_dynawo testing/MockDynawo.cpp)
+    target_include_directories(mock_dynawo SYSTEM PRIVATE ${cppzmq_INCLUDE_DIR})
+    target_link_libraries(mock_dynawo PRIVATE nlohmann_json::nlohmann_json pugixml::pugixml ${ZMQ_LIBRARY})
+endif()
+
 install (TARGETS orchestrator_project RUNTIME DESTINATION bin)

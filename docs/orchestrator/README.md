@@ -77,6 +77,8 @@ After an intended behaviour change, regenerate a case's golden with `dsl_test <c
 
 The tests of the information flow model functions run with `make ifm-tests` (see [ifm_stochastic_processes.md](ifm_stochastic_processes.md#4-tests-and-benchmark)); `make tests` runs all of them.
 
+The throughput benchmark and the ThreadSanitizer run, both native and without Dynawo, are described in [tests/native](../../tests/native/README.md).
+
 ## 2.1. Dynawo installation
 
 2 alternatives:

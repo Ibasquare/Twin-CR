@@ -30,6 +30,8 @@ on:
       - '!envs/bundle.sh'
       - '!envs/Dockerfile.hmi'        # legacy hmi untested (profile hmi)
       - '!envs/requirements-hmi.txt'
+      - '!tests/native/**'          # Benchmark and TSan, not run by the NRT
+      - '!.github/workflows/tsan.yml'
       - '!docs/**'
       - 'docs/orchestrator/examples/**'  # Test cases
   pull_request:

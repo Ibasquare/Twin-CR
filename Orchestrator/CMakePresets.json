@@ -1,0 +1,38 @@
+{
+    "version": 3,
+    "cmakeMinimumRequired": {"major": 3, "minor": 21, "patch": 0},
+    "configurePresets": [
+        {
+            "name": "profiling",
+            "displayName": "Release flags + symbols and frame pointers, for the benchmark and the profilers",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build-profiling",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O3 -DNDEBUG -g -fno-omit-frame-pointer",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O3 -DNDEBUG -g -fno-omit-frame-pointer",
+                "ORCHESTRATOR_BUILD_MOCKS": "ON"
+            }
+        },
+        {
+            "name": "tsan",
+            "displayName": "ThreadSanitizer on the orchestrator and its dependencies, asserts enabled",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build-tsan",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Tsan",
+                "CMAKE_C_FLAGS_TSAN": "-O1 -g -fno-omit-frame-pointer -fsanitize=thread",
+                "CMAKE_CXX_FLAGS_TSAN": "-O1 -g -fno-omit-frame-pointer -fsanitize=thread",
+                "CMAKE_EXE_LINKER_FLAGS_TSAN": "-fsanitize=thread",
+                "CMAKE_SHARED_LINKER_FLAGS_TSAN": "-fsanitize=thread",
+                "CMAKE_MODULE_LINKER_FLAGS_TSAN": "-fsanitize=thread",
+                "MI_OVERRIDE": "OFF",
+                "ORCHESTRATOR_BUILD_MOCKS": "ON"
+            }
+        }
+    ],
+    "buildPresets": [
+        {"name": "profiling", "configurePreset": "profiling", "targets": ["orchestrator_project", "mock_dynawo"]},
+        {"name": "tsan", "configurePreset": "tsan", "targets": ["orchestrator_project", "mock_dynawo"]}
+    ]
+}

@@ -1,0 +1,76 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+name: ThreadSanitizer
+
+# Not on pull requests: everything is rebuilt with the sanitizer, dependencies included, without cache
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 1'  # Every Monday, on the default branch
+
+jobs:
+  tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libssl-dev libcurl4-openssl-dev libzmq3-dev cppzmq-dev
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install nats-server and uv (versions of mise.toml)
+        uses: jdx/mise-action@v2
+        with:
+          install_args: nats-server uv
+
+      - name: Build the orchestrator and its dependencies with ThreadSanitizer
+        working-directory: Orchestrator
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake --preset tsan
+          cmake --build --preset tsan -j "$(nproc)"
+
+      # Only for the description of the models (ddb), needed to generate the mapping: the simulation uses mock_dynawo
+      - name: Download Dynawo
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./setup.sh --only dynawo
+
+      - name: Generate the mapping of the 4Bus example
+        working-directory: docs/orchestrator/examples/4Bus
+        run: ./cfg.sh
+
+      # ThreadSanitizer does not support the address space randomisation of the runner kernel
+      - name: Reduce address space randomisation
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Run the orchestrator while exciting its external interfaces
+        run: uv run --project tests/native tests/native/tsan.py --duration 180
+
+      - name: Upload the logs and ThreadSanitizer reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsan
+          path: tests/native/results/tsan/
+          if-no-files-found: ignore

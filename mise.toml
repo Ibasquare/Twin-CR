@@ -17,6 +17,8 @@ jq = "latest"                # envs/fetch_simulators.sh
 go = "1.23.6"                # pre-commit gitleaks hook
 "pipx:pre-commit" = "4.7.0"   # Pinned: the git hook stores the path of this install, which contains the version
 nomad = "2.1.1"               # CLI of the infra: same version as nomad_version of infra/roles/hashicorp/defaults/main.yml
+nats-server = "2.14.3"        # tests/native: same version as docker-compose-dependencies.yaml
+"github:mstange/samply" = "latest"  # tests/native: profiler (Mac and Linux)
 
 [tasks.setup]
 description = "Setup environment and build docker images via setup.sh"
@@ -56,3 +58,33 @@ run = ".mise/tasks/infra/linux"
 [tasks."infra:mac"]
 description = "Deploy infrastructure in OrbStack VMs (macOS)"
 run = ".mise/tasks/infra/mac"
+
+# Native runs of the orchestrator with a mock Dynawo (no Docker), see tests/native/README.md. The arguments are forwarded
+# (raw_args: --help too), e.g. mise run bench_orchestrator --profiler samply
+[tasks.bench_orchestrator]
+description = "Build the orchestrator natively and run its throughput benchmark"
+dir = "{{config_root}}/Orchestrator"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -e
+if [[ " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+    cmake --preset profiling
+    cmake --build --preset profiling -j 8
+fi
+uv run --project ../tests/native ../tests/native/benchmark.py "$@"
+'''
+
+[tasks.tsan_orchestrator]
+description = "Build the orchestrator with ThreadSanitizer and run it while exciting its external interfaces"
+dir = "{{config_root}}/Orchestrator"
+raw_args = true
+run = '''
+#!/usr/bin/env bash
+set -e
+if [[ " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+    cmake --preset tsan
+    cmake --build --preset tsan -j 8
+fi
+uv run --project ../tests/native ../tests/native/tsan.py "$@"
+'''
