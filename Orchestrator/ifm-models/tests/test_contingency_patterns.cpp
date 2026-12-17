@@ -445,12 +445,13 @@ TEST(Stall, ASmallCapacityFactorIsNotAStall) {
 }
 
 TEST(Stall, IsAPauseOfTheServers) {
-    // Sent at t = 35 for 5 s later: the description of the queue takes the pause, and nothing else
+    // Sent at t = 35 for 5 s later: the description of the queue takes the pause, and records the one to give back at a
+    // "clear" (none); nothing else
     const json update = expandQueuePattern(pattern("stall", {{"delay", 5}, {"duration", 10}}), kPlainLink, 35.0);
     EXPECT_EQ(update.at("pause"), json({{"start", 40.0}, {"end", 50.0}}));
     EXPECT_FALSE(update.contains("background_load"));
     EXPECT_FALSE(update.contains("propagation_delay"));
-    EXPECT_FALSE(update.contains("_nominal"));
+    EXPECT_EQ(update.at("_nominal"), json({{"pause", nullptr}}));
 }
 
 TEST(Stall, HoldsWhatArrivesAndDeliversItFromTheEndOn) {

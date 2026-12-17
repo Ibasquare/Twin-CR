@@ -588,7 +588,7 @@ until cleared) are in seconds from the moment the command takes effect.
 | `drop_function` | `packet_loss` | `rate` (mandatory, in ]0, 1]), `mean_burst` | random or bursty loss |
 | `drop_function` | `selective_loss` | `topics`, `destinations`, `signals`, `kinds`, `share` below 1 (at least one of the five), `per`, `rate` (default 1), `selection_seed`: those of the drop function `selective` (section 5.1) | only the selected messages are lost; the element stays in service |
 | `delay_function` | `ddos` (alias `flood`) | `intensity` (default 1.5), `ramp` (default 5), `recovery` | background load of the queue, as a multiple of its capacity; single server |
-| `delay_function` | `pulsed_flood` (alias `pulsed_ddos`) | `period` (mandatory), `duty` (default 0.5), `intensity` (default 3), `ramp` (default 0) | background load of the queue in bursts: `intensity` times its capacity for a share `duty` of every `period`; single server |
+| `delay_function` | `pulsed_flood` (alias `pulsed_ddos`) | `period` (mandatory), `duty` (default 0.5), `intensity` (default 3), `ramp` (default 0) | background load of the queue in bursts: `intensity` times its capacity for a share `duty` of every `period`, its own load in between; single server |
 | `delay_function` | `stall` | `duration` (mandatory) | the servers of the queue pause: it forwards nothing, keeps what its buffer holds and delivers it from the end on |
 | `delay_function` | `degraded_capacity` | `factor` (mandatory), `extra_delay`, `recovery` | link rate multiplied by `factor`, or service rate for a queue described by `service_time` |
 | `delay_function` | `latency` | `extra_delay` (mandatory), `recovery` | added propagation delay |
@@ -601,8 +601,9 @@ until cleared) are in seconds from the moment the command takes effect.
 
 A drop pattern is laid over the drop function of the element and gives it back when it ends. A delay pattern acts on
 the queue of the element and is refused on an element without a queue. It changes some parameters of the queue and
-gives them back when it ends or is cleared: the link rate, the propagation delay, or the background load of the queue
-itself. These must then be constants in the description of the queue.
+gives them back when it ends or is cleared: the link rate or the service rate, the propagation delay, the background
+load of the queue itself, or its pause. These must then be constants in the description of the queue, and a pause of
+its own must be over when a `stall` comes.
 
 Each delay pattern sets its own parameter of the queue: `ddos` and `pulsed_flood` the background load, `stall` the
 pause of the servers, `degraded_capacity` the rate (and the propagation delay with `extra_delay`), `latency` the
@@ -647,7 +648,8 @@ slow ramp with a plateau is a `ddos` with a long `ramp`.
 `ramp` seconds, at most the length of a burst. The queue fills during a burst and drains during a gap, so messages are
 delayed or lost in waves. With a `duration` the last burst is cut at the end, and at most 1000 bursts fit. Without a
 `duration` the bursts repeat until `clear`, and a `delay` is refused. A burst and a gap last at least the `fluid_step`
-of the queue. `ddos` and `pulsed_flood` both set the background load of the queue: the one sent last takes the place
+of the queue. Between the bursts and after them the load is the constant load of the queue itself, if it has one, as
+for `ddos`. `ddos` and `pulsed_flood` both set the background load of the queue: the one sent last takes the place
 of the other.
 
 `recovery` (seconds, default 0) is the time that `ddos`, `degraded_capacity` and `latency` take to come back to normal
@@ -673,7 +675,8 @@ stall:
 A stall works on a queue with any number of servers, which all pause, and with any `duration`. A flood in force
 during the stall (`ddos`, `pulsed_flood`) keeps arriving: its backlog grows faster, fills the buffer, and is served
 from the end before the messages behind it. A `stall` sent during a stall takes its place: the first one ends at the
-command and the new one starts there, so what the element holds leaves at the new end.
+command and the new one starts there, so what the element holds leaves at the new end. A `pause` written in the
+description of the queue is given back by `clear`; a stall is refused while that pause is to come or in progress.
 
 The element holds every message whose delivery time depends on a stall that is not over: one that waits for the
 stall, and one that reaches the element after the end the stall has then but waits behind work the stall delayed.

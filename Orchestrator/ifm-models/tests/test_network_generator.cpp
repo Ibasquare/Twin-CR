@@ -1105,6 +1105,56 @@ TEST(QueuePattern, ClearGivesTheQueueItsOwnBackgroundLoadBack) {
     EXPECT_EQ(clear_bare, bare);
 }
 
+TEST(QueuePattern, AFloodInBurstsAndAStallGiveTheQueueItsOwnLoadAndPauseBack) {
+    // A background load of 30 % and a pause of the servers that are part of the description of the queue
+    const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}, {"background_load", 0.3},
+                              {"pause", {{"start", 1.0}, {"end", 2.0}}}};
+    auto q = makeQueue(description);
+    // A flood in bursts replaces the load until "clear", which gives the queue its own load back
+    json bursts = {{"type", "pattern"}, {"pattern", "pulsed_flood"}, {"period", 2.0}, {"intensity", 2.0}};
+    ASSERT_TRUE(q->reconfigure(bursts, description, 10.0, true));
+    json clear_bursts = {{"type", "pattern"}, {"pattern", "clear"}};
+    ASSERT_TRUE(q->reconfigure(clear_bursts, bursts, 20.0, true));
+    EXPECT_EQ(clear_bursts, description);
+    // With a duration the load goes from that of the queue to the bursts and back to it
+    json window = {{"type", "pattern"}, {"pattern", "pulsed_flood"}, {"period", 2.0}, {"intensity", 2.0}, {"delay", 1}, {"duration", 4}};
+    ASSERT_TRUE(q->reconfigure(window, clear_bursts, 30.0, true));
+    EXPECT_EQ(window.at("background_load").at("values"), json({0.3, 2.0, 0.3, 2.0, 0.3}));
+    // And so with a ramp, and for a flood that comes back over a recovery
+    json ramp = {{"type", "pattern"}, {"pattern", "pulsed_flood"}, {"period", 2.0}, {"intensity", 2.0}, {"ramp", 0.5}, {"duration", 2}};
+    ASSERT_TRUE(q->reconfigure(ramp, clear_bursts, 40.0, true));
+    EXPECT_EQ(ramp.at("background_load").at("values"), json({0.3, 2.0, 2.0, 0.3}));
+    json recovery = {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", 2.0}, {"ramp", 0}, {"duration", 5}, {"recovery", 2}};
+    ASSERT_TRUE(q->reconfigure(recovery, clear_bursts, 50.0, true));
+    EXPECT_EQ(recovery.at("background_load").at("values"), json({0.3, 2.0, 2.0, 0.3}));
+    // A stall replaces the pause; "clear" gives the queue its own pause back
+    json stall = {{"type", "pattern"}, {"pattern", "stall"}, {"duration", 5}};
+    ASSERT_TRUE(q->reconfigure(stall, clear_bursts, 60.0, true));
+    EXPECT_EQ(stall.at("pause"), json({{"start", 60.0}, {"end", 65.0}}));
+    json clear_stall = {{"type", "pattern"}, {"pattern", "clear"}};
+    ASSERT_TRUE(q->reconfigure(clear_stall, stall, 62.0, true));
+    EXPECT_EQ(clear_stall, description);
+    // A load that already varies in time, or a pause of the queue still to come, cannot be given back
+    const json varying = {{"type", "queue"}, {"link_rate_bps", 64000}, {"background_load", {{"type", "step"}, {"time", 5}, {"before", 0.1}, {"after", 0.2}}}};
+    auto v = makeQueue(varying);
+    json bursts_varying = {{"type", "pattern"}, {"pattern", "pulsed_flood"}, {"period", 2.0}};
+    EXPECT_THROW(v->reconfigure(bursts_varying, varying, 0.0, true), std::invalid_argument);
+    const json to_come = {{"type", "queue"}, {"link_rate_bps", 64000}, {"pause", {{"start", 100.0}, {"end", 110.0}}}};
+    auto c = makeQueue(to_come);
+    json stall_before = {{"type", "pattern"}, {"pattern", "stall"}, {"duration", 5}};
+    EXPECT_THROW(c->reconfigure(stall_before, to_come, 0.0, true), std::invalid_argument);
+    // A queue with neither has none after a flood in bursts, a stall and a "clear"
+    const json bare = {{"type", "queue"}, {"link_rate_bps", 64000}};
+    auto b = makeQueue(bare);
+    json bursts_bare = {{"type", "pattern"}, {"pattern", "pulsed_flood"}, {"period", 2.0}};
+    ASSERT_TRUE(b->reconfigure(bursts_bare, bare, 0.0, true));
+    json stall_bare = {{"type", "pattern"}, {"pattern", "stall"}, {"duration", 5}};
+    ASSERT_TRUE(b->reconfigure(stall_bare, bursts_bare, 1.0, true));
+    json clear_bare = {{"type", "pattern"}, {"pattern", "clear"}};
+    ASSERT_TRUE(b->reconfigure(clear_bare, stall_bare, 2.0, true));
+    EXPECT_EQ(clear_bare, bare);
+}
+
 TEST(QueuePattern, ValidationLeavesTheQueueAsItWasAndInvalidPatternsAreRefused) {
     const json description = {{"type", "queue"}, {"link_rate_bps", 64000}, {"message_size_bytes", 80}};
     auto q = makeQueue(description), twin = makeQueue(description);

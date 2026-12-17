@@ -65,11 +65,13 @@ co-simulation of power systems.
  *                  only. Alias: flood.
  *   pulsed_flood   flood in bursts: every 'period' seconds the background load is at 'intensity' times the capacity
  *                  (default 3) for a share 'duty' of the period (default 0.5), each burst rising over 'ramp' seconds
- *                  (default 0). The queue fills in a burst and drains in a gap. Alias: pulsed_ddos.
+ *                  (default 0), from the constant load of the queue itself if it has one, and back to it in a gap
+ *                  and after. The queue fills in a burst and drains in a gap. Single server only. Alias: pulsed_ddos.
  *   stall          the element forwards nothing for 'duration' seconds and keeps what it receives: its servers pause
  *                  (the "pause" of the queue), the messages come out from the end of the stall on, in their order, and
  *                  those that its buffer cannot hold are lost (a link under a reliable transport during a short
- *                  interruption). A stall sent during a stall takes its place.
+ *                  interruption). A stall sent during a stall takes its place. A pause of the queue itself is given
+ *                  back by "clear"; it must be over when the first stall comes.
  *   degraded_capacity  the link rate, or the service rate of a queue described by its service time, is multiplied by
  *                  'factor' (a backup path, a failing modem), with an optional 'extra_delay' added to the
  *                  propagation delay.
@@ -376,6 +378,19 @@ inline double nominalOf(const nlohmann::json& description, const char* key, cons
     return description.at(key).get<double>();
 }
 
+/**
+ * The constant background load of the queue itself, which a flood starts from and comes back to (0 without one). The
+ * first pattern that sets the load records it in 'nominal' (none: null), so that "clear" gives it back.
+ */
+inline double ownLoad(const nlohmann::json& description, nlohmann::json& nominal, const std::string& name) {
+    if (!nominal.contains("background_load")) {
+        const double load = nominalOf(description, "background_load", name, 0.0);
+        nominal["background_load"] = description.contains("background_load") ? nlohmann::json(load) : nlohmann::json();
+        return load;
+    }
+    return nominal.at("background_load").is_null() ? 0.0 : nominal.at("background_load").get<double>();
+}
+
 /** Seconds that the element takes to come back to normal after the end of a pattern ('recovery', default 0: at once). */
 inline double recoveryOf(const nlohmann::json& pattern, const std::string& name, double to) {
     const double recovery = pattern.value("recovery", 0.0);
@@ -402,26 +417,26 @@ inline nlohmann::json during(double from, double to, double nominal, double valu
 inline constexpr int kMaxBursts = 1000;
 
 /**
- * Background load of a flood in bursts: 'intensity' for 'burst' seconds at the start of every 'period', from 'from' on.
- * With a 'ramp' each burst rises linearly over that time. Until 'to' the bursts are listed one by one, the last one
- * cut at 'to'; without an end the load is a periodic function.
+ * Background load of a flood in bursts: 'intensity' for 'burst' seconds at the start of every 'period', from 'from' on,
+ * and 'base' (the load of the queue itself) in between. With a 'ramp' each burst rises linearly over that time. Until
+ * 'to' the bursts are listed one by one, the last one cut at 'to'; without an end the load is a periodic function.
  */
-inline nlohmann::json pulses(double from, double to, double period, double burst, double ramp, double intensity) {
+inline nlohmann::json pulses(double from, double to, double period, double burst, double ramp, double intensity, double base = 0.0) {
     std::vector<double> times, values;
-    if (ramp <= 0) values.push_back(0.0);  // piecewise constant: one more value than instants
+    if (ramp <= 0) values.push_back(base);  // piecewise constant: one more value than instants
     const auto add_burst = [&](double start, double end) {
         if (ramp <= 0) {
             times.insert(times.end(), {start, end});
-            values.insert(values.end(), {intensity, 0.0});
+            values.insert(values.end(), {intensity, base});
             return;
         }
         const double last = std::nextafter(end, -std::numeric_limits<double>::infinity());  // the load falls at once at the end
         if (start + ramp < last) {
             times.insert(times.end(), {start, start + ramp, last, end});
-            values.insert(values.end(), {0.0, intensity, intensity, 0.0});
+            values.insert(values.end(), {base, intensity, intensity, base});
         } else {
             times.insert(times.end(), {start, last, end});
-            values.insert(values.end(), {0.0, intensity * (last - start) / ramp, 0.0});
+            values.insert(values.end(), {base, base + (intensity - base) * (last - start) / ramp, base});
         }
     };
     if (!std::isfinite(to)) {
@@ -470,7 +485,7 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
     nlohmann::json update = nlohmann::json::object();
     if (name == "clear") {
         patterns::checkKeys(pattern, name, {});
-        update["pause"] = nullptr;  // a stall in progress ends here
+        // A stall in progress ends here: the queue gets back its own pause, if any, as its own load and rate
         for (const auto& [key, value] : nominal.items()) update[key] = value;  // a null value removes what a pattern added
         update["_nominal"] = nullptr;
         update["_patterns"] = nullptr;
@@ -485,13 +500,7 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
         if (!(intensity > 0)) throw std::invalid_argument("Pattern '" + name + "': 'intensity' (load as a multiple of the capacity) must be positive");
         if (!(ramp >= 0)) throw std::invalid_argument("Pattern '" + name + "': 'ramp' must be non-negative");
         // The load of the queue itself (none: null) is recorded, given back after the window and by "clear"
-        double base = 0.0;
-        if (!nominal.contains("background_load")) {
-            base = patterns::nominalOf(description, "background_load", name, 0.0);
-            nominal["background_load"] = description.contains("background_load") ? nlohmann::json(base) : nlohmann::json();
-        } else if (!nominal.at("background_load").is_null()) {
-            base = nominal.at("background_load").get<double>();
-        }
+        const double base = patterns::ownLoad(description, nominal, name);
         update["_nominal"] = nominal;
         ramp = std::min(ramp, 0.5 * (to - from));
         if (ramp <= 0) {
@@ -528,14 +537,24 @@ inline nlohmann::json expandQueuePattern(const nlohmann::json& pattern, const nl
                                         "'duration', or leave 'duration' out and send the pattern 'clear' at the end");
         if (!std::isfinite(to) && from > now)
             throw std::invalid_argument("Pattern '" + name + "': a flood in bursts that starts later ('delay') needs a 'duration'");
-        update["background_load"] = patterns::pulses(from, to, period, burst, ramp, intensity);
-        if (!nominal.contains("background_load")) nominal["background_load"] = nullptr;  // "clear" removes the bursts
+        // As for ddos, the bursts start from the load of the queue itself and come back to it
+        const double base = patterns::ownLoad(description, nominal, name);
+        update["background_load"] = patterns::pulses(from, to, period, burst, ramp, intensity, base);
         update["_nominal"] = nominal;
     } else if (name == "stall") {
         patterns::checkKeys(pattern, name, {});
         if (!std::isfinite(to)) throw std::invalid_argument("Pattern 'stall': give the 'duration' of the interruption, in seconds");
+        // The pause of the queue itself is recorded (none: null) and given back by "clear". A pause still to come
+        // could not be: as for a load that varies in time, the full description is needed
+        if (!nominal.contains("pause")) {
+            const bool own = description.contains("pause");
+            if (own && !(description.at("pause").is_object() && description.at("pause").value("end", now + 1.0) <= now))
+                throw std::invalid_argument("Pattern 'stall': 'pause' of this queue already varies in time; send the full description instead");
+            nominal["pause"] = own ? description.at("pause") : nlohmann::json();
+        }
         // The servers pause: what arrives waits in the buffer and is served from the end on (QueueDelayFunction.h)
         update["pause"] = {{"start", from}, {"end", to}};
+        update["_nominal"] = nominal;
     } else if (name == "degraded_capacity") {
         patterns::checkKeys(pattern, name, {"factor", "extra_delay", "recovery"});
         const double recovery = patterns::recoveryOf(pattern, name, to);

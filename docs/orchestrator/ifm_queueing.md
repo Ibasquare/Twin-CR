@@ -292,22 +292,22 @@ left, then goes back to its steady state and keeps nothing of the pause.
   The element keeps it and asks the queue again at the end of the pause (`release()`). At the natural end the time is,
   to the last bit, the one that a queue that does not hold gives at once, and so is the propagation delay as long as
   the description does not change: the propagation delay is computed with the description in force at the release.
-- A pause can be ended early, by `"pause": null` in an `update` or by the pattern `clear`, or replaced by a longer, a
-  shorter or a later one. While a pause is to come, a queue that holds keeps a copy of itself, made at the command
-  that brings the pause (for a pause that starts later, before it begins), and a log of the inputs of every message
-  and every command it receives from then on: the send and arrival times, the kind and the TASE.2 type of a message,
-  whether the queue lost it, held it or gave it its time; the description a command left. A command that moves the
-  pauses, while a held message waits for one or while a message of the log has not arrived at the command, puts the
-  copy back with the pauses as the command leaves them and schedules the log again, in the same order, with the
-  ordinary code of the queue. The servers are then those of a queue that had these pauses from the command that
-  brought the first: each serves one message at a time, and the messages that the queue schedules after the command
-  are placed as in that queue. Only the times of the held messages come from this second pass. A message that the
-  queue did not hold, or has already let go, keeps its delivery time, even when a moved pause now covers its arrival:
-  the servers do its work where the second pass places it, after the pause. A message that the queue lost stays lost,
-  so a message lost while the buffer was full under a long pause is still lost after a `clear`, and the messages
-  behind it find more room than in a queue that had the short pause from the start; a held message that the second
-  pass loses (a longer pause puts it beyond the buffer) is lost then, counted in `dropped`, and the element drops it.
-  None leaves before it reaches the queue plus its service.
+- A pause can be ended early, by `"pause": null` in an `update` or, when a `stall` set it, by the pattern `clear`, or
+  replaced by a longer, a shorter or a later one. While a pause is to come, a queue that holds keeps a copy of
+  itself, made at the command that brings the pause (for a pause that starts later, before it begins), and a log of
+  the inputs of every message and every command it receives from then on: the send and arrival times, the kind and
+  the TASE.2 type of a message, whether the queue lost it, held it or gave it its time; the description a command
+  left. A command that moves the pauses, while a held message waits for one or while a message of the log has not
+  arrived at the command, puts the copy back with the pauses as the command leaves them and schedules the log again,
+  in the same order, with the ordinary code of the queue. The servers are then those of a queue that had these pauses
+  from the command that brought the first: each serves one message at a time, and the messages that the queue
+  schedules after the command are placed as in that queue. Only the times of the held messages come from this second
+  pass. A message that the queue did not hold, or has already let go, keeps its delivery time, even when a moved
+  pause now covers its arrival: the servers do its work where the second pass places it, after the pause. A message
+  that the queue lost stays lost, so a message lost while the buffer was full under a long pause is still lost after
+  a `clear`, and the messages behind it find more room than in a queue that had the short pause from the start; a
+  held message that the second pass loses (a longer pause puts it beyond the buffer) is lost then, counted in
+  `dropped`, and the element drops it. None leaves before it reaches the queue plus its service.
 - The log keeps only what a command can still change. A command changes the pauses from its own time on, which is no
   earlier than the latest send time the queue has seen. A message that has arrived by then (one step of the fluid
   integration before, with a background: the backlog is integrated on its grid up to one step past the instant

@@ -790,7 +790,7 @@
         },
         {
           "type": "object",
-          "description": "Background load in bursts: \"intensity\" times the capacity during the first \"duty\" of each \"period\". A burst and a gap last at least the \"fluid_step\" of the queue, \"ramp\" is at most the length of a burst, at most 1000 bursts fit in \"duration\", and a pattern that starts later (\"delay\") needs a \"duration\". Needs a single-server queue",
+          "description": "Background load in bursts: \"intensity\" times the capacity during the first \"duty\" of each \"period\", and the constant load of the queue itself in between and after. A burst and a gap last at least the \"fluid_step\" of the queue, \"ramp\" is at most the length of a burst, at most 1000 bursts fit in \"duration\", and a pattern that starts later (\"delay\") needs a \"duration\". Needs a single-server queue",
           "properties": {
             "type": {
               "type": "string",
@@ -875,7 +875,7 @@
         },
         {
           "type": "object",
-          "description": "Interruption with buffering: the servers of the queue serve nothing for \"duration\"; what arrives waits in the buffer (and is lost when it is full), then is served",
+          "description": "Interruption with buffering: the servers of the queue serve nothing for \"duration\"; what arrives waits in the buffer (and is lost when it is full), then is served. A pause of the queue itself must be over: \"clear\" gives it back",
           "properties": {
             "type": {
               "type": "string",
@@ -1025,7 +1025,7 @@
         },
         {
           "type": "object",
-          "description": "Ends every delay pattern on the element, a stall in progress included; the queue keeps its messages",
+          "description": "Ends every delay pattern on the element, a stall in progress included: the queue gets back the parameters they changed and keeps its messages",
           "properties": {
             "type": {
               "type": "string",
