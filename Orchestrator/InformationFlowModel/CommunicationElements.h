@@ -9,6 +9,7 @@ co-simulation of power systems.
 #ifndef COMMUNICATION_ELEMENTS_H
 #define COMMUNICATION_ELEMENTS_H
 
+#include "BackupPath.h"
 #include "CorruptionFunctions.h"
 #include "DelayFunctions.h"
 #include "DropFunctions.h"
@@ -144,8 +145,20 @@ class CommunicationElement {
                 {"drop_function", drop_function_config_},
                 {"corruption_functions", getCorruptionFunctionConfigs()},
             };
+            if (backup_) config["backup"] = backup_->config();
             return config;
         }
+
+        /**
+         * Give the element a backup path, change it, or remove it (null), from the block "backup" of a configuration or
+         * a command (BackupPath.h): {"switchover": <s>, "delay_function": {...}, "drop_function": {...}}. On an element
+         * without a backup the block must give the switchover; on one with a backup it changes only what it names, and
+         * its functions take descriptions as the element's own do (patterns laid over, queue patterns in place, clear).
+         * If mode is set to Validate, the block is checked, but nothing changes.
+         */
+        void setBackup(const nlohmann::json& block, Mode mode = Mode::Execute);
+
+        bool hasBackup() const { return backup_ != nullptr; }
 
         void addObserver(std::shared_ptr<MonitoredPath> path) {
             observers_.push_back(path);
@@ -210,12 +223,15 @@ class CommunicationElement {
         template<class Archive>
         void serialize(Archive& ar) {
             ar(delay_function_, drop_function_, corruption_functions_, seed_, observers_, available_, delay_function_config_, drop_function_config_, corruption_function_configs_, availability_generation_,
-               configured_corruption_functions_, contingencies_applied_, contingency_generation_, holding_);
+               configured_corruption_functions_, contingencies_applied_, contingency_generation_, holding_, backup_);
         }
 
     protected:
         template <typename T>
         bool genericApply(T& info) {
+            if (backup_) [[unlikely]] {
+                if (backup_->carries(info.time_received)) return applyThroughBackup(info);
+            }
             if (drop_function_) {
                 bool dropped = (*drop_function_)->drops(info, std::is_base_of_v<ControlReceived, T>);
                 if (dropped) {
@@ -295,6 +311,27 @@ class CommunicationElement {
 
         void notifyObservers();
 
+        /** A message that the backup carries: its functions instead of the element's delay and drop functions. */
+        [[gnu::noinline]] bool applyThroughBackup(MeasurementReceived& info);
+        [[gnu::noinline]] bool applyThroughBackup(ControlReceived& info);
+
+        /** The availability of the element's own drop function (the primary) at the clock has been read. */
+        void setPrimaryAvailable(bool up);
+
+        /** After a change of the primary or of the backup: the carrying interval, the callback and the availability. */
+        void updateBackup();
+
+        /** Arm the orchestrator callback for the end of the switchover or a change of the backup's drop function. */
+        void armBackupCheck();
+
+        /** Orchestrator callback: availability of the backup at the clock, and re-arm. */
+        void onBackupCheck(uint64_t generation);
+
+        /** Seed of the k-th random stream of the backup (1: delay function, 2: drop function). */
+        uint64_t backupSeed(uint64_t k) const {
+            return ifm::splitmix64(ifm::splitmix64(seed_ ^ ifm::fnv1a64("backup")) + k);
+        }
+
         /** Arm the orchestrator callback for the next transition of the availability process of the drop function. */
         void armAvailabilityCheck();
 
@@ -323,6 +360,9 @@ class CommunicationElement {
         std::unique_ptr<Holding> holding_;            // made when the element first holds a message (holding())
         graaf::vertex_id_t vertex_from_ = 0;          // the node, or the two ends of the link (setGraph(), not dumped)
         graaf::vertex_id_t vertex_to_ = 0;
+        // The backup path, if any: after the members read on the message path, which keep their place
+        std::unique_ptr<BackupPath> backup_;
+        uint64_t backup_generation_ = 0;              // Invalidates the callback armed for the backup (not dumped)
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);

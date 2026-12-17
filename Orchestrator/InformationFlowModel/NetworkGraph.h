@@ -168,6 +168,9 @@ class NetworkGraph {
 
         void addMonitoredPaths(const std::string& scada_location);
 
+        /** Logs, once, the links with a backup path in one direction only. */
+        void reportOneWayBackups() const;
+
         /**
          * Get the list of vertices (by vertex_id) from the CommunicationNode with name 'source' to the one with name 'destination'
          */

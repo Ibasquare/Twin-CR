@@ -19,6 +19,7 @@ co-simulation of power systems.
 #include <regex>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cassert>
 #include <memory>
 #include <stdexcept>
@@ -189,6 +190,8 @@ seed_(seed) {
             }
         }
     }
+
+    reportOneWayBackups();
 
     // Workaround json not releasing memory (https://github.com/nlohmann/json/issues/1924)
     config.clear();
@@ -402,6 +405,10 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
         if (characteristics.contains("corruption_functions")) {
             node.setCorruptionFunctions(characteristics["corruption_functions"], mode);
         }
+        // The backup before the primary's functions: a failure given in the same command is then an outage it sees
+        if (characteristics.contains("backup")) {
+            node.setBackup(characteristics["backup"], mode);
+        }
         if (characteristics.contains("delay_function")) {
             node.setDelayFunction(characteristics["delay_function"], mode);
         }
@@ -411,6 +418,22 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
     } catch (const nlohmann::detail::type_error& e) {
         throw std::invalid_argument("Invalid node characteristics: " + std::string(e.what()) + " in:\n" + characteristics.dump());
     }
+}
+
+void NetworkGraph::reportOneWayBackups() const {
+    // A backup belongs to one direction of a link: a link with one in a single direction is accepted, and said once
+    std::vector<std::string> one_way;
+    for (const auto& [ends, link] : graph_fast_link_accesser_) {
+        if (!link->hasBackup()) continue;
+        auto reverse = graph_fast_link_accesser_.find({ends.second, ends.first});
+        if (reverse == graph_fast_link_accesser_.end() || !reverse->second->hasBackup()) one_way.push_back(link->getSource() + " to " + link->getDestination());
+    }
+    if (one_way.empty()) return;
+    std::sort(one_way.begin(), one_way.end());
+    std::string list;
+    for (size_t i = 0; i < one_way.size() && i < 10; i++) list += (i ? ", " : "") + one_way[i];
+    if (one_way.size() > 10) list += ", ...";
+    spdlog::warn("Information flow model: {} link(s) have a backup path in one direction only (none in the other direction): {}", one_way.size(), list);
 }
 
 void NetworkGraph::carryOn(MeasurementReceived& info, size_t hop, bool link) {
@@ -455,6 +478,10 @@ void NetworkGraph::addCharacteristicsToLink(std::string source, std::string dest
         // sent again at that moment cross the element as the command leaves it
         if (characteristics.contains("corruption_functions")) {
             link.setCorruptionFunctions(characteristics["corruption_functions"], mode);
+        }
+        // The backup before the primary's functions: a failure given in the same command is then an outage it sees
+        if (characteristics.contains("backup")) {
+            link.setBackup(characteristics["backup"], mode);
         }
         if (characteristics.contains("delay_function")) {
             link.setDelayFunction(characteristics["delay_function"], mode);

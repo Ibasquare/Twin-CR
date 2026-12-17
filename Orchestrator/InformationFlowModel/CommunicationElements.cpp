@@ -18,26 +18,8 @@ co-simulation of power systems.
 #include <limits>
 #include <memory>
 
-namespace {
-
-bool isPattern(const nlohmann::json& description) {
-    return description.is_object() && description.value("type", std::string()) == "pattern";
-}
-
-/**
- * Description kept for a drop function. A pattern is laid over the function that the element has: its description
- * keeps that of the function under "over", and the "clear" pattern gives it back.
- */
-nlohmann::json describeDropFunction(const nlohmann::json& config, const nlohmann::json& previous) {
-    if (!isPattern(config)) return config;
-    nlohmann::json over = isPattern(previous) ? previous.value("over", nlohmann::json()) : previous;
-    if (config.value("pattern", std::string()) == "clear") return over;
-    nlohmann::json description = config;
-    if (!over.empty()) description["over"] = std::move(over);
-    return description;
-}
-
-}  // namespace
+using ifm::describeDropFunction;
+using ifm::isPattern;
 
 std::recursive_mutex& CommunicationElement::stateMutex() {
     static std::recursive_mutex mutex;
@@ -112,6 +94,11 @@ bool CommunicationElement::clearContingencies() {
         setDropFunction(clear, Mode::Execute);
         changed = true;
     }
+    // The patterns carried by the backup
+    if (backup_ && backup_->clearContingencies(backupSeed(2), Orchestrator::get().getCurrentTime())) {
+        changed = true;
+        updateBackup();
+    }
     return changed;
 }
 
@@ -122,7 +109,7 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
             drop_function_.reset();
             drop_function_config_ = {};
             availability_generation_++;
-            setAvailable(true);
+            setPrimaryAvailable(true);
         }
         return;
     }
@@ -141,7 +128,7 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
             drop_function_ = drop_function;
             drop_function_config_ = std::move(description);
             availability_generation_++;
-            setAvailable(!drop_function->makesUnavailable());
+            setPrimaryAvailable(!drop_function->makesUnavailable());
             armAvailabilityCheck();
         }
     } catch (const nlohmann::detail::exception& e) {
@@ -151,6 +138,7 @@ void CommunicationElement::setDropFunction(const nlohmann::json::basic_json::val
 
 void CommunicationElement::rescheduleAvailabilityProcess() {
     armAvailabilityCheck();
+    armBackupCheck();
     armContingencyEnd();
     if (holding_) holding_->release_at = std::numeric_limits<double>::infinity();
     afterDelayChange();
@@ -321,8 +309,89 @@ void CommunicationElement::onAvailabilityCheck(uint64_t generation) {
     std::lock_guard<std::recursive_mutex> lock(stateMutex());
     if (generation != availability_generation_ || !drop_function_) return;
     double now = Orchestrator::get().getCurrentTime();
-    setAvailable((*drop_function_)->availableAt(now));
+    setPrimaryAvailable((*drop_function_)->availableAt(now));
     armAvailabilityCheck();
+}
+
+void CommunicationElement::setBackup(const nlohmann::json& block, Mode mode) {
+    if (block.is_null()) {
+        // Removed: traffic is on the primary from now on
+        if (mode == Mode::Execute && backup_) {
+            const bool primary_up = backup_->primaryUp();
+            backup_.reset();
+            backup_generation_++;
+            setAvailable(primary_up);
+        }
+        return;
+    }
+    BackupPath::checkBlock(block, !backup_);
+    const double now = Orchestrator::get().getCurrentTime();
+    if (mode != Mode::Execute) {
+        // The functions are checked against those the backup has (a queue pattern needs its queue)
+        BackupPath none;
+        BackupPath& target = backup_ ? *backup_ : none;
+        if (block.contains("delay_function")) target.setDelayFunction(block.at("delay_function"), backupSeed(1), now, mode);
+        if (block.contains("drop_function")) target.setDropFunction(block.at("drop_function"), backupSeed(2), now, mode);
+        return;
+    }
+    if (!backup_) {
+        // Without a backup, the availability of the element is that of the primary; an outage in progress counts from now
+        backup_ = std::make_unique<BackupPath>();
+        backup_->primaryIs(available_, now);
+    }
+    if (block.contains("switchover")) backup_->setSwitchover(block.at("switchover").get<double>());
+    if (block.contains("delay_function")) backup_->setDelayFunction(block.at("delay_function"), backupSeed(1), now, mode);
+    if (block.contains("drop_function")) backup_->setDropFunction(block.at("drop_function"), backupSeed(2), now, mode);
+    updateBackup();
+}
+
+void CommunicationElement::setPrimaryAvailable(bool up) {
+    if (!backup_) {
+        setAvailable(up);
+        return;
+    }
+    backup_->primaryIs(up, Orchestrator::get().getCurrentTime());
+    updateBackup();
+}
+
+void CommunicationElement::updateBackup() {
+    const double now = Orchestrator::get().getCurrentTime();
+    // The interval first: the availability may send a general interrogation, which crosses the element at once
+    backup_->plan(drop_function_ ? *drop_function_ : nullptr, now);
+    armBackupCheck();
+    setAvailable(backup_->elementAvailable(now));
+}
+
+void CommunicationElement::armBackupCheck() {
+    backup_generation_++;
+    if (!backup_) return;
+    const double now = Orchestrator::get().getCurrentTime();
+    double next = backup_->nextCheck(now);
+    if (!std::isfinite(next)) return;
+    if (next < now) next = now;  // Never schedule in the past: the event loop would move the clock back
+    Orchestrator::get().scheduleEvent(next, makeCallback<&CommunicationElement::onBackupCheck>(this, backup_generation_));
+}
+
+void CommunicationElement::onBackupCheck(uint64_t generation) {
+    // Orchestrator callback (main simulation thread): the end of a switchover, or a change of the backup's drop function
+    std::lock_guard<std::recursive_mutex> lock(stateMutex());
+    if (generation != backup_generation_ || !backup_) return;
+    const double now = Orchestrator::get().getCurrentTime();
+    backup_->checkBackup(now);
+    armBackupCheck();
+    setAvailable(backup_->elementAvailable(now));
+}
+
+bool CommunicationElement::applyThroughBackup(MeasurementReceived& info) {
+    if (backup_->apply(info, false)) return 1;
+    for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
+    return 0;
+}
+
+bool CommunicationElement::applyThroughBackup(ControlReceived& info) {
+    if (backup_->apply(info, true)) return 1;
+    for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
+    return 0;
 }
 
 nlohmann::json CommunicationElement::getElementState() const {
@@ -331,6 +400,7 @@ nlohmann::json CommunicationElement::getElementState() const {
     if (delay_function_) state["delay_function"] = (*delay_function_)->state(now);
     if (drop_function_) state["drop_function"] = (*drop_function_)->state(now);
     if (heldMessages() > 0) state["held_messages"] = heldMessages();
+    if (backup_) state["backup"] = backup_->state(now);
     // Corruption functions the element is configured with: listed when one of them has a state to show (the
     // functions of the core have none)
     nlohmann::json corruption_states = nlohmann::json::array();

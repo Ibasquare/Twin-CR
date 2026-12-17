@@ -152,3 +152,12 @@ gtest_discover_tests(ifm_test_plausibility_check TEST_PREFIX "ifm." PROPERTIES L
 add_dependencies(ifm-tests ifm_test_plausibility_check)
 list(APPEND IFM_TEST_TARGETS ifm_test_plausibility_check)
 set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
+
+# 12. The backup path of an element: failover, return, availability, commands and dumps, on the elements of the core
+add_executable(ifm_test_backup_path test_backup_path.cpp ${MODELS_DIR}/Register.cpp ${MODELS_DIR}/PlausibilityCheck.cpp)
+target_include_directories(ifm_test_backup_path PRIVATE ${ALL_INCLUDES})
+target_link_libraries(ifm_test_backup_path PRIVATE informationflowmodel tomlplusplus::tomlplusplus fmt::fmt-header-only GTest::gtest_main)
+gtest_discover_tests(ifm_test_backup_path TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
+add_dependencies(ifm-tests ifm_test_backup_path)
+list(APPEND IFM_TEST_TARGETS ifm_test_backup_path)
+set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
