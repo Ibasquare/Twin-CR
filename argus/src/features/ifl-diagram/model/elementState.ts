@@ -206,24 +206,29 @@ export function heldLine(state: ElementState): StateLine | null {
 
 /**
  * The backup path of the element: carrying, with the end of it when known, or idle, with the time left before it
- * carries during a switchover; an alert when its own loss stops the messages. Null on an element without one.
+ * carries during a switchover. A backup whose own loss stops the messages while it should carry is "down", as an
+ * alert: nothing gets through; while the primary works, an idle backup that is unavailable is only said.
+ * Null on an element without one.
  */
 export function backupLine(state: ElementState, time: number): StateLine | null {
   const backup = state.backup;
   if (!isObject(backup)) return null;
-  let value: string;
+  const label = "Backup path";
+  const up = backup.available !== false;
   if (backup.carrying === true) {
     const until = numberOf(backup.carries_until);
-    value = until === null ? "carrying, no end" : `carrying, ends in ${formatDuration(until - time)}`;
-  } else {
-    // A start within one switchover from now is that of an outage of the primary already under way
-    const from = numberOf(backup.carries_from);
-    const switchover = numberOf(backup.switchover);
-    const soon = from !== null && switchover !== null && from > time && from - time <= switchover;
-    value = soon ? `idle, carries in ${formatDuration(from! - time)}` : "idle";
+    if (!up) {
+      return { label, value: until === null ? "backup down, end not known" : `backup down, primary back in ${formatDuration(until - time)}`, alert: true };
+    }
+    return { label, value: until === null ? "carrying, end not known" : `carrying, ends in ${formatDuration(until - time)}` };
   }
-  if (backup.available === false) return { label: "Backup path", value: `${value}, backup unavailable`, alert: true };
-  return { label: "Backup path", value };
+  // A start within one switchover from now is that of an outage of the primary already under way
+  const from = numberOf(backup.carries_from);
+  const switchover = numberOf(backup.switchover);
+  const soon = from !== null && switchover !== null && from > time && from - time <= switchover;
+  const value = soon ? `idle, carries in ${formatDuration(from! - time)}` : "idle";
+  if (up) return { label, value };
+  return soon ? { label, value: `${value}, backup unavailable`, alert: true } : { label, value: `${value}, backup unavailable` };
 }
 
 function lossLine(process: Json, time: number): StateLine {

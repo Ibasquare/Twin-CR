@@ -50,16 +50,23 @@ export interface MarksResult {
   total: number;
   /** False once the orchestrator refused the opposite direction of a drawn link: only drawn directions are asked. */
   bothDirections: boolean;
+  /** Whether one of the elements read has a backup path, carrying or not. */
+  withBackup: boolean;
 }
 
 /**
- * How each mark is drawn: one colour, a line style of its own, and its words in the legend. A dotted line for an
- * element carried by its backup path, dashes for one out of service.
+ * How each mark is drawn: one colour, a line style of its own, and its words in the legend. Round dots far apart for
+ * an element carried by its backup path, dashes for one out of service.
  */
 export const MARK_COLOUR = "#d946ef";
-export const MARK_STYLES: Record<Exclude<Mark, "none">, { dash: string | null; dots?: boolean; legend: string }> = {
+export interface MarkStyle {
+  dash: string | null;
+  dots?: boolean;
+  legend: string;
+}
+export const MARK_STYLES: Record<Exclude<Mark, "none">, MarkStyle> = {
   contingency: { dash: null, legend: "contingency in force" },
-  rerouted: { dash: "1 5", dots: true, legend: "carried by the backup path" },
+  rerouted: { dash: "1 8", dots: true, legend: "carried by the backup path" },
   out: { dash: "6 4", legend: "out of service" },
 };
 
@@ -128,19 +135,31 @@ export function stateRequests(
   return { requests, asked, total };
 }
 
-function marksOf(replies: NetworkStateReply[]): DiagramMarks {
+const hasBackup = (state: ElementState) => typeof state.backup === "object" && state.backup !== null;
+
+function marksOf(replies: NetworkStateReply[]): { marks: DiagramMarks; withBackup: boolean } {
   const marks: DiagramMarks = { nodes: new Map(), links: new Map() };
+  let withBackup = false;
   for (const reply of replies) {
     for (const entry of reply.nodes ?? []) {
       const mark = markOf(entry.state, reply.time);
       if (mark !== "none") marks.nodes.set(entry.node, mark);
+      withBackup ||= hasBackup(entry.state);
     }
     for (const entry of reply.links ?? []) {
       const mark = markOf(entry.state, reply.time);
       if (mark !== "none") marks.links.set(linkKey(entry.link.from, entry.link.to), mark);
+      withBackup ||= hasBackup(entry.state);
     }
   }
-  return marks;
+  return { marks, withBackup };
+}
+
+/** The marks the legend names: that of a backup path that carries only when an element read has a backup path. */
+export function legendStyles(result: MarksResult): MarkStyle[] {
+  return (Object.keys(MARK_STYLES) as (keyof typeof MARK_STYLES)[])
+    .filter((mark) => mark !== "rerouted" || result.withBackup)
+    .map((mark) => MARK_STYLES[mark]);
 }
 
 const STRENGTH: Mark[] = ["out", "rerouted", "contingency"];
@@ -186,7 +205,8 @@ export async function readDiagramMarks(
     const { requests, asked, total } = stateRequests(diagramElements(svg, { bothDirections }), limits);
     const replies: NetworkStateReply[] = [];
     for (const request of requests) replies.push(await post(request));
-    return { marked: applyMarks(svg, marksOf(replies)), asked, total, bothDirections };
+    const { marks, withBackup } = marksOf(replies);
+    return { marked: applyMarks(svg, marks), asked, total, bothDirections, withBackup };
   };
   if (!options.bothDirections) return attempt(false);
   try {

@@ -23,7 +23,7 @@ import { ReceivedPanel } from "./ReceivedPanel";
 import { useAppMode } from "@/hooks/useAppMode";
 import { Mode } from "@/services/app-mode";
 import { backendPost } from "@/services/backend";
-import { applyMarks, MARK_COLOUR, MARK_STYLES, readDiagramMarks, type MarksResult, type NetworkStateReply } from "../model/diagramMarks";
+import { applyMarks, legendStyles, MARK_COLOUR, MARK_STYLES, readDiagramMarks, type MarksResult, type NetworkStateReply } from "../model/diagramMarks";
 import { startPolling, type Polling } from "../model/statePolling";
 import {
   applySizes,
@@ -251,7 +251,7 @@ export const IflCanvas: Component = () => {
                 >
                   <Show when={read().marked > 0}>
                     <div class="flex items-center gap-2">
-                      <For each={Object.values(MARK_STYLES)}>
+                      <For each={legendStyles(read())}>
                         {(style) => (
                           <>
                             <svg width="26" height="6">

@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applyMarks,
   diagramElements,
+  legendStyles,
   MARK_STYLES,
   readDiagramMarks,
   stateRequests,
@@ -132,7 +133,7 @@ describe("reading the marks of the diagram", () => {
         { from: "ARP_2", to: "SCADA" }, { from: "SCADA", to: "ARP_2" },
       ],
     });
-    expect(result).toEqual({ marked: 2, asked: 7, total: 7, bothDirections: true });
+    expect(result).toEqual({ marked: 2, asked: 7, total: 7, bothDirections: true, withBackup: false });
     expect(svg.querySelector('[data-node="ARP_2"]')!.getAttribute("data-ifm-mark")).toBe("out");
     expect(svg.querySelector('[data-node="SCADA"]')!.hasAttribute("data-ifm-mark")).toBe(false);
     // The line takes the mark of the direction that has one
@@ -152,7 +153,7 @@ describe("reading the marks of the diagram", () => {
       nodes: ["SCADA", "ARP_1", "ARP_2"],
       links: [{ from: "ARP_1", to: "SCADA" }, { from: "ARP_2", to: "SCADA" }],
     });
-    expect(result).toEqual({ marked: 1, asked: 5, total: 5, bothDirections: false });
+    expect(result).toEqual({ marked: 1, asked: 5, total: 5, bothDirections: false, withBackup: false });
   });
 
   it("fails with the reason when the drawn directions are refused too", async () => {
@@ -164,7 +165,7 @@ describe("reading the marks of the diagram", () => {
   it("asks nothing for an empty diagram", async () => {
     const post = vi.fn(async () => reply);
     const empty = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    expect(await readDiagramMarks(empty, post, { bothDirections: true })).toEqual({ marked: 0, asked: 0, total: 0, bothDirections: true });
+    expect(await readDiagramMarks(empty, post, { bothDirections: true })).toEqual({ marked: 0, asked: 0, total: 0, bothDirections: true, withBackup: false });
     expect(post).not.toHaveBeenCalled();
   });
 });
@@ -232,5 +233,26 @@ describe("mark of an element whose backup path carries", () => {
     expect(Object.keys(MARK_STYLES).sort()).toEqual(["contingency", "out", "rerouted"]);
     expect(new Set(dashes).size).toBe(3);
     expect(MARK_STYLES.rerouted.legend).toBe("carried by the backup path");
+    // Round dots far apart (at 3 px, dots 4 px long and gaps of 6 px): unlike the plain line and the dashes of an
+    // element out of service (6 px long, gaps of 4 px)
+    expect(MARK_STYLES.rerouted.dash).toBe("1 8");
+    expect(MARK_STYLES.rerouted.dots).toBe(true);
+  });
+
+  it("is in the legend only when an element read has a backup path", async () => {
+    const quiet: NetworkStateReply = {
+      time: TIME,
+      nodes: [{ node: "ARP_1", state: OUT }],
+      links: [{ link: { from: "ARP_1", to: "SCADA" }, state: QUIET }],
+    };
+    const withoutBackup = await readDiagramMarks(diagram(), async () => quiet, { bothDirections: false });
+    expect(withoutBackup.withBackup).toBe(false);
+    expect(legendStyles(withoutBackup).map((style) => style.legend)).toEqual(["contingency in force", "out of service"]);
+
+    // A backup that does not carry is enough: the legend does not come and go with the outages
+    const idle = { ...quiet, links: [{ link: { from: "ARP_1", to: "SCADA" }, state: { available: true, backup: { carrying: false, available: true } } }] };
+    const withBackup = await readDiagramMarks(diagram(), async () => idle, { bothDirections: false });
+    expect(withBackup.withBackup).toBe(true);
+    expect(legendStyles(withBackup).map((style) => style.legend)).toEqual(["contingency in force", "carried by the backup path", "out of service"]);
   });
 });

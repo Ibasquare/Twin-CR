@@ -433,7 +433,8 @@ describe("backup path of an element", () => {
   it("says that the backup carries, and until when when that is known", () => {
     expect(backupLine(REROUTED, TIME)).toEqual({ label: "Backup path", value: "carrying, ends in 20 s" });
     const noEnd = { ...backup, carries_until: undefined };
-    expect(backupLine({ available: true, backup: noEnd }, TIME)).toEqual({ label: "Backup path", value: "carrying, no end" });
+    // Without an end: until cleared, or a repair whose time is not known yet
+    expect(backupLine({ available: true, backup: noEnd }, TIME)).toEqual({ label: "Backup path", value: "carrying, end not known" });
   });
 
   it("says that the backup is idle, and when it takes over during a switchover", () => {
@@ -445,11 +446,19 @@ describe("backup path of an element", () => {
       .toEqual({ label: "Backup path", value: "idle, carries in 3.2 s" });
   });
 
-  it("says that the backup is unavailable, as an alert", () => {
+  it("says that the backup is down, as an alert, when it should carry: nothing gets through", () => {
     expect(backupLine({ available: false, backup: { ...backup, available: false } }, TIME))
-      .toEqual({ label: "Backup path", value: "carrying, ends in 20 s, backup unavailable", alert: true });
+      .toEqual({ label: "Backup path", value: "backup down, primary back in 20 s", alert: true });
+    expect(backupLine({ available: false, backup: { ...backup, available: false, carries_until: undefined } }, TIME))
+      .toEqual({ label: "Backup path", value: "backup down, end not known", alert: true });
+    // During the switchover the primary is already down
+    expect(backupLine({ available: false, backup: { ...backup, carrying: false, available: false, carries_from: TIME + 3.2 } }, TIME))
+      .toEqual({ label: "Backup path", value: "idle, carries in 3.2 s, backup unavailable", alert: true });
+  });
+
+  it("says that an idle backup is unavailable without an alert while the primary works", () => {
     expect(backupLine({ available: true, backup: { ...backup, carrying: false, available: false, carries_from: undefined } }, TIME))
-      .toEqual({ label: "Backup path", value: "idle, backup unavailable", alert: true });
+      .toEqual({ label: "Backup path", value: "idle, backup unavailable" });
   });
 
   it("has no line on an element without a backup", () => {
