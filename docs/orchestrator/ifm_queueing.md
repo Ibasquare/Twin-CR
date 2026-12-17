@@ -479,6 +479,13 @@ which are refused.
   after messages that arrived behind them. Delivering them from the instant the pause is ended needs the core to hold
   the messages of an element and to ask the delay function again when its description changes.
 - A queue has one pause at a time, and a pause stops every server: one server out of several cannot be paused alone.
+- The path of a message is applied when it is sent, so a pause acts on the messages sent from the command on, and
+  those that reach the element after its end do not wait for it. With `coupling_step` a simulated element delays them
+  all the same, because the pause is placed in the stream of the element; an element in steady state does not once
+  the messages take the length of the pause or more to reach it. Measured on the link of the example above with a
+  pause of 4 s, as the mean time in the element of the messages that arrive in the second after its end: with
+  messages delayed 3.9 s upstream, 0.31 s simulated and 0.35 s in steady state; delayed 4 s, 0.31 s simulated and
+  0.007 s in steady state; without `coupling_step`, 0.01 s and 0.007 s in both cases.
 - `max_queue_bytes` needs a constant link rate.
 - A network-calculus bound checker is not implemented. The steady state of a whole cyber configuration is computed by
   the network generator for a tree with one sink.
