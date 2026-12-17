@@ -356,11 +356,14 @@ The check has no time window: it judges from the moment it takes effect until it
 interrogation is never judged.
 
 The verdict. A value is rejected when it is not a finite number, when its validity is `invalid`, when it is out of
-the range, or when its distance to the last value of the same signal that the check accepted is more than
-`max_rate` × the time between the two. These times are those at which the messages leave the element; the time
-between two values is taken without its sign, and the values are judged in the order in which they leave the
-element. A rejected value is never a reference: the next values are judged against the last accepted one, and the
-time since it grows. The first value of a signal has no reference and passes the rate. Unlike the check of a
+the range, or when its distance to the reference of the signal is more than `max_rate` × the time between the two.
+These times are those at which the messages leave the element, and the reference is the value of the signal that the
+check accepted with the latest time. The model applies the whole path of a message when it is sent, so the check sees
+the messages in the order they are sent, and a message can leave the element before the reference (a shorter delay
+on the elements before): it is judged against the reference, the time between the two taken without its sign, and it
+never replaces it. Two values with the same time: any change is rejected by a rate. A rejected value is never a
+reference: the next values are judged against the reference, and the time since it grows. The first value of a signal
+has no reference and passes the rate. Unlike the check of a
 `"credible"` integrity function, the rate test has no exception for a step that the true value made, which the
 receiver does not know: a genuine step faster than the rate is rejected too, until the time since the last accepted
 value allows it. A state (a status signal, a boolean) is judged on finite, validity and range only. A value that
@@ -372,7 +375,7 @@ The actions, on a rejected value:
 |---|---|
 | `"count"` | as it came; the value is only counted |
 | `"flag"` | its value as it came, its validity set to `invalid`. A message without quality information (without TASE.2 data) cannot be flagged: it is delivered as it came and counted under `not_flagged` |
-| `"hold_last"` | the last value of the signal that the check accepted, with its validity set to `invalid` as with `"flag"`; before any accepted value, as `"flag"`. A message without quality information gets the value and is counted under `not_flagged` |
+| `"hold_last"` | the reference of the signal (the last value that the check accepted), with its validity set to `invalid` as with `"flag"`; before any accepted value, and for a message that leaves the element before the reference, as `"flag"`. A message without quality information gets the value and is counted under `not_flagged` |
 
 A corruption function cannot drop a message: "reject the value and keep the last good one" is what `"hold_last"`
 models. A command has no last value to repeat: `"hold_last"` with the kind `control` is refused. A command is

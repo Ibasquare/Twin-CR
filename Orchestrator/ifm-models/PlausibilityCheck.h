@@ -44,18 +44,20 @@ co-simulation of power systems.
  *
  * Verdict: checkPlausibility (Plausibility.h) without the true value, which a receiver does not know: finite and
  * quality always, the range and the rate when given. A tolerance (abs_tolerance, rel_tolerance) needs the true value
- * and is refused. The last value of the rate test is the last value of the signal that this check accepted, with the
- * time at which it left the element; a rejected value is never a reference. The time between two values is taken
- * without its sign, and the values are judged in the order they leave the element. A state (a status signal, a
- * boolean) is judged on finite, quality and range. A rejected value is counted under the first criterion it fails, in
- * the order finite, quality, range, rate.
+ * and is refused. The reference of the rate test is the value of the signal that this check accepted with the latest
+ * time at which it leaves the element; a rejected value is never a reference. The model applies the whole path when a
+ * message is sent, so the check sees the messages in the order they are sent, and one can leave the element before
+ * the reference: it is judged against the reference, the time between them taken without its sign, and never replaces
+ * it; rejected, it keeps its own value under "hold_last". Two values with the same time: any change is rejected by a
+ * rate. A state (a status signal, a boolean) is judged on finite, quality and range. A rejected value is counted under
+ * the first criterion it fails, in the order finite, quality, range, rate.
  *
  * Action on a rejected value ("action"):
  *   "count"      judge and count, change nothing;
  *   "flag"       (default) set the validity of the message to invalid, keep its value. A message without quality
  *                information cannot be flagged: it is left as it is and counted under "not_flagged";
- *   "hold_last"  deliver the last value of the signal that this check accepted, flagged as with "flag"; without an
- *                accepted value yet, as "flag". A corruption function cannot drop a message: "reject and keep the last
+ *   "hold_last"  deliver the reference (the last value of the signal that this check accepted), flagged as with
+ *                "flag"; without a reference yet, or for a message that leaves before it, as "flag". A corruption function cannot drop a message: "reject and keep the last
  *                good value" is what this models. A command has no last value to repeat: refused with kind "control".
  *
  * State: the description as given; "judged", "accepted", "rejected", "rejected_by" (finite, quality, range, rate),

@@ -434,14 +434,44 @@ TEST(PlausibilityCheckFunction, TheTableOfSignalsIsBoundedAndKeptOnlyWhenNeeded)
     EXPECT_EQ(count(hold->state(1.0), "signals"), 1);
 }
 
-TEST(PlausibilityCheckFunction, OutOfOrderArrivalsAreJudgedInTheOrderTheyLeaveTheElement) {
-    // The time since the last accepted value is taken without its sign: a message older than the reference is judged
-    // against it, and becomes the reference when accepted
+TEST(PlausibilityCheckFunction, AMessageOlderThanTheReferenceIsJudgedAgainstItAndNeverReplacesIt) {
+    // The path is applied when a message is sent: a check can see a message that leaves it before the reference. It
+    // is judged against the reference (the time between them taken without its sign) and never replaces it.
     auto f = make(check({{"max_rate", 1.0}}));
     pass(*f, "U", 100.0, 10.0);
-    EXPECT_FALSE(pass(*f, "U", 101.5, 8.0).invalid);  // 1.5 in |8 - 10| = 2 s
-    EXPECT_TRUE(pass(*f, "U", 104.0, 9.0).invalid);   // 2.5 in 1 s from 101.5 at 8
-    EXPECT_FALSE(pass(*f, "U", 104.0, 11.0).invalid);
+    EXPECT_FALSE(pass(*f, "U", 101.5, 8.0).invalid);   // 1.5 in |8 - 10| = 2 s: accepted
+    EXPECT_TRUE(pass(*f, "U", 104.0, 9.0).invalid);    // 4 in 1 s from 100 at 10
+    EXPECT_TRUE(pass(*f, "U", 101.9, 10.5).invalid);   // 1.9 in 0.5 s from 100 at 10, not 0.4 in 2.5 s from 101.5 at 8
+    EXPECT_FALSE(pass(*f, "U", 100.4, 10.5).invalid);  // the reference is still 100 at 10
+    // A stale message accepted does not open the rate test to a jump
+    auto g = make(check({{"max_rate", 1.0}}));
+    pass(*g, "U", 100.0, 10.0);
+    EXPECT_FALSE(pass(*g, "U", 100.0, 0.0).invalid);
+    EXPECT_TRUE(pass(*g, "U", 110.0, 10.1).invalid);   // 10 in 0.1 s from 100 at 10
+    // Two values with the same time: any change is rejected by a rate
+    auto h = make(check({{"max_rate", 1000.0}}));
+    pass(*h, "U", 100.0, 5.0);
+    EXPECT_TRUE(pass(*h, "U", 100.001, 5.0).invalid);
+    EXPECT_FALSE(pass(*h, "U", 100.0, 5.0).invalid);
+}
+
+TEST(PlausibilityCheckFunction, HoldLastNeverDeliversTheValueOfALaterMessage) {
+    // m1 is sent first and leaves the element at 2.0; m2, sent after it, leaves at 1.1. Rejected, m2 keeps its own
+    // value (flagged): the value of m1 has not left the element yet.
+    auto f = make(check({{"min", 0}, {"max", 200}, {"max_rate", 1.0}}, {{"action", "hold_last"}}));
+    auto m1 = measurement("U", 150.0, 0.0);
+    m1.time_received = 2.0;
+    EXPECT_FALSE(pass(*f, m1).invalid);
+    auto m2 = measurement("U", 100.0, 1.0);
+    m2.time_received = 1.1;
+    const Out out = pass(*f, m2);
+    EXPECT_EQ(out.value, 100.0);
+    EXPECT_TRUE(out.invalid);
+    // A rejected message that leaves after the reference gets its value
+    const Out later = pass(*f, "U", 100.0, 3.0);
+    EXPECT_EQ(later.value, 150.0);
+    EXPECT_TRUE(later.invalid);
+    EXPECT_EQ(rejectedBy(f->state(4.0), "rate"), 2);
 }
 
 TEST(PlausibilityCheckFunction, ADumpInTheMiddleKeepsReferencesAndCounters) {

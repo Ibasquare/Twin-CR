@@ -93,9 +93,11 @@ void PlausibilityCheckFunction::judge(InformationReceived& info, bool is_control
         o.last_value = signal->last_value;
         o.elapsed = t - signal->last_time;
     }
+    // A message that leaves the element before the reference is judged against it but never replaces it
+    const bool older = o.has_last && t < signal->last_time;
     const PlausibilityVerdict verdict = checkPlausibility(check_, o);
     if (verdict.plausible()) {
-        if (signal) {
+        if (signal && !older) {
             signal->has_last = 1;
             signal->last_value = o.value;
             signal->last_time = t;
@@ -104,7 +106,8 @@ void PlausibilityCheckFunction::judge(InformationReceived& info, bool is_control
     }
     rejected_by_[!verdict.finite ? kFinite : !verdict.quality ? kQuality : !verdict.range ? kRange : kRate]++;
     if (action_ == Action::Count) return;
-    if (action_ == Action::HoldLast && signal->has_last) info.value.update(signal->last_value);
+    // The last accepted value, unless it leaves the element after this message
+    if (action_ == Action::HoldLast && o.has_last && !older) info.value.update(signal->last_value);
     if (!info.tase2_data) {
         not_flagged_++;
         return;
