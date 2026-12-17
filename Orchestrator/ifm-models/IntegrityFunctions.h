@@ -766,9 +766,36 @@ class IntegrityFunction: public CorruptionFunction {
 
         /** The state of the signal of hash 'key', created at its first message; null when max_signals are already kept. */
         integrity::SignalState* stateOf(uint64_t key) {
-            integrity::SignalState* signal = integrity::stateOf(signals_, index_, max_signals_, key);
-            if (signal && effect_ == Effect::Replay && replay_.size() < signals_.size() * max_samples_) replay_.resize(signals_.size() * max_samples_);
-            return signal;
+            if (index_.empty()) rebuildIndex();
+            const size_t mask = index_.size() - 1;
+            size_t slot = static_cast<size_t>(splitmix64(key)) & mask;
+            while (index_[slot] != kEmptySlot) {
+                if (signals_[index_[slot]].key == key) return &signals_[index_[slot]];
+                slot = (slot + 1) & mask;
+            }
+            if (signals_.size() >= max_signals_) return nullptr;
+            integrity::SignalState created;
+            created.key = key;
+            signals_.push_back(created);
+            if (effect_ == Effect::Replay) replay_.resize(signals_.size() * max_samples_);
+            if (signals_.size() * 2 > index_.size()) {
+                rebuildIndex();
+            } else {
+                index_[slot] = static_cast<uint32_t>(signals_.size() - 1);
+            }
+            return &signals_.back();
+        }
+
+        void rebuildIndex() {
+            size_t size = 16;
+            while (size < signals_.size() * 4) size *= 2;
+            index_.assign(size, kEmptySlot);
+            const size_t mask = size - 1;
+            for (size_t i = 0; i < signals_.size(); i++) {
+                size_t slot = static_cast<size_t>(splitmix64(signals_[i].key)) & mask;
+                while (index_[slot] != kEmptySlot) slot = (slot + 1) & mask;
+                index_[slot] = static_cast<uint32_t>(i);
+            }
         }
 
         // --- Effects ---------------------------------------------------------------------------------------------------
@@ -1028,6 +1055,8 @@ class IntegrityFunction: public CorruptionFunction {
         }
 
         // --- Data --------------------------------------------------------------------------------------------------------
+
+        static constexpr uint32_t kEmptySlot = std::numeric_limits<uint32_t>::max();
 
         Effect effect_ = Effect::Bias;
         double a_ = 0.0;           // main parameter of the effect (bias, factor, rate, deviation, magnitude, constant, margin, record)

@@ -11,7 +11,7 @@ co-simulation of power systems.
  *
  * This translation unit is either linked into the orchestrator (bundled models, CMake option IFM_BUNDLE_MODELS) or
  * built into the shared library libifm_models.so and loaded at run time through [information_flow_model] plugins.
- * In both cases the static registrations below run when the code is loaded.
+ * In both cases the static registrations below run when the code is loaded. PlausibilityCheck.cpp is linked with it.
  *
  * Every factory first resolves "relative_times" (RelativeTimes.h) against the activation time context.now.
  */
@@ -193,7 +193,8 @@ IFM_REGISTER_CORRUPTION_FUNCTION("pattern", kProvider, [](const nlohmann::json& 
     return ifm::IntegrityFunction::fromJson(pattern.function, context.seed, context.now, context.validate_only, "Pattern '" + pattern.name + "'");
 });
 
-// The plausibility check of a receiver (PlausibilityCheck.h): judges the values it selects, counts and acts on those it rejects
+// The plausibility check of a receiver (PlausibilityCheck.h): judges the values it selects, counts and acts on those it
+// rejects. Its description and message path are in PlausibilityCheck.cpp, which is linked with this file.
 IFM_REGISTER_CORRUPTION_FUNCTION("plausibility_check", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
     return ifm::PlausibilityCheckFunction::fromJson(config, context.seed);
 });

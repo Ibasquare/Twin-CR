@@ -49,6 +49,7 @@ if(ORCHESTRATOR_BUILD_TESTS)
         ${SCENARIO_HANDLER_TESTS_DIR}/test_scenario_handler.cpp
         ${SCENARIO_HANDLER_TESTS_DIR}/TestDoubles.cpp
         ${IFM_MODELS_DIR}/Register.cpp
+        ${IFM_MODELS_DIR}/PlausibilityCheck.cpp
     )
     target_include_directories(ifm_test_scenario_handler PRIVATE ${SCENARIO_HANDLER_TESTS_DIR} ${IFM_MODELS_DIR})
     target_link_libraries(ifm_test_scenario_handler PRIVATE scenariohandler GTest::gtest_main)
@@ -65,6 +66,7 @@ if(ORCHESTRATOR_BUILD_TESTS)
         ${SCENARIO_HANDLER_TESTS_DIR}/bench_scenario_handler.cpp
         ${SCENARIO_HANDLER_TESTS_DIR}/TestDoubles.cpp
         ${IFM_MODELS_DIR}/Register.cpp
+        ${IFM_MODELS_DIR}/PlausibilityCheck.cpp
     )
     target_include_directories(ifm_bench_scenario_handler PRIVATE ${SCENARIO_HANDLER_TESTS_DIR} ${IFM_MODELS_DIR})
     target_link_libraries(ifm_bench_scenario_handler PRIVATE scenariohandler)
