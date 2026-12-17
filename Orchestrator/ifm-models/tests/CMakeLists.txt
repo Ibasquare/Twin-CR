@@ -23,7 +23,7 @@ target_link_libraries(ifm_test_stochastic_processes PRIVATE nlohmann_json::nlohm
 gtest_discover_tests(ifm_test_stochastic_processes TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
 
 # 2. The model classes against the core interface headers
-add_executable(ifm_test_delay_drop_functions test_delay_drop_functions.cpp)
+add_executable(ifm_test_delay_drop_functions test_delay_drop_functions.cpp ${IFM_DIR}/CorruptionFunctions.cpp)
 target_include_directories(ifm_test_delay_drop_functions PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_test_delay_drop_functions PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only GTest::gtest_main)
 gtest_discover_tests(ifm_test_delay_drop_functions TEST_PREFIX "ifm." PROPERTIES LABELS ifm)

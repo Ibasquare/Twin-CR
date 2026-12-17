@@ -191,7 +191,7 @@ class Orchestrator {
         double dump_period_;
         double end_time_;
         std::unique_ptr<EventQueue> event_queue_;
-        steady_clock::time_point real_start_time_;
+        std::atomic<steady_clock::time_point> real_start_time_;  // Reset by the threads that receive the resume and fast_forward commands
         const std::chrono::time_point<std::chrono::system_clock> initial_clock_time_;
         const std::string simulation_name_;
         const std::thread::id main_thread_id_;  // Set at construction; emit() asserts it is only called back from this thread

@@ -14,6 +14,9 @@ co-simulation of power systems.
 #include "RingBuffer.h"
 #include "Tase2.h"
 
+#include <pthread.h>
+
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -174,10 +177,11 @@ void Broker::sendInformationToPerformanceBroker(MessageType type, const std::str
         // Buffer is full — wait (reader too slow or not running)
         // Use a condition variable instead of spin-wait (std::this_thread::yield) to avoid starving the reader on few-core machines.
         std::unique_lock<std::mutex> lock(ring_buffer_->mutex);
-        ring_buffer_->not_full.wait(lock, [&]() {
+        // With a timeout, as the notification can be missed: the reader does not take the mutex, and only notifies if it saw the buffer full
+        while (!ring_buffer_->not_full.wait_for(lock, std::chrono::milliseconds(10), [&]() {
             tail = ring_buffer_->tail.load(std::memory_order_acquire);
             return next_head != tail;
-        });
+        })) {}
     }
 
     Message& msg = ring_buffer_->buffer[head % RING_SIZE];
@@ -221,10 +225,11 @@ void Broker::sendValueToPerformanceBroker(MessageType type, const std::string& i
         // Buffer is full — wait (reader too slow or not running)
         // Use a condition variable instead of spin-wait (std::this_thread::yield) to avoid starting the reader on few-core machines.
         std::unique_lock<std::mutex> lock(ring_buffer_->mutex);
-        ring_buffer_->not_full.wait(lock, [&]() {
+        // With a timeout, as the notification can be missed: the reader does not take the mutex, and only notifies if it saw the buffer full
+        while (!ring_buffer_->not_full.wait_for(lock, std::chrono::milliseconds(10), [&]() {
             tail = ring_buffer_->tail.load(std::memory_order_acquire);
             return next_head != tail;
-        });
+        })) {}
     }
 
     Message& msg = ring_buffer_->buffer[head % RING_SIZE];

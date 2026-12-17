@@ -151,7 +151,7 @@ void Orchestrator::waitUntilNextEvent() {
             continue;
         }
         double next_time = event_queue_->nextTimeStep();
-        double elapsed_time = std::chrono::duration_cast<std::chrono::duration<double>>(steady_clock::now() - real_start_time_).count();
+        double elapsed_time = std::chrono::duration_cast<std::chrono::duration<double>>(steady_clock::now() - real_start_time_.load()).count();
         elapsed_time *= speedup_;
         double waiting_time = (next_time - elapsed_time) / speedup_;
         // std::cout << "Waiting: " << waiting_time << ", next: " << next_time << ", elapsed: " << elapsed_time << std::endl;

@@ -8,6 +8,7 @@ co-simulation of power systems.
 
 // Tests of the ifm-models delay and drop function classes, built on the core interface.
 
+#include "CorruptionFunctions.h"
 #include "StochasticDelayFunctions.h"
 #include "StochasticDropFunctions.h"
 
@@ -128,6 +129,17 @@ TEST(DelayFunctions, PolymorphicSerialisationContinuesTheSameTrajectory) {
         delay->apply(a);
         copy->apply(b);
         ASSERT_DOUBLE_EQ(a.time_received, b.time_received) << i;
+    }
+}
+
+TEST(CorruptionFunctions, EveryTypeSerialisesThroughTheBaseClass) {
+    const std::pair<double, double> noise{-1, 1};
+    for (std::shared_ptr<CorruptionFunction> corruption : std::initializer_list<std::shared_ptr<CorruptionFunction>>{
+            std::make_shared<NoCorruption>(1, 1), std::make_shared<RandomNoiseMeasurementCorruption>(1, 1, noise),
+            std::make_shared<RandomNoiseControlCorruption>(1, 1, noise), std::make_shared<ZeroOutMeasurementCorruption>(1, 1, 5),
+            std::make_shared<ShiftMeasurementCorruption>(1, 1, 5), std::make_shared<InvertControlCorruption>(1, 1)}) {
+        const std::string dump = saveToString(corruption);
+        EXPECT_EQ(saveToString(loadFromString<std::shared_ptr<CorruptionFunction>>(dump)), dump);
     }
 }
 
