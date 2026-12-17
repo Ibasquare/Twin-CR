@@ -350,7 +350,7 @@ bad-data check of that receiver:
 | `action` | `"flag"` | what is done with a rejected value (below) |
 | `kinds` | analogue, status | the kinds judged, as for the integrity functions; `control` judges the commands |
 | `signals`, `topics`, `share`, `selection_seed` | every signal | as for the integrity functions; `share` judges a share of the signals, chosen as an integrity function with the same `selection_seed` chooses them |
-| `max_signals` | 65536 | signals for which a last accepted value is kept (below) |
+| `max_signals` | 65536 | signals for which a reference is kept (below) |
 
 The check has no time window: it judges from the moment it takes effect until it is replaced. The general
 interrogation is never judged.
@@ -420,10 +420,13 @@ contingencies only leaves the check as it is, with its counters and its last val
 
 State. The state of the element lists the check among its `corruption_functions`: `type` (`plausibility_check`), the
 `description` as given, `judged`, `accepted`, `rejected`, `rejected_by` (`finite`, `quality`, `range`, `rate`),
-`not_flagged`, `over_max_signals` and, when a last value is kept per signal, `signals` (how many). A last accepted
-value and its time are kept per signal only when the rate is tested or the action is `"hold_last"`, for at most
-`max_signals` signals; the messages of the signals beyond are not judged, and counted under `over_max_signals`. The
-check draws no random number; its counters and last values are part of a dump.
+`not_flagged`, `over_max_signals` and, when the rate is tested or the action is `"hold_last"`, `signals` (how many
+references are kept). A reference (the last accepted value and its time) is kept per signal only where the check uses
+it: for a value that is not a state when the rate is tested, for every signal judged with `"hold_last"`. A command and
+a measurement with the same identifier have a reference each. At most `max_signals` references are kept; a message of
+a signal beyond is judged on finite, validity and range, without a reference (no rate; `"hold_last"` acts as
+`"flag"`), and counted under `over_max_signals`. The check draws no random number; its counters and references are
+part of a dump.
 
 Cost. A message that is not selected costs the test of its kind, then of its topic and its identifier, in that order;
 a check with `kinds` that do not include the message costs nothing more than the call. A check with a range only

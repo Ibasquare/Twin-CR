@@ -69,16 +69,17 @@ void PlausibilityCheckFunction::judge(InformationReceived& info, bool is_control
     uint64_t hash = 0;
     bool hashed = false;
     if (selects_by_text_ && !integrity::selectedByText(info, topic_patterns_, signal_patterns_, listed_hashes_, listed_lengths_, hash, hashed)) return;
+    const bool is_state = kind == integrity::kStatus || std::holds_alternative<bool>(info.value.value);
+    // An entry of the table only where the check uses one: the rate (not tested on a state) or "hold_last"
+    const bool needs_entry = action_ == Action::HoldLast || (check_.testsRate() && !is_state);
     integrity::SignalState* signal = nullptr;
-    if (keeps_signals_ || share_threshold_ != std::numeric_limits<uint64_t>::max()) {
+    if (needs_entry || share_threshold_ != std::numeric_limits<uint64_t>::max()) {
         if (!hashed) hash = integrity::hashIdentifier(info.id);
         if (!integrity::inShare(hash, selection_seed_, share_threshold_)) return;
-        if (keeps_signals_) {
-            signal = integrity::stateOf(signals_, index_, max_signals_, hash);
-            if (!signal) {
-                over_capacity_++;
-                return;
-            }
+        if (needs_entry) {
+            // A command and a measurement with the same identifier have their own reference
+            signal = integrity::stateOf(signals_, index_, max_signals_, is_control ? hash ^ kCommandMix : hash);
+            if (!signal) over_capacity_++;  // beyond the table: judged without a reference
         }
     }
     judged_++;
@@ -86,7 +87,7 @@ void PlausibilityCheckFunction::judge(InformationReceived& info, bool is_control
     const double t = info.time_received;
     Observation o;
     o.value = info.value.to_double();
-    o.is_state = kind == integrity::kStatus || std::holds_alternative<bool>(info.value.value);
+    o.is_state = is_state;
     o.invalid_quality = info.tase2_data && info.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID;
     if (signal && signal->has_last) {
         o.has_last = true;

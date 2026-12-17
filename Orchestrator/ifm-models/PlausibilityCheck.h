@@ -61,9 +61,11 @@ co-simulation of power systems.
  *                good value" is what this models. A command has no last value to repeat: refused with kind "control".
  *
  * State: the description as given; "judged", "accepted", "rejected", "rejected_by" (finite, quality, range, rate),
- * "not_flagged", "over_max_signals" and, when a state is kept per signal, "signals". A state per signal (the last
- * accepted value and its time) is kept only when the rate is tested or the action is "hold_last", for at most
- * 'max_signals' signals (default 65536); the messages of the signals beyond are not judged and are counted under
+ * "not_flagged", "over_max_signals" and, when a state can be kept per signal, "signals". A state per signal (the
+ * reference: the last accepted value and its time) is kept only where the check uses it: for a value that is not a
+ * state when the rate is tested, for every signal judged with "hold_last". A command and a measurement with the same
+ * identifier have a state each. At most 'max_signals' states are kept (default 65536); a message of a signal beyond
+ * is judged on finite, quality and range, without a reference (no rate, "hold_last" as "flag"), and counted under
  * "over_max_signals". Everything is part of the dump. The function draws no random number.
  */
 namespace ifm {
@@ -113,6 +115,7 @@ class PlausibilityCheckFunction: public CorruptionFunction {
 
         static constexpr const char* kOwner = "Corruption function 'plausibility_check'";
         enum Criterion { kFinite = 0, kQuality = 1, kRange = 2, kRate = 3 };
+        static constexpr uint64_t kCommandMix = 0x9e3779b97f4a7c15ULL;  // mixed into the key of a command in the table
 
         uint64_t rejected() const { return rejected_by_[0] + rejected_by_[1] + rejected_by_[2] + rejected_by_[3]; }
 
@@ -141,7 +144,7 @@ class PlausibilityCheckFunction: public CorruptionFunction {
         uint64_t share_threshold_ = std::numeric_limits<uint64_t>::max();
         uint64_t selection_seed_ = 0;
 
-        bool keeps_signals_ = false;  // the rate is tested or the action is hold_last
+        bool keeps_signals_ = false;  // the rate is tested or the action is hold_last: a table of signals can be used
         uint32_t max_signals_ = 65536;
         std::vector<integrity::SignalState> signals_;  // last accepted value and its time, per signal
         std::vector<uint32_t> index_;                  // open-addressing table over signals_ (not part of the dump)

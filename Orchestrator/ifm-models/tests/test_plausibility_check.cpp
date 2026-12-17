@@ -411,14 +411,28 @@ TEST(PlausibilityCheckFunction, SeveralChecksOnOneElementInTheOrderOfTheList) {
 }
 
 TEST(PlausibilityCheckFunction, TheTableOfSignalsIsBoundedAndKeptOnlyWhenNeeded) {
-    auto f = make(check({{"max_rate", 1.0}}, {{"max_signals", 2}}));
+    auto f = make(check({{"max", 100}, {"max_rate", 1.0}}, {{"max_signals", 2}}));
     for (const char* id : {"A", "B", "C", "C"}) pass(*f, id, 0.0, 0.0);
     EXPECT_TRUE(pass(*f, "A", 50.0, 1.0).invalid);
-    EXPECT_FALSE(pass(*f, "C", 50.0, 1.0).invalid);  // not followed: not judged
-    json s = f->state(2.0);
+    // A signal beyond the table is judged on finite, quality and range, not on the rate
+    EXPECT_FALSE(pass(*f, "C", 50.0, 1.0).invalid);
+    EXPECT_TRUE(pass(*f, "C", 500.0, 2.0).invalid);
+    EXPECT_TRUE(pass(*f, "C", kNaN, 3.0).invalid);
+    json s = f->state(4.0);
     EXPECT_EQ(count(s, "signals"), 2);
-    EXPECT_EQ(count(s, "over_max_signals"), 3);
-    EXPECT_EQ(count(s, "judged"), 3);
+    EXPECT_EQ(count(s, "over_max_signals"), 5);
+    EXPECT_EQ(count(s, "judged"), 8);
+    EXPECT_EQ(rejectedBy(s, "range"), 1);
+    EXPECT_EQ(rejectedBy(s, "finite"), 1);
+    EXPECT_EQ(rejectedBy(s, "rate"), 1);
+    // Beyond the table, "hold_last" has no last value: a rejected value is flagged and keeps its own value
+    auto hold = make(check({{"max", 100}}, {{"action", "hold_last"}, {"max_signals", 1}}));
+    pass(*hold, "A", 5.0, 0.0);
+    pass(*hold, "B", 5.0, 0.0);
+    const Out out = pass(*hold, "B", 500.0, 1.0);
+    EXPECT_EQ(out.value, 500.0);
+    EXPECT_TRUE(out.invalid);
+    EXPECT_EQ(count(hold->state(2.0), "over_max_signals"), 2);
     // A range with "count" or "flag" keeps nothing per signal
     for (const char* action : {"count", "flag"}) {
         auto range = make(check({{"max", 10}}, {{"max_signals", 1}, {"action", action}}));
@@ -429,9 +443,41 @@ TEST(PlausibilityCheckFunction, TheTableOfSignalsIsBoundedAndKeptOnlyWhenNeeded)
         EXPECT_EQ(count(s, "rejected"), 3) << action;
     }
     // hold_last keeps the last accepted value of each signal
-    auto hold = make(check({{"max", 10}}, {{"action", "hold_last"}}));
-    pass(*hold, "A", 5.0, 0.0);
-    EXPECT_EQ(count(hold->state(1.0), "signals"), 1);
+    auto keep = make(check({{"max", 10}}, {{"action", "hold_last"}}));
+    pass(*keep, "A", 5.0, 0.0);
+    EXPECT_EQ(count(keep->state(1.0), "signals"), 1);
+}
+
+TEST(PlausibilityCheckFunction, AStateTakesNoEntryWhenOnlyTheRateWouldNeedOne) {
+    // The rate is not tested on a state: with a rate and "flag", states take no entry of the table
+    auto f = make(check({{"min", 0}, {"max", 300}, {"max_rate", 1.0}}, {{"max_signals", 2}}));
+    EXPECT_FALSE(pass(*f, "BRK1", Value(1), 0.0, tagged(TS)).invalid);
+    EXPECT_FALSE(pass(*f, "BRK2", Value(1), 0.0, tagged(TS)).invalid);
+    EXPECT_FALSE(pass(*f, "ON", Value(true), 0.0).invalid);  // a boolean is a state too
+    EXPECT_TRUE(pass(*f, "U", 9999.0, 0.0).invalid);
+    EXPECT_FALSE(pass(*f, "U", 100.0, 1.0).invalid);
+    EXPECT_TRUE(pass(*f, "U", 150.0, 2.0).invalid);  // the rate, from 100 at 1
+    const json s = f->state(3.0);
+    EXPECT_EQ(count(s, "signals"), 1);
+    EXPECT_EQ(count(s, "over_max_signals"), 0);
+    // With "hold_last" a state takes an entry: its last accepted value is delivered in place of a rejected one
+    auto hold = make(check({{"min", 1}, {"max", 2}, {"max_rate", 1.0}}, {{"action", "hold_last"}, {"kinds", {"status"}}}));
+    pass(*hold, "BRK1", Value(2), 0.0, tagged(TS));
+    EXPECT_EQ(pass(*hold, "BRK1", Value(3), 1.0, tagged(TS)).value, 2.0);
+    EXPECT_EQ(count(hold->state(2.0), "signals"), 1);
+}
+
+TEST(PlausibilityCheckFunction, ACommandAndAMeasurementWithTheSameIdentifierHaveTheirOwnReference) {
+    auto f = make(check({{"max_rate", 1.0}}, {{"kinds", {"analogue", "control"}}}));
+    pass(*f, "P1", 100.0, 0.0);
+    auto c = control("P1", 500.0, 10.0, tagged(TM));  // a set-point named like the measurement: its first value
+    f->apply(c);
+    EXPECT_EQ(c.tase2_data->validity, tase2::QUALITY_VALIDITY_GOOD);
+    EXPECT_FALSE(pass(*f, "P1", 101.0, 11.0).invalid);  // from 100 at 0, not from the command
+    auto c2 = control("P1", 500.5, 11.0, tagged(TM));
+    f->apply(c2);
+    EXPECT_EQ(c2.tase2_data->validity, tase2::QUALITY_VALIDITY_GOOD);
+    EXPECT_EQ(count(f->state(12.0), "signals"), 2);
 }
 
 TEST(PlausibilityCheckFunction, AMessageOlderThanTheReferenceIsJudgedAgainstItAndNeverReplacesIt) {
