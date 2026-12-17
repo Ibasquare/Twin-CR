@@ -20,8 +20,10 @@ from pathlib import Path
 
 # Communication nodes between the substations (RTU) and the SCADA: type, number of nodes of the previous level per node
 UPPER_LEVELS = [("GATEWAY", 5), ("ARP", 10), ("SWGW", 5), ("HUB", 5)]
-# Functions of all the links, for --ifm. Both have the same mean delay. "stochastic" uses the functions of
-# docs/orchestrator/ifm_stochastic_processes.md, with about 2 % of the messages lost over the 5 links
+# Functions of all the links, for --ifm. All have about the same mean delay. "stochastic" uses the functions of
+# docs/orchestrator/ifm_stochastic_processes.md, with about 2 % of the messages lost over the 5 links. "queue" is that of
+# docs/orchestrator/ifm_queueing.md: the same rate on all the links, high enough for the last ones, which carry half of the
+# values each (about 25 Mbit/s with the default options, and all the curves of the first step at once: 0.13 s of work)
 IFM_FUNCTIONS = {
     "fixed": {"delay_function": {"type": "fixed", "delay": 0.1}},
     "stochastic": {
@@ -29,6 +31,8 @@ IFM_FUNCTIONS = {
         "drop_function": {"type": "gilbert_elliott", "mean_good_duration": 600, "mean_bad_duration": 2,
                           "p_loss_good": 0.0, "p_loss_bad": 1.0},
     },
+    "queue": {"delay_function": {"type": "queue", "link_rate_bps": 1e9, "message_size_bytes": 64, "propagation_delay": 0.1,
+                                 "max_backlog_seconds": 1}},
 }
 SWITCHES_PER_ALARM = 4
 NAMESPACE = "http://www.rte-france.com/dynawo"

@@ -19,6 +19,7 @@ mise run bench_orchestrator                    # build, then run as fast as poss
 mise run bench_orchestrator --real-time        # check that the simulation follows real time
 mise run bench_orchestrator --change-rate 1    # worst case: all values published at each step
 mise run bench_orchestrator --ifm stochastic   # lognormal delays and bursty losses on all the communication links
+mise run bench_orchestrator --ifm queue        # queues with a finite buffer on all the communication links
 ```
 
 The synthetic case has:
