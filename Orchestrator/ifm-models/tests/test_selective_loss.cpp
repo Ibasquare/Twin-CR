@@ -583,7 +583,9 @@ TEST(Selective, DumpAndRestoreKeepTheDestinationsAndWhatTheShareIsTakenOver) {
         const std::string substation = "substation_" + std::to_string(k);
         const bool first = losesCommandTo(*f, substation);
         ASSERT_EQ(losesCommandTo(*restored, substation), first) << substation;
-        if (substation.rfind("substation_1", 0) != 0) ASSERT_FALSE(first) << substation;
+        if (substation.rfind("substation_1", 0) != 0) {
+            ASSERT_FALSE(first) << substation;
+        }
         lost += first ? 1 : 0;
     }
     EXPECT_GT(lost, 20);   // of the 111 substations whose name starts so, about half

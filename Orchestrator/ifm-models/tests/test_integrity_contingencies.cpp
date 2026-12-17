@@ -308,7 +308,9 @@ TEST(IntegrityPattern, ClearActsAtOnceAndTakesNoParameter) {
         EXPECT_NE(what.find("Pattern 'clear': unknown parameter '" + key + "'"), std::string::npos) << what;
         EXPECT_NE(what.find("takes no parameter"), std::string::npos) << what;
         for (const char* other : {"delay", "duration", "signals", "topics", "kinds", "share", "selection_seed", "max_signals", "credibility", "plausibility"}) {
-            if (key != other) EXPECT_EQ(what.find(other), std::string::npos) << "names '" << other << "': " << what;
+            if (key != other) {
+                EXPECT_EQ(what.find(other), std::string::npos) << "names '" << other << "': " << what;
+            }
         }
     }
     // The same when the command is only checked
