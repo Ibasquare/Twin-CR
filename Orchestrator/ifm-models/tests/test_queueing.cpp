@@ -3030,7 +3030,13 @@ std::vector<Outcome> runQueue(const json& description, uint64_t seed, const std:
     size_t next_command = 0;
     for (size_t i = 0; i < arrivals.size(); i++) {
         const double sent = arrivals[i].sent;
-        for (int guard = 0; owner == Owner::OnTime && q->nextRelease() <= sent && guard < 1000; guard++) collect(q->nextRelease());
+        for (int guard = 0; owner == Owner::OnTime && q->nextRelease() <= sent && guard < 1000; guard++) {
+            // Nothing leaves before the end of the pause it waits for, not even just before it
+            released.clear();
+            q->release(std::nextafter(q->nextRelease(), -std::numeric_limits<double>::infinity()), released);
+            EXPECT_TRUE(released.empty()) << "released before the end of its pause";
+            collect(q->nextRelease());
+        }
         for (; next_command < commands.size() && commands[next_command].at <= sent; next_command++) {
             json command = commands[next_command].command;
             const double at = commands[next_command].at;

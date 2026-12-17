@@ -1322,6 +1322,7 @@ TEST_F(HeldMessages, WhatIsHeldLeavesOnTheSimulationThreadWhateverTheThreadOfThe
     std::thread other([this] { command({{"delay_function", kClear}}); });
     other.join();
     EXPECT_TRUE(received().empty());
+    EXPECT_EQ(held(), 5u);  // not let go by the thread of the command
     at(15.5);
     expectSame(received(), fiveFrom(15.0));
     ASSERT_EQ(threads.size(), 5u);
