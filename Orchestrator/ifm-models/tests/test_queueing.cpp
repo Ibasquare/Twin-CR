@@ -3810,6 +3810,98 @@ TEST(QueueHolding, WithAFoldEveryFewMessagesTheQueueIsStillOneThatHadThePausesFr
     sweepOfCommandsThatMoveThePauses(8);
 }
 
+namespace {
+
+/** The times a holding queue gives, folded from 2 entries on and never: each fold checked byte for byte. */
+void foldsChangeNothing(const json& description, const std::vector<Arrival>& arrivals, const std::vector<TimedCommand>& commands,
+                        const std::string& name, bool folds_expected = true, Owner owner = Owner::OnTime) {
+    std::vector<Outcome> once, folded;
+    {
+        Folds never(1u << 30);
+        once = runQueue(description, 3, commands, arrivals, owner);
+    }
+    uint64_t folds = 0;
+    {
+        Folds often(2);
+        folded = runQueue(description, 3, commands, arrivals, owner);
+        folds = QueueDelay::folds_;
+        EXPECT_EQ(QueueDelay::fold_mismatches_, 0u) << name;
+    }
+    if (folds_expected) { EXPECT_GE(folds, 1u) << name; }
+    ASSERT_EQ(once.size(), folded.size());
+    size_t apart = 0;
+    for (size_t i = 0; i < once.size(); i++)
+        if (once[i].lost != folded[i].lost || (!once[i].lost && std::fabs(once[i].time - folded[i].time) > 1e-9)) apart++;
+    EXPECT_EQ(apart, 0u) << name;
+}
+
+}  // namespace
+
+TEST(QueueHolding, AFoldKeepsTheBackgroundOfTheStepThatACommandMayStillChange) {
+    // A flood integrated by steps of 1 s, a stall from 100 to 110, cleared or shortened just after a message. The
+    // backlog is integrated up to one step past the instant asked: a message that arrived less than a step before a
+    // command has its step integrated with the pause the command then ends, and a fold that took it into the copy
+    // would keep that step paused. Folded from 2 entries on or never, the queue gives every message the same time
+    json flood = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 30.0},
+                  {"background_load", 0.5}, {"fluid_step", 1.0}};
+    for (double upstream : {0.0, 0.35}) {
+        std::vector<Arrival> arrivals;
+        for (int i = 0; i < 300; i++) arrivals.push_back({99.0 + 0.1 * i + upstream, 99.0 + 0.1 * i});
+        for (double at : {104.55, 106.05, 107.95}) {
+            const std::string name = "upstream " + std::to_string(upstream) + ", command at " + std::to_string(at);
+            foldsChangeNothing(flood, arrivals, {{100.0, stall(20.0)}, {at, kClearPattern}}, name + ", clear");
+            foldsChangeNothing(flood, arrivals, {{100.0, stall(20.0)}, {at, stall(0.2)}}, name + ", shorter");
+        }
+    }
+}
+
+TEST(QueueHolding, WithoutPropagationDelayAFoldKeepsTheHeldMessagesMovable) {
+    // Without propagation delay, a message that arrives when it is sent has arrived one fluid step later: the copy
+    // takes nearly the whole log, held messages included, which later commands still move. Folded from 2 entries on
+    // or never, the queue gives every message the same time
+    json link = kBusLink;
+    link["max_backlog_seconds"] = 0.71;
+    link["propagation_delay"] = 0.0;
+    std::vector<Arrival> arrivals;
+    for (double t : poissonArrivals(54, static_cast<size_t>(54 * 140 * 1.2), 21))
+        if (t < 140) arrivals.push_back({t, t});
+    foldsChangeNothing(link, arrivals, {{100.0, stall(10.0)}, {104.0, kClearPattern}}, "clear");
+    foldsChangeNothing(link, arrivals, {{100.0, stall(10.0)}, {101.5, stall(15.0)}}, "longer");
+    foldsChangeNothing(link, arrivals, {{100.0, stall(10.0)}, {102.0, stall(20.0)}, {105.0, kClearPattern}}, "longer then clear");
+    foldsChangeNothing(link, arrivals, {{100.0, stall(10.0)}, {102.0, stall(5.0, 2.0)}}, "replaced by a later one");
+}
+
+TEST(QueueHolding, NoFoldWhenTheQueueCouldNotScheduleItsLogAgainTheSameWay) {
+    // A fold is a second pass of the head of the log: it is not made after a message reached the queue without going
+    // through the log (in its steady state, which a message on its way may reach before the pause is over), nor while
+    // the arrivals run more than 'history_window' ahead of the send times (the servers then forget what a second pass
+    // would need). Folded from 2 entries on or never, the queue gives every message the same time. (With a history
+    // shorter than the way of the messages, the queue forgets the pause before its end and gives the held messages
+    // their times for good: they leave at any release, not only at the one it asks for, and are let go here when a
+    // command or the end comes)
+    json steady = kBusLink;
+    steady["propagation_delay"] = 0.002;
+    steady["offered_messages_per_second"] = 54;
+    for (double upstream : {0.3, 1.0, 3.0}) {
+        std::vector<Arrival> arrivals;
+        for (double t : poissonArrivals(54, static_cast<size_t>(54 * 140 * 1.2), 21))
+            if (t < 140) arrivals.push_back({t + upstream, t});
+        for (double at : {104.0, 107.5, 108.5, 109.5, 109.9}) {
+            const std::string when = ", " + std::to_string(upstream) + " s upstream, command at " + std::to_string(at);
+            for (const auto& command : {kClearPattern, stall(0.3), stall(4.0)}) {
+                const std::vector<TimedCommand> commands = {{100.0, stall(10.0)}, {at, command}};
+                foldsChangeNothing(steady, arrivals, commands, "steady state" + when, false);
+                for (double history : {0.1 * upstream, 0.5 * upstream, 0.9 * upstream}) {
+                    json short_history = kBusLink;
+                    short_history["max_backlog_seconds"] = 0.71;
+                    short_history["history_window"] = history;
+                    foldsChangeNothing(short_history, arrivals, commands, "history of " + std::to_string(history) + " s" + when, false, Owner::Late);
+                }
+            }
+        }
+    }
+}
+
 TEST(QueueHolding, AMessageGivenItsTimeBeforeAPauseMovedEarlierLeavesItsWorkWhereTheSecondPassPutsIt) {
     // 10 ms per message. At 10 a stall of 10 s that starts 5 s later (15 to 25). 50 messages A sent at 11 reach the
     // link at 13 and are given 13.01 to 13.50 at once (before the pause). At 12 the stall is replaced by one of 3 s
