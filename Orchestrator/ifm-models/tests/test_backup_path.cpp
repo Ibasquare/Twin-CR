@@ -14,6 +14,7 @@ co-simulation of power systems.
 #include "CommunicationLinks.h"
 #include "FunctionRegistry.h"
 #include "Information.h"
+#include "NetworkGenerator.h"
 #include "NetworkGraph.h"
 #include "Orchestrator.h"
 #include "Tase2.h"
@@ -1256,4 +1257,27 @@ TEST(BackupPathCopies, TheNextChangeFoundOnACopyIsTheChangeOfTheFunction) {
         }
     }
     EXPECT_EQ(changes, 600);
+}
+
+// A network generated with a backup rule loads, and its links fail over to the backup the generator wrote
+TEST_F(BackupPaths, AGeneratedBackupLoadsAndCarries) {
+    json input = kNetwork;
+    input["generator"] = {{"seed", 7},
+                          {"link_profiles", {{{"fromtype", "ROUTER"}, {"totype", "SCADA"}, {"profile", "wan_iccp"},
+                                              {"backup_type", "satellite_vsat"}, {"backup_switchover", 1.5}}}},
+                          {"traffic", {{"sink", "SCADA"}, {"messages_per_second", {{"RTU", 10}}}, {"coupling_step", 1.0}}}};
+    const json config = ifm::generateNetwork(input).config;
+    fresh(config);
+    for (const auto& [a, b] : {std::pair{"ROUTER", "SCADA"}, std::pair{"SCADA", "ROUTER"}}) {
+        const json read_back = graph_->getLinkConfig(a, b);
+        ASSERT_TRUE(read_back.contains("backup")) << a << " -> " << b;
+        EXPECT_EQ(read_back.at("backup").at("switchover"), 1.5);
+        EXPECT_EQ(read_back.at("backup").at("delay_function").at("type"), "queue");
+    }
+    at(1.0);
+    command({{"drop_function", failure(10.0)}});
+    at(3.0);
+    EXPECT_TRUE(backupState().at("carrying"));
+    EXPECT_EQ(backupState().at("carries_from"), 2.5);
+    EXPECT_TRUE(link().isAvailable());
 }

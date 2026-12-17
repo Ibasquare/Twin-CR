@@ -52,6 +52,13 @@ co-simulation of power systems.
  * A link may also carry its own hint: {"from": "S1", "fromtype": "RTU", "to": "A1", "totype": "ARP",
  * "link_type": "satellite_vsat"}. "profile" is accepted as a backward-compatible alias.
  *
+ * A link rule or a link hint may also give the link a backup path: "backup_type" (a link profile) and
+ * "backup_switchover" (seconds). The hint of a link that names a "backup_type" gives its backup; otherwise the rule
+ * that gives its profile does. The backup is drawn from its profile like the link (draws of its own), sized for the
+ * traffic of the link as the link is, and written on both directions as {"backup": {"switchover", "delay_function",
+ * "drop_function"}}; the report gives, for each loaded direction, the utilisation and the mean time of the backup when
+ * it carries that traffic.
+ *
  * A profile (NetworkProfiles.h) is a pair of ordinary function descriptions in which any value may be replaced by a
  * draw: {"draw": "uniform", "min": a, "max": b}, {"draw": "log_uniform", "min": a, "max": b} or
  * {"draw": "choice", "values": [...]}. Each draw is a pure function of (seed, element, parameter): the same seed gives
@@ -284,7 +291,7 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
     };
 
     // The graph
-    struct Link { std::string from, from_type, to, to_type, hint; };
+    struct Link { std::string from, from_type, to, to_type, hint; nlohmann::json backup; };
     std::vector<Link> links;
     std::map<std::string, std::string> node_types;
     std::vector<std::string> node_order;
@@ -295,7 +302,8 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
             throw std::invalid_argument("Link '" + l.at("from").get<std::string>() + "' -> '" + l.at("to").get<std::string>() +
                                         "' has conflicting 'link_type' and 'profile' hints");
         Link link{l.at("from").get<std::string>(), l.at("fromtype").get<std::string>(), l.at("to").get<std::string>(), l.at("totype").get<std::string>(),
-                  link_type.empty() ? profile : link_type};
+                  link_type.empty() ? profile : link_type, nullptr};
+        if (l.contains("backup_type") || l.contains("backup_switchover")) link.backup = l;
         for (const auto& [name, type] : {std::pair{link.from, link.from_type}, std::pair{link.to, link.to_type}}) {
             auto [it, inserted] = node_types.emplace(name, type);
             if (inserted) node_order.push_back(name);
@@ -309,20 +317,39 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
     for (const auto& c : input.value("links_characteristics", json::array())) given_links.insert(c.at("from").get<std::string>() + ">" + c.at("to").get<std::string>());
     for (const auto& c : input.value("nodes_characteristics", json::array())) given_nodes.insert(c.at("node").get<std::string>());
 
-    auto linkProfile = [&](const Link& link) -> std::string {
-        if (!link.hint.empty()) return link.hint;
+    // The rule of 'link_profiles' that applies to a link (by its names first, then by its node types), or null
+    auto linkRule = [&](const Link& link) -> json {
         for (const auto& rule : gen.value("link_profiles", json::array())) {
             if (!rule.contains("from") && !rule.contains("to")) continue;
             const std::string a = rule.at("from").get<std::string>(), b = rule.at("to").get<std::string>();
-            if ((a == link.from && b == link.to) || (a == link.to && b == link.from)) return rule.at("profile").get<std::string>();
+            if ((a == link.from && b == link.to) || (a == link.to && b == link.from)) return rule;
         }
         for (const auto& rule : gen.value("link_profiles", json::array())) {
             if (rule.contains("from") || rule.contains("to")) continue;
             const std::string a = rule.at("fromtype").get<std::string>(), b = rule.at("totype").get<std::string>();
-            if ((a == link.from_type && b == link.to_type) || (a == link.to_type && b == link.from_type))
-                return rule.at("profile").get<std::string>();
+            if ((a == link.from_type && b == link.to_type) || (a == link.to_type && b == link.from_type)) return rule;
         }
+        return nullptr;
+    };
+    auto linkProfile = [&](const Link& link) -> std::string {
+        if (!link.hint.empty()) return link.hint;
+        const json rule = linkRule(link);
+        if (!rule.is_null()) return rule.at("profile").get<std::string>();
         return gen.value("default_link_profile", std::string());
+    };
+    // The backup of a link: its own hint if it names one, else the rule that gives its profile; null if none
+    struct Backup { std::string profile; double switchover = 0.0; };
+    auto linkBackup = [&](const Link& link) -> std::optional<Backup> {
+        json source = link.backup;
+        if (source.is_null() && link.hint.empty()) source = linkRule(link);
+        if (source.is_null() || (!source.contains("backup_type") && !source.contains("backup_switchover"))) return std::nullopt;
+        const std::string where = "Link '" + link.from + "' -> '" + link.to + "': ";
+        if (!source.contains("backup_type") || !source.at("backup_type").is_string())
+            throw std::invalid_argument(where + "'backup_switchover' needs a 'backup_type' (a link profile)");
+        if (!source.contains("backup_switchover") || !source.at("backup_switchover").is_number() ||
+            !std::isfinite(source.at("backup_switchover").get<double>()) || source.at("backup_switchover").get<double>() < 0)
+            throw std::invalid_argument(where + "a 'backup_type' needs a 'backup_switchover', a finite number of seconds, 0 or more");
+        return Backup{source.at("backup_type").get<std::string>(), source.at("backup_switchover").get<double>()};
     };
     auto nodeProfile = [&](const std::string& name) -> std::string {
         const json rules = gen.value("node_profiles", json::array());
@@ -340,23 +367,33 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
     };
 
     // One entry per direction of a link, one per node
-    struct Element { bool is_link; std::string a, b, profile; json functions; double load = 0.0; bool generated = true; };
+    // A link may have a backup: its profile and functions, sized like the link's ('backup' is null otherwise)
+    struct Element { bool is_link; std::string a, b, profile; json functions; double load = 0.0; bool generated = true;
+                     std::string backup_profile; double switchover = 0.0; json backup = nullptr; };
     std::vector<Element> elements;
     std::map<std::string, size_t> element_index;   // "A>B" for a directed link, "@N" for a node
     for (const auto& link : links) {
         const std::string profile = linkProfile(link);
         const json functions = profile.empty() ? json::object() : instantiate(profileNamed(profile), generator::linkKey(link.from, link.to));
+        const std::optional<Backup> backup = linkBackup(link);
+        // Draws of its own, so that a backup changes nothing in the draws of the link
+        const json backup_functions = backup ? instantiate(profileNamed(backup->profile), "backup:" + generator::linkKey(link.from, link.to)) : json(nullptr);
         for (const auto& [a, b] : {std::pair{link.from, link.to}, std::pair{link.to, link.from}}) {
             if (element_index.contains(a + ">" + b)) throw std::invalid_argument("Link between '" + a + "' and '" + b + "' is listed twice");
             element_index[a + ">" + b] = elements.size();
-            elements.push_back(Element{true, a, b, profile, functions});
+            elements.push_back(Element{true, a, b, profile, functions, 0.0, true, "", 0.0, nullptr});
             if (given_links.contains(a + ">" + b) || profile.empty()) elements.back().generated = false;
+            if (backup && elements.back().generated) {
+                elements.back().backup_profile = backup->profile;
+                elements.back().switchover = backup->switchover;
+                elements.back().backup = backup_functions;
+            }
         }
     }
     for (const auto& name : node_order) {
         const std::string profile = nodeProfile(name);
         element_index["@" + name] = elements.size();
-        elements.push_back(Element{false, name, "", profile, profile.empty() ? json::object() : instantiate(profileNamed(profile), "node:" + name)});
+        elements.push_back(Element{false, name, "", profile, profile.empty() ? json::object() : instantiate(profileNamed(profile), "node:" + name), 0.0, true, "", 0.0, nullptr});
         if (given_nodes.contains(name) || profile.empty()) elements.back().generated = false;
     }
     // Characteristics given in the input are analysed too
@@ -456,29 +493,28 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
         }
         if (routes.empty()) throw std::invalid_argument("Generator traffic: no source (give 'messages_per_second' by node type)");
 
-        // Capacity of the generated elements that would be loaded above max_utilisation, then their buffers
-        for (auto& element : elements) {
-            if (!element.generated || !(element.load > 0) || !element.functions.contains("delay_function")) continue;
-            json& queue = element.functions["delay_function"];
+        // Capacity of the generated elements that would be loaded above max_utilisation, then their buffers; the
+        // backup of a link is sized for the same traffic, by the same rules
+        auto size = [&](json& queue, double load, const std::string& name) {
             // The size the traffic declares is the one the analysis uses for a link that gives none: the queue is told,
             // or it would serve messages of its own default size and not carry the load it is sized for here
             if (traffic.contains("message_size_bytes") && queue.is_object() && queue.contains("link_rate_bps") && !queue.contains("message_size_bytes"))
                 queue["message_size_bytes"] = default_size;
             generator::Service s = generator::serviceOf(queue, default_size);
-            if (!s.known) continue;
-            json change = {{"element", element.is_link ? element.a + " -> " + element.b : element.a}, {"offered_messages_per_second", element.load}};
+            if (!s.known) return;
+            json change = {{"element", name}, {"offered_messages_per_second", load}};
             const size_t unchanged = change.size();
-            if (element.load * s.mean / s.servers > max_utilisation) {
+            if (load * s.mean / s.servers > max_utilisation) {
                 if (s.by_rate) {
-                    const double size = queue.value("message_size_bytes", default_size);
-                    const double rate = generator::roundUpSignificant(element.load * size * 8.0 / (s.servers * max_utilisation), 2);
+                    const double bytes = queue.value("message_size_bytes", default_size);
+                    const double rate = generator::roundUpSignificant(load * bytes * 8.0 / (s.servers * max_utilisation), 2);
                     change["link_rate_bps"] = {{"drawn", queue.at("link_rate_bps")}, {"used", rate}};
                     queue["link_rate_bps"] = rate;
                 } else {
                     json& d = queue["service_time"];
                     const char* key = d.value("type", std::string()) == "fixed" ? "value" : "mean";
                     const double shift = d.contains("shift") && d.at("shift").is_number() ? d.at("shift").get<double>() : 0.0;
-                    const double target = s.servers * max_utilisation / element.load;
+                    const double target = s.servers * max_utilisation / load;
                     if (target <= shift) throw std::invalid_argument("Generator: " + change.at("element").get<std::string>() + " cannot carry its load with the 'shift' of its service time");
                     const double scale = std::pow(10.0, 2 - static_cast<int>(std::floor(std::log10(target - shift))));
                     const double mean = std::floor((target - shift) * scale) / scale;   // rounded down: never above the target
@@ -492,7 +528,7 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
                 // at once, so its buffer has to hold the work of one step (with four standard deviations of that work
                 // when the service time is random, and one message more so that a batch that fills the buffer exactly
                 // is not cut by rounding). A buffer drawn shorter would lose the end of every batch.
-                const double messages = element.load * coupling_step;
+                const double messages = load * coupling_step;
                 const double work = (messages + 1.0 + 4.0 * std::sqrt(messages * s.scv)) * s.mean / s.servers;
                 auto raise = [&queue, &change](const char* key, const json& needed) {
                     if (!queue.contains(key) || !queue.at(key).is_number() || queue.at(key).get<double>() >= needed.get<double>()) return;
@@ -504,6 +540,12 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
                 if (s.by_rate) raise("max_queue_bytes", static_cast<int64_t>(std::ceil((messages + 1.0) * queue.value("message_size_bytes", default_size))));
             }
             if (change.size() > unchanged) adjustments.push_back(change);
+        };
+        for (auto& element : elements) {
+            if (!element.generated || !(element.load > 0)) continue;
+            const std::string name = element.is_link ? element.a + " -> " + element.b : element.a;
+            if (element.functions.contains("delay_function")) size(element.functions["delay_function"], element.load, name);
+            if (!element.backup.is_null() && element.backup.contains("delay_function")) size(element.backup["delay_function"], element.load, name + " (backup)");
         }
 
         // Steady state: every loaded generated queue is told the coupling step, so that it is simulated with spread
@@ -518,16 +560,18 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
                     left_as_given.push_back(element.is_link ? element.a + " -> " + element.b : element.a);
                     continue;
                 }
-                if (!element.functions.contains("delay_function")) continue;
-                json& queue = element.functions["delay_function"];
-                if (!queue.is_object() || queue.value("type", std::string()) != "queue") continue;
-                queue["coupling_step"] = coupling_step;
-                const bool analysed = generator::serviceOf(queue, default_size).known && !queue.contains("service_rate_factor");
-                if (analysed && !queue.contains("background_load") && steady::waitOfQueue(queue, element.load)) {
-                    queue["offered_messages_per_second"] = element.load;
-                    steady_elements++;
-                } else {
-                    simulated_elements++;
+                for (json* functions : {&element.functions, &element.backup}) {
+                    if (!functions->is_object() || !functions->contains("delay_function")) continue;
+                    json& queue = (*functions)["delay_function"];
+                    if (!queue.is_object() || queue.value("type", std::string()) != "queue") continue;
+                    queue["coupling_step"] = coupling_step;
+                    const bool analysed = generator::serviceOf(queue, default_size).known && !queue.contains("service_rate_factor");
+                    if (analysed && !queue.contains("background_load") && steady::waitOfQueue(queue, element.load)) {
+                        queue["offered_messages_per_second"] = element.load;
+                        steady_elements++;
+                    } else {
+                        simulated_elements++;
+                    }
                 }
             }
         }
@@ -539,6 +583,8 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
     for (auto& link : config["links"]) {
         link.erase("profile");
         link.erase("link_type");
+        link.erase("backup_type");
+        link.erase("backup_switchover");
     }
     json link_entries = input.value("links_characteristics", json::array());
     json node_entries = input.value("nodes_characteristics", json::array());
@@ -548,6 +594,12 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
         json entry = element.is_link ? json{{"from", element.a}, {"to", element.b}} : json{{"node", element.a}};
         entry["_profile"] = element.profile;
         for (const auto& [key, value] : element.functions.items()) entry[key] = value;
+        if (!element.backup.is_null()) {
+            json backup = {{"switchover", element.switchover}};
+            for (const auto& [key, value] : element.backup.items()) backup[key] = value;
+            entry["backup"] = backup;
+            used_profiles[element.backup_profile]++;
+        }
         (element.is_link ? link_entries : node_entries).push_back(entry);
         used_profiles[element.profile]++;
     }
@@ -561,7 +613,8 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
     if (with_traffic) {
         json unstable = json::array();
         json unanalysable_elements = json::array();
-        double worst_utilisation = 0.0;
+        double worst_utilisation = 0.0, worst_backup_utilisation = 0.0;
+        size_t backups_analysed = 0;
         std::vector<double> sojourn(elements.size(), 0.0), burst(elements.size(), 0.0);
         std::vector<bool> analysed(elements.size(), false);
         for (size_t e = 0; e < elements.size(); e++) {
@@ -583,6 +636,21 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
                 if (coupling_step > 0) row["one_step_of_batches_seconds"] = burst[e];
             } else {
                 unanalysable_elements.push_back(row.at("element"));
+            }
+            if (!element.backup.is_null()) {
+                // The backup when it carries the traffic of the link
+                json b = {{"profile", element.backup_profile}, {"switchover", element.switchover}};
+                const generator::Service sb = generator::serviceOf(element.backup.value("delay_function", json::object()), default_size);
+                if (sb.known) {
+                    const double utilisation = element.load * sb.mean / sb.servers;
+                    const double mean = generator::meanSojourn(sb, element.load) + sb.propagation;
+                    b["service_seconds"] = sb.mean;
+                    b["utilisation"] = utilisation;
+                    if (std::isfinite(mean)) b["mean_seconds"] = mean;
+                    worst_backup_utilisation = std::max(worst_backup_utilisation, utilisation);
+                    backups_analysed++;
+                }
+                row["backup"] = b;
             }
             report["elements"].push_back(row);
         }
@@ -619,6 +687,7 @@ inline GeneratedNetwork generateNetwork(const nlohmann::json& input, std::option
             report["summary"]["slowest_path_mean_seconds"] = worst;
         }
         if (coupling_step > 0 && analysed_paths == routes.size()) report["summary"]["slowest_path_one_step_of_batches_seconds"] = worst_burst;
+        if (backups_analysed > 0) report["summary"]["highest_backup_utilisation"] = worst_backup_utilisation;
         if (steady_state) {
             report["summary"]["steady_state_elements"] = steady_elements;
             report["summary"]["simulated_elements"] = simulated_elements;

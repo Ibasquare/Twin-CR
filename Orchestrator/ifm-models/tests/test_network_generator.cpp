@@ -656,6 +656,87 @@ TEST(Generator, ARunInSteadyStateReproducesTheReport) {
     }
 }
 
+// A backup path named by a link rule or a link hint: drawn from its own profile, sized for the traffic of the link,
+// written on both directions, reported when it carries the traffic of the link
+json backupGenerator() {
+    json generator = kTypicalHints;
+    generator["link_profiles"][0]["backup_type"] = "radio_narrowband";
+    generator["link_profiles"][0]["backup_switchover"] = 2.5;
+    generator["traffic"] = {{"messages_per_second", {{"RTU", 200}}}, {"max_utilisation", 0.6}, {"coupling_step", 1.0}};
+    return generator;
+}
+
+TEST(Generator, ALinkRuleGivesABackupSizedForTheTrafficOfTheLink) {
+    const auto network = generateNetwork(withGenerator(treeGraph(2, 3), backupGenerator()));
+    for (const auto& [a, b] : {std::pair{"S1_1", "ARP_1"}, std::pair{"ARP_1", "S1_1"}}) {
+        const json& entry = *entryOf(network.config, a, b);
+        ASSERT_TRUE(entry.contains("backup")) << a << " -> " << b;
+        EXPECT_EQ(entry.at("backup").at("switchover"), 2.5);
+        EXPECT_EQ(entry.at("backup").at("delay_function").at("type"), "queue");
+        EXPECT_TRUE(entry.at("backup").contains("drop_function"));
+        // Functions the registries accept
+        EXPECT_NE(makeQueue(entry.at("backup").at("delay_function")), nullptr);
+        EXPECT_NE(makeDrop(entry.at("backup").at("drop_function")), nullptr);
+    }
+    EXPECT_FALSE(entryOf(network.config, "ARP_1", "SCADA")->contains("backup"));   // its rule names no backup
+    // Sized like the link: within the utilisation target when it carries the 200 messages per second of the link
+    std::map<std::string, json> rows;
+    for (const auto& row : network.report.at("elements")) rows[row.at("element").get<std::string>()] = row;
+    const json& backup = rows.at("S1_1 -> ARP_1").at("backup");
+    EXPECT_EQ(backup.at("profile"), "radio_narrowband");
+    EXPECT_LE(backup.at("utilisation").get<double>(), 0.6 + 1e-9);
+    EXPECT_GT(backup.at("utilisation").get<double>(), 0.0);
+    EXPECT_TRUE(backup.contains("mean_seconds"));
+    const double drawn_rate = generateNetwork(withGenerator(treeGraph(2, 3), [] { json g = backupGenerator(); g.erase("traffic"); return g; }()))
+                                  .config.at("links_characteristics")[0].at("backup").at("delay_function").at("link_rate_bps").get<double>();
+    bool backup_adjusted = false;
+    for (const auto& change : network.report.at("adjusted_for_load"))
+        if (change.at("element") == "S1_1 -> ARP_1 (backup)") backup_adjusted = true;
+    EXPECT_TRUE(backup_adjusted) << "a narrowband radio at " << drawn_rate << " bit/s cannot carry 200 messages per second";
+    EXPECT_GT(network.report.at("summary").at("highest_backup_utilisation").get<double>(), 0.0);
+    // The backup profile is counted among the profiles used
+    EXPECT_EQ(network.report.at("profiles").at("radio_narrowband"), 12);
+    // The keys of the generator are not left on the links
+    for (const auto& link : network.config.at("links")) {
+        EXPECT_FALSE(link.contains("backup_type"));
+        EXPECT_FALSE(link.contains("backup_switchover"));
+    }
+}
+
+TEST(Generator, ALinkHintGivesItsOwnBackupAndABackupChangesNoOtherDraw) {
+    json graph = treeGraph(2, 3);
+    graph["links"][0]["link_type"] = "wan_iec104";
+    graph["links"][0]["backup_type"] = "satellite_vsat";
+    graph["links"][0]["backup_switchover"] = 0;
+    const auto with_backup = generateNetwork(withGenerator(graph, kTypicalHints));
+    const auto without = generateNetwork(withGenerator(treeGraph(2, 3), kTypicalHints));
+    const json& entry = *entryOf(with_backup.config, "S1_1", "ARP_1");
+    ASSERT_TRUE(entry.contains("backup"));
+    EXPECT_EQ(entry.at("backup").at("switchover"), 0);
+    EXPECT_EQ(entry.at("_profile"), "wan_iec104");
+    EXPECT_FALSE(entryOf(with_backup.config, "S1_2", "ARP_1")->contains("backup"));
+    // Everything else is as without the backup
+    json stripped = with_backup.config;
+    for (auto& c : stripped.at("links_characteristics")) c.erase("backup");
+    stripped.erase("_generated");
+    json reference = without.config;
+    reference.erase("_generated");
+    EXPECT_EQ(stripped, reference);
+}
+
+TEST(Generator, ABackupIsRefusedWithoutItsSwitchoverOrWithAnUnknownProfile) {
+    json generator = kTypicalHints;
+    generator["link_profiles"][0]["backup_type"] = "radio_narrowband";
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(1, 1), generator)), std::invalid_argument);
+    generator["link_profiles"][0]["backup_switchover"] = -1;
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(1, 1), generator)), std::invalid_argument);
+    generator["link_profiles"][0]["backup_switchover"] = 1;
+    generator["link_profiles"][0]["backup_type"] = "no_such_profile";
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(1, 1), generator)), std::invalid_argument);
+    generator["link_profiles"][0].erase("backup_type");
+    EXPECT_THROW(generateNetwork(withGenerator(treeGraph(1, 1), generator)), std::invalid_argument);
+}
+
 TEST(Generator, RefusesAGraphThatIsNotATreeOrHasNoSource) {
     json graph = treeGraph();
     graph["links"].push_back({{"from", "ARP_1"}, {"fromtype", "ARP"}, {"to", "ARP_2"}, {"totype", "ARP"}});
