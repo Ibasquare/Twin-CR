@@ -120,6 +120,9 @@ IFM_REGISTER_DROP_FUNCTION("combined", kProvider, [](const nlohmann::json& confi
     std::vector<std::shared_ptr<DropFunction>> functions;
     uint64_t index = 0;
     for (const auto& member : config.at("functions")) {
+        // Inside a combined function a pattern could never be cleared
+        if (member.is_object() && member.value("type", std::string()) == "pattern")
+            throw std::invalid_argument("Drop function 'combined': a pattern cannot be one of its 'functions'; send the pattern as the drop function itself");
         ifm::FunctionContext inner(context);
         inner.seed = ifm::splitmix64(context.seed + (++index));
         inner.replaced_drop_function = nullptr;

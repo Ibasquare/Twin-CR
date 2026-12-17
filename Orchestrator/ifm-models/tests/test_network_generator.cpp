@@ -489,6 +489,18 @@ TEST(CombinedDrop, LosesWhenAnyFunctionLosesAndIsAvailableWhenAllAre) {
     EXPECT_THROW(makeDrop({{"type", "combined"}}), std::invalid_argument);
 }
 
+TEST(CombinedDrop, RefusesAPatternAsOneOfItsFunctions) {
+    // A pattern inside a combined function could never be cleared: it is sent on its own, over the function of the element
+    for (const char* name : {"failure", "clear"}) {
+        try {
+            makeDrop({{"type", "combined"}, {"functions", {{{"type", "random"}, {"value", 0.1}}, {{"type", "pattern"}, {"pattern", name}}}}});
+            FAIL() << name << " accepted";
+        } catch (const std::invalid_argument& e) {
+            EXPECT_NE(std::string(e.what()).find("send the pattern as the drop function itself"), std::string::npos) << e.what();
+        }
+    }
+}
+
 TEST(CombinedDrop, DumpAndRestoreContinuesIdentically) {
     const json wan = builtinProfiles().at("wan_iec104").at("drop_function");
     auto a = makeDrop(generator::resolveDraws(wan, 3, "link:A|B", "drop_function"));
