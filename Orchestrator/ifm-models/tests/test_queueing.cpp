@@ -3471,8 +3471,9 @@ std::vector<Arrival> floodAndAfter(int count, double every) {
     return arrivals;
 }
 
+/** A flood of 'intensity' times the capacity of the link from the command on, without a ramp. */
 json flood(double intensity) {
-    return {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", intensity}};
+    return {{"type", "pattern"}, {"pattern", "ddos"}, {"intensity", intensity}, {"ramp", 0.0}};
 }
 
 /**
@@ -3529,6 +3530,47 @@ TEST(QueueHolding, AMessageBehindAFloodMovesWithALongerStallAsFromAQueuePausedTh
     // flood built until then. The reference is the same queue, not holding, stalled for 15 s from the start
     const auto arrivals = floodAndAfter(50, 1.0);
     compareWithReference(arrivals, {{5.0, flood(0.2)}, {10.0, stall(10.0)}, {15.0, stall(10.0)}}, {{5.0, flood(0.2)}, {10.0, stall(15.0)}}, 50);
+}
+
+TEST(QueueHolding, AMessageBehindHeldWorkWaitsForAFloodThatRoseBeforeTheStallWasShortened) {
+    // 10 ms per message, a buffer of 3 s. A flood of half the capacity from 5 (no backlog while the server works), a
+    // stall from 10: at 12 the flood has built 1 s, and 160 messages arrive (1.6 s of work). In the clock of the servers,
+    // which stays at 10 during the stall, they are done at 11 + 0.01 k. N, sent at 12, reaches the link at 15: it met,
+    // as scheduled, 2.5 s of flood (0.5 s per second of stall) and waits behind the 160. At 13 the flood rises to twice
+    // the capacity; at 14 a stall of 0.5 s ends the pause at 14.5. The 160 leave at 4.5 s of pause after their clock
+    // times: 15.5 + 0.01 k. The flood that N meets at 15 has grown to the buffer, 3 s, and the work held ahead of it is
+    // done in the clock of the servers before N's instant plus that flood: N leaves at 15 + 3 + 0.01 = 18.01 (and not
+    // right behind the 160, at 17.11, as the flood it was scheduled with would have it)
+    const json link = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 3.0}};
+    auto q = makeQueue(link);
+    ASSERT_TRUE(q->setHolding(true));
+    json config = link;
+    const auto send = [&](json command, double at) {
+        ASSERT_TRUE(q->reconfigure(command, config, at, true));
+        config = command;
+    };
+    send(flood(0.5), 5.0);
+    send(stall(10.0), 10.0);
+    for (int i = 0; i < 160; i++) {
+        TestInfo info(12.0);
+        ASSERT_TRUE(q->applyWithLoss(info));
+        ASSERT_TRUE(q->wasHeld());
+    }
+    TestInfo n(15.0, 12.0);
+    ASSERT_TRUE(q->applyWithLoss(n));
+    ASSERT_TRUE(q->wasHeld());
+    send(flood(2.0), 13.0);
+    send(stall(0.5), 14.0);
+    std::vector<DelayFunction::Released> released;
+    q->release(14.5, released);
+    ASSERT_EQ(released.size(), 161u);
+    for (const auto& r : released) {
+        if (r.index == 160) {
+            EXPECT_NEAR(r.time_received, 18.01, 1e-9);
+        } else {
+            EXPECT_NEAR(r.time_received, 15.5 + 0.01 * static_cast<double>(r.index + 1), 1e-9) << r.index;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
