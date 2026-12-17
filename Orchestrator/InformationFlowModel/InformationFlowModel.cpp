@@ -101,46 +101,11 @@ template<typename T>
 bool InformationFlowModel::propagateInformation(T& info) {
     // Uncontended except while another thread reads or changes characteristics (Game Master commands and getters)
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    graaf::vertex_id_t sender;
-    graaf::vertex_id_t receiver;
-    bool dropped = false;
-
     if (info.path.size() < 1) {
         throw std::runtime_error("Information routing should contain at least 1 elements: " + std::string(info));
     }
-    // Case: routing with a single element
-    if (info.path.size() == 1) {
-        receiver = info.path.front();
-        dropped = network_graph_->getNode(receiver).apply(info);
-        return dropped;
-    }
-
-    // Case: routing with multiple elements
-    auto it = info.path.begin();
-    sender = *it;
-    it++;
-    do {
-        receiver = *it;
-
-        if (sender == receiver) {
-            it++;
-            continue;
-        }
-
-        dropped = network_graph_->getNode(sender).apply(info);
-        if (dropped)
-            return true;
-
-        dropped = network_graph_->getLink(sender, receiver).apply(info);
-        if (dropped)
-            return true;
-
-        sender = *it;
-        it++;
-    } while (it != info.path.end());
-
-    dropped = network_graph_->getNode(receiver).apply(info);
-    return dropped;
+    // The elements of its path from the start; a message that an element held goes on through the same code
+    return NetworkGraph::propagate<NetworkGraph::From::kStart>(network_graph_, info);
 }
 
 void InformationFlowModel::loadPlugins() {

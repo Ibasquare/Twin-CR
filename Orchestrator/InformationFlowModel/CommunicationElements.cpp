@@ -158,16 +158,24 @@ void CommunicationElement::rescheduleAvailabilityProcess() {
 
 bool CommunicationElement::keepIfHeld(const MeasurementReceived& info) {
     if (!(*delay_function_)->wasHeld()) return 1;  // lost
-    held_.emplace_back(info, false);
+    held_.emplace_back(info, false).hop = positionIn(info.path);
     if ((*delay_function_)->nextRelease() < release_at_) armRelease((*delay_function_)->nextRelease());
     return 1;
 }
 
 bool CommunicationElement::keepIfHeld(const ControlReceived& info) {
     if (!(*delay_function_)->wasHeld()) return 1;  // lost
-    held_.emplace_back(info, true);
+    held_.emplace_back(info, true).hop = positionIn(info.path);
     if ((*delay_function_)->nextRelease() < release_at_) armRelease((*delay_function_)->nextRelease());
     return 1;
+}
+
+uint32_t CommunicationElement::positionIn(const std::vector<graaf::vertex_id_t>& path) const {
+    for (size_t i = 0; i < path.size(); i++) {
+        if (path[i] != vertex_from_) continue;
+        if (!link_ || (i + 1 < path.size() && path[i + 1] == vertex_to_)) return static_cast<uint32_t>(i);
+    }
+    return static_cast<uint32_t>(path.size());  // not on the path: NetworkGraph::carryOn says so
 }
 
 void CommunicationElement::afterDelayChange() {
@@ -279,13 +287,13 @@ void CommunicationElement::carryOn(HeldMessage& m) {
         fill(info);
         for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
         afterRelease(info);
-        graph_->carryOn(*this, info);
+        graph_->carryOn(info, m.hop, link_);
     } else {
         MeasurementReceived info(MeasurementSent(none, m.value, m.time_sent, none, {}, none, std::nullopt), m.time_received);
         fill(info);
         for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
         afterRelease(info);
-        graph_->carryOn(*this, info);
+        graph_->carryOn(info, m.hop, link_);
     }
 }
 

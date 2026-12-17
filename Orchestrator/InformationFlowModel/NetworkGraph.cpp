@@ -372,7 +372,7 @@ void NetworkGraph::addCommunicationNodeToGraph(std::string node_name, std::strin
         throw std::runtime_error("Expected graaf node_id to be incremented one by one for each element");
     }
     node->setSeed(seed_, node_name);
-    node->setGraph(this);
+    node->setGraph(this, node_graph_id, node_graph_id, false);
     graph_fast_node_accesser_.push_back(node);
     node_name_to_id_[node_name] = node_graph_id;
 }
@@ -386,7 +386,7 @@ void NetworkGraph::addCommunicationLinkToGraph(std::string source, std::string d
 
     auto link = std::make_shared<CommunicationLink>(source, destination, channel_type);
     link->setSeed(seed_, link_name);
-    link->setGraph(this);
+    link->setGraph(this, node_name_to_id_[source], node_name_to_id_[destination], true);
     graph_.add_edge(node_name_to_id_[source], node_name_to_id_[destination], link);
     graph_fast_link_accesser_.insert({{node_name_to_id_[source], node_name_to_id_[destination]}, link});
 }
@@ -413,40 +413,21 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
     }
 }
 
-void NetworkGraph::carryOn(const CommunicationElement& element, MeasurementReceived& info) {
-    carryOnAfter(element, info);
+void NetworkGraph::carryOn(MeasurementReceived& info, size_t hop, bool link) {
+    carryOnFrom(info, hop, link);
 }
 
-void NetworkGraph::carryOn(const CommunicationElement& element, ControlReceived& info) {
-    carryOnAfter(element, info);
+void NetworkGraph::carryOn(ControlReceived& info, size_t hop, bool link) {
+    carryOnFrom(info, hop, link);
 }
 
 template <class T>
-void NetworkGraph::carryOnAfter(const CommunicationElement& element, T& info) {
-    // The elements of the path in the order of InformationFlowModel::propagateInformation; those up to 'element' are
-    // behind the message
-    bool after = false;
-    const auto stops = [&](CommunicationElement& next) {
-        if (!after) {
-            after = &next == &element;
-            return false;
-        }
-        return next.apply(info);
-    };
-    const auto& path = info.path;
-    if (path.empty()) return;
-    graaf::vertex_id_t sender = path.front(), receiver = path.front();
-    for (auto it = path.begin() + 1; it != path.end(); ++it) {
-        receiver = *it;
-        if (sender == receiver) continue;
-        if (stops(getNode(sender)) || stops(getLink(sender, receiver))) return;
-        sender = receiver;
-    }
-    if (stops(getNode(receiver))) return;
-    if (!after) {
+void NetworkGraph::carryOnFrom(T& info, size_t hop, bool link) {
+    if (hop + (link ? 1 : 0) >= info.path.size()) {
         spdlog::error("A message held by an element that is not on its path is lost: {}", std::string(info));
         return;
     }
+    if (link ? propagate<From::kAfterLink>(info, hop) : propagate<From::kAfterNode>(info, hop)) return;
     const double time = info.time_received;
     Orchestrator::get().emitLater(std::move(info), time);
 }

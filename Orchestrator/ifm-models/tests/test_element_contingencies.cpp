@@ -186,11 +186,7 @@ class ResentStates : public ElementContingencies {
         template <class Received, class Sent>
         void carry(const Sent& sent) {
             Received received(sent, now());
-            const auto& path = received.path;
-            for (size_t i = 0; i < path.size(); i++) {
-                if (graph_->getNode(path[i]).apply(received)) return;
-                if (i + 1 < path.size() && graph_->getLink(path[i], path[i + 1]).apply(received)) return;
-            }
+            if (graph_->propagate<NetworkGraph::From::kStart>(received)) return;  // the code of the information flow model
             const double time = received.time_received;
             Orchestrator::get().emitLater(std::move(received), time);
         }
@@ -1051,11 +1047,7 @@ class HeldMessages : public ElementContingencies {
         template <class Received, class Sent>
         void carry(const Sent& sent) {
             Received received(sent, now());
-            const auto& path = received.path;
-            for (size_t i = 0; i < path.size(); i++) {
-                if (graph_->getNode(path[i]).apply(received)) return;
-                if (i + 1 < path.size() && graph_->getLink(path[i], path[i + 1]).apply(received)) return;
-            }
+            if (graph_->propagate<NetworkGraph::From::kStart>(received)) return;  // the code of the information flow model
             const double time = received.time_received;
             Orchestrator::get().emitLater(std::move(received), time);
         }

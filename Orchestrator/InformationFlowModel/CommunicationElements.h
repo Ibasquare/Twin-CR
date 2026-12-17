@@ -51,11 +51,12 @@ struct HeldMessage {
     std::vector<graaf::vertex_id_t> path;
     std::string topic;
     std::optional<tase2::Tase2Extension> tase2_data;
-    double time_received = 0.0;
+    double time_received = 0.0;  // when it reached the element while held; when it leaves once its time is given
+    uint32_t hop = 0;            // where the element is on its path (NetworkGraph::carryOn)
 
     template<class Archive>
     void serialize(Archive& ar) {
-        ar(control, id, value, time_sent, destination, path, topic, tase2_data, time_received);
+        ar(control, id, value, time_sent, destination, path, topic, tase2_data, time_received, hop);
     }
 };
 
@@ -194,7 +195,12 @@ class CommunicationElement {
          * that the function holds (the pause of a queue that a command may still end or move) is kept by the element,
          * and goes on along its path from the element, through the graph, when the function gives it its time.
          */
-        void setGraph(NetworkGraph* graph) { graph_ = graph; }
+        void setGraph(NetworkGraph* graph, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link) {
+            graph_ = graph;
+            vertex_from_ = from;
+            vertex_to_ = to;
+            link_ = link;
+        }
 
         /** Messages the element holds. */
         size_t heldMessages() const { return held_.size() + leaving_.size(); }
@@ -266,6 +272,9 @@ class CommunicationElement {
         /** A message leaves the element at its time_received: the corruption functions, the node, then its path. */
         void carryOn(HeldMessage& message);
 
+        /** Where the element is on a path: the index of the node, or of the node the link starts from. */
+        uint32_t positionIn(const std::vector<graaf::vertex_id_t>& path) const;
+
         void notifyObservers();
 
         /** Arm the orchestrator callback for the next transition of the availability process of the drop function. */
@@ -296,6 +305,9 @@ class CommunicationElement {
         std::vector<HeldMessage> leaving_;            // given their time already, leaving at the next release
         uint64_t release_generation_ = 0;             // Invalidates the callback armed for a release
         double release_at_ = std::numeric_limits<double>::infinity();  // time of the callback armed, if any
+        graaf::vertex_id_t vertex_from_ = 0;          // the node, or the two ends of the link (setGraph(), not dumped)
+        graaf::vertex_id_t vertex_to_ = 0;
+        bool link_ = false;
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);
