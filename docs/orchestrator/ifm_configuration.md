@@ -616,10 +616,14 @@ after the command are scheduled as in that queue. A server serves one message at
 leaves before it reaches the element, nor before its own service is done. A loss is decided once, when the message
 reaches the element: a message lost while the buffer was full under the longer stall stays lost after a `clear`, and
 the messages after it then find more room than in a queue that had the short stall from the start. A held message
-that the stall, made longer, puts beyond the buffer is lost then. The queue keeps what it needs for this in a few
-thousand entries at most, whatever the length of the stall; when more than 4096 messages are on their way to the
-element at once (sent but not arrived), it gives up: the held messages get their delivery times for good, a later
-`clear` does not move them, and the state of the queue counts it as `held_given_for_good`. On a queue in steady state
+that the stall, made longer, puts beyond the buffer is lost then. The queue keeps what it needs for this in a log of
+131 072 entries at most (4 MB), whatever the length of the stall. When, at a fold of that log, more than 65 536 of
+its entries are behind a message that has not reached the element yet (sent but not arrived), the queue gives up;
+as a rule of thumb, the entries behind are the messages the element receives per second times the longest delay
+upstream of it (1000 messages per second with 60 s upstream stay under it). On a give-up, the messages held then
+keep the delivery times that the end of the stall as it was then gives them: a later `clear` or command does not
+move them, and the state of the queue counts it as `held_given_for_good`. A message held after the give-up moves
+again. On a queue in steady state
 with messages on their way, what is scheduled again is simulated, where a queue with that stall from the start goes
 back to its steady state at its end: the times then differ by a few milliseconds (by a fraction of a second with
 `coupling_step`). A message that the element did not hold, or has already let go, keeps its delivery time, even
