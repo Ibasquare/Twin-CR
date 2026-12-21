@@ -184,6 +184,33 @@ export function sourcesPage(names: string[], page: number): SourcesPage {
   };
 }
 
+/**
+ * The page a key leads to from `page`, for a slider that stands beside the rows as a scroll bar does: down is
+ * further in the list. Null for a key that is not one of the slider.
+ */
+export function pageAfterKey(key: string, page: number, pages: number): number | null {
+  const last = Math.max(0, pages - 1);
+  const within = (wanted: number) => Math.min(Math.max(0, wanted), last);
+  switch (key) {
+    case "ArrowDown":
+    case "ArrowRight":
+      return within(page + 1);
+    case "ArrowUp":
+    case "ArrowLeft":
+      return within(page - 1);
+    case "PageDown":
+      return within(page + 10);
+    case "PageUp":
+      return within(page - 10);
+    case "Home":
+      return 0;
+    case "End":
+      return last;
+    default:
+      return null;
+  }
+}
+
 /** Whether two requests name the same sources in the same order: the rows of one are then those of the other. */
 export function sameSources(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((name, index) => name === b[index]);

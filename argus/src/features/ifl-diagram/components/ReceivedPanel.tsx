@@ -10,6 +10,7 @@ import { Component, createSignal, For, onCleanup, Show } from "solid-js";
 import { backendPost } from "@/services/backend";
 import { useIflContext } from "../hooks/useIflContext";
 import {
+  pageAfterKey,
   RECEIVED_LIMITS,
   receivedRows,
   rowsInOrder,
@@ -80,7 +81,8 @@ const Strip: Component<{ row: ReceivedRow }> = (props) => (
 /**
  * What the destinations received from the sources on screen over the last minute: the share of the messages
  * received, the delay, and the values that arrived changed. The sources are listed one page at a time, the ends of
- * the network first and by name; a slider moves through the pages. Closed until asked for.
+ * the network first and by name; a slider beside the rows, upright as a scroll bar, moves through the pages. Closed
+ * until asked for.
  */
 export const ReceivedPanel: Component<Props> = (props) => {
   const ctx = useIflContext();
@@ -92,6 +94,7 @@ export const ReceivedPanel: Component<Props> = (props) => {
   const [wanted, setWanted] = createSignal(0);
   const [shown, setShown] = createSignal<SourcesPage>(sourcesPage([], 0));
   let polling: Polling | null = null;
+  let rowsBox: HTMLDivElement | undefined;
 
   /** The page wanted of the nodes now on screen. */
   function pageNow(): SourcesPage | null {
@@ -129,7 +132,16 @@ export const ReceivedPanel: Component<Props> = (props) => {
   function turnTo(page: number) {
     setWanted(page);
     pageNow();
+    if (rowsBox) rowsBox.scrollTop = 0;
     polling?.now();
+  }
+
+  /** The keys of the slider are those of a scroll bar: down is further in the list, whatever the web view does. */
+  function onSliderKey(event: KeyboardEvent) {
+    const page = pageAfterKey(event.key, shown().page, shown().pages);
+    if (page === null) return;
+    event.preventDefault();
+    if (page !== shown().page) turnTo(page);
   }
 
   function toggle() {
@@ -169,54 +181,71 @@ export const ReceivedPanel: Component<Props> = (props) => {
         </Show>
       </button>
       <Show when={open()}>
-        {/* Above the rows and outside their scrolling: the slider stays where it is when the rows change */}
         <Show when={shown().pages > 1}>
-          <label class="flex flex-col gap-1 px-2 pb-1 text-text-muted">
-            <span class="whitespace-nowrap" data-testid="ifl-received-page">
-              Nodes {shown().from} to {shown().to} of the {shown().of} on screen (ends of the network first, by name)
-            </span>
-            <input
-              type="range"
-              class="w-full accent-[#0f9d8f]"
-              min={0}
-              max={shown().pages - 1}
-              step={1}
-              value={shown().page}
-              title="Move through the nodes on screen"
-              aria-valuetext={`Nodes ${shown().from} to ${shown().to} of ${shown().of}`}
-              data-testid="ifl-received-slider"
-              onInput={(event) => turnTo(Number(event.currentTarget.value))}
-            />
-          </label>
+          <p class="px-2 pb-1 text-text-muted whitespace-nowrap" data-testid="ifl-received-page">
+            Nodes {shown().from} to {shown().to} of the {shown().of} on screen (ends of the network first, by name)
+          </p>
         </Show>
-        <div class="px-2 pb-2 space-y-1 max-h-[60vh] overflow-y-auto" classList={{ "opacity-40": stale() }}>
-          <Show when={error()}>
-            {(message) => <p class="text-text-muted break-words max-w-xs">Not available: {message()}</p>}
+        <div class="flex items-stretch gap-2 px-2">
+          {/* With pages the rows have at least the height of a full page of single rows, so that the slider beside
+              them keeps its length from one page to the next; a page with more rows makes the box taller before it
+              scrolls */}
+          <div
+            ref={rowsBox}
+            class="grow space-y-1 overflow-y-auto max-h-[60vh]"
+            classList={{ "opacity-40": stale(), "min-h-[min(30rem,60vh)]": shown().pages > 1 }}
+          >
+            <Show when={error()}>
+              {(message) => <p class="text-text-muted break-words max-w-xs">Not available: {message()}</p>}
+            </Show>
+            <For each={rows()}>
+              {(row) => (
+                <button
+                  class="flex items-center gap-2 w-full text-left hover:bg-[var(--theme-hover)] rounded px-1"
+                  title={`Open the card of ${row.source}`}
+                  onClick={() => ctx.setSelected({ elementType: "node", nodeId: row.source })}
+                >
+                  <span class="w-36 shrink-0 truncate">
+                    {row.source} <span class="text-text-muted">→ {row.destination}</span>
+                  </span>
+                  <Strip row={row} />
+                  <span class="whitespace-nowrap" classList={{ "text-red-500": row.alert }}>{row.text}</span>
+                </button>
+              )}
+            </For>
+            <Show when={!error() && reply() && rows().length === 0 && !stale()}>
+              <p class="text-text-muted">
+                {reply()!.time === null
+                  ? "The simulation has not started."
+                  : shown().pages > 1
+                    ? "None of these nodes sends measurements."
+                    : "No node on screen sends measurements."}
+              </p>
+            </Show>
+          </div>
+          <Show when={shown().pages > 1}>
+            {/* An ordinary slider turned upright, the first page at the top: the web views do not agree on how an
+                upright one is asked for, nor on which end its first value is. Its length is the height of the rows. */}
+            <div class="relative shrink-0 w-4" style={{ "container-type": "size" }}>
+              <input
+                type="range"
+                class="absolute top-0 left-0 h-4 m-0 origin-top-left accent-[#0f9d8f]"
+                style={{ width: "100cqh", transform: "rotate(90deg) translateY(-100%)" }}
+                min={0}
+                max={shown().pages - 1}
+                step={1}
+                value={shown().page}
+                aria-label="Nodes on screen"
+                aria-orientation="vertical"
+                aria-valuetext={`Nodes ${shown().from} to ${shown().to} of ${shown().of}`}
+                data-testid="ifl-received-slider"
+                onInput={(event) => turnTo(Number(event.currentTarget.value))}
+                onKeyDown={onSliderKey}
+              />
+            </div>
           </Show>
-          <For each={rows()}>
-            {(row) => (
-              <button
-                class="flex items-center gap-2 w-full text-left hover:bg-[var(--theme-hover)] rounded px-1"
-                title={`Open the card of ${row.source}`}
-                onClick={() => ctx.setSelected({ elementType: "node", nodeId: row.source })}
-              >
-                <span class="w-36 shrink-0 truncate">
-                  {row.source} <span class="text-text-muted">→ {row.destination}</span>
-                </span>
-                <Strip row={row} />
-                <span class="whitespace-nowrap" classList={{ "text-red-500": row.alert }}>{row.text}</span>
-              </button>
-            )}
-          </For>
-          <Show when={!error() && reply() && rows().length === 0 && !stale()}>
-            <p class="text-text-muted">
-              {reply()!.time === null
-                ? "The simulation has not started."
-                : shown().pages > 1
-                  ? "None of these nodes sends measurements."
-                  : "No node on screen sends measurements."}
-            </p>
-          </Show>
+        </div>
+        <div class="px-2 pb-2">
           <div class="flex items-center gap-3 pt-1 text-text-muted">
             <span>last {RECEIVED_LIMITS.span} s, by second of emission, read every 5 s</span>
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.all }} />all</span>

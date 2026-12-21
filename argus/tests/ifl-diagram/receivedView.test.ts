@@ -8,6 +8,7 @@ co-simulation of power systems.
 
 import { describe, expect, it } from "vitest";
 import {
+  pageAfterKey,
   RECEIVED_LIMITS,
   receivedRows,
   rowsInOrder,
@@ -227,6 +228,45 @@ describe("page of the sources", () => {
 
   it("is empty without a node on screen", () => {
     expect(sourcesPage([], 3)).toEqual({ sources: [], page: 0, pages: 0, from: 0, to: 0, of: 0 });
+  });
+});
+
+describe("keys of the slider, which stands beside the rows as a scroll bar does", () => {
+  it("go further in the list with the down arrow, and back with the up arrow", () => {
+    expect(pageAfterKey("ArrowDown", 3, 10)).toBe(4);
+    expect(pageAfterKey("ArrowUp", 3, 10)).toBe(2);
+  });
+
+  it("go ten pages at a time with the page keys", () => {
+    expect(pageAfterKey("PageDown", 3, 40)).toBe(13);
+    expect(pageAfterKey("PageUp", 13, 40)).toBe(3);
+  });
+
+  it("go to the first and to the last page with Home and End", () => {
+    expect(pageAfterKey("Home", 3, 10)).toBe(0);
+    expect(pageAfterKey("End", 3, 10)).toBe(9);
+  });
+
+  it("stop at the ends of the list", () => {
+    expect(pageAfterKey("ArrowUp", 0, 10)).toBe(0);
+    expect(pageAfterKey("ArrowDown", 9, 10)).toBe(9);
+    expect(pageAfterKey("PageDown", 5, 10)).toBe(9);
+    expect(pageAfterKey("PageUp", 5, 10)).toBe(0);
+  });
+
+  it("take the right and left arrows as the down and up ones", () => {
+    expect(pageAfterKey("ArrowRight", 3, 10)).toBe(4);
+    expect(pageAfterKey("ArrowLeft", 3, 10)).toBe(2);
+  });
+
+  it("stay on the only page there is", () => {
+    expect(pageAfterKey("ArrowDown", 0, 1)).toBe(0);
+    expect(pageAfterKey("End", 0, 0)).toBe(0);
+  });
+
+  it("leave the other keys to the page", () => {
+    expect(pageAfterKey("Tab", 3, 10)).toBeNull();
+    expect(pageAfterKey("a", 3, 10)).toBeNull();
   });
 });
 
