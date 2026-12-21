@@ -20,6 +20,22 @@ use super::error::{Error, Result};
 use super::status::ServerStatus;
 use super::task::Task;
 
+/// Time limit of the HTTP client of a backend: one deadline from the sending of a request until the head of its
+/// answer, then for each read of the body. No limit on the whole request: a stream is a request that lasts as long
+/// as the session, and a limit on the whole request cut every stream when it was reached.
+const READ_LIMIT: Duration = Duration::from_secs(60);
+
+fn backend_client(read_limit: Duration) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(100)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .read_timeout(read_limit)
+        .danger_accept_invalid_certs(true)
+        .dns_resolver(crate::common::utils::localhost_resolver::LocalhostResolver)
+        .no_proxy()
+        .build()
+}
+
 mod private {
     pub trait Sealed {}
 }
@@ -84,14 +100,7 @@ impl Client<Disconnected> {
         self,
         strategy: Arc<dyn HealthStrategy>,
     ) -> Result<Client<Connected>> {
-        let client = reqwest::Client::builder()
-            .pool_max_idle_per_host(100)
-            .pool_idle_timeout(Duration::from_secs(90))
-            .timeout(Duration::from_secs(60))
-            .danger_accept_invalid_certs(true)
-            .dns_resolver(crate::common::utils::localhost_resolver::LocalhostResolver)
-            .no_proxy()
-            .build()
+        let client = backend_client(READ_LIMIT)
             .map_err(|e| Error::from_reqwest(e, self.url().to_string()))?;
 
         let (status_tx, status) = watch::channel(ServerStatus::Connecting);
@@ -372,5 +381,116 @@ impl Client<Connected> {
             raw_rx,
             _marker: PhantomData,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const READ: Duration = Duration::from_secs(1);
+
+    /// What the server does once it has read the request.
+    enum Answer {
+        /// An event stream: `events` events, one every `every`, then the end of the stream or, with
+        /// `then_silent`, nothing more on a connection kept open.
+        Events {
+            events: usize,
+            every: Duration,
+            then_silent: bool,
+        },
+        /// Nothing, on a connection kept open.
+        Nothing,
+    }
+
+    /// A server that takes one request; returns the URL to ask.
+    async fn server(answer: Answer) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/time", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request).await;
+            if let Answer::Events {
+                events,
+                every,
+                then_silent,
+            } = answer
+            {
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+                socket.write_all(head.as_bytes()).await.unwrap();
+                for time in 0..events {
+                    tokio::time::sleep(every).await;
+                    let event = format!("data: {{\"current_time\": {time}}}\n\n");
+                    let chunk = format!("{:X}\r\n{event}\r\n", event.len());
+                    if socket.write_all(chunk.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+                if !then_silent {
+                    let _ = socket.write_all(b"0\r\n\r\n").await;
+                    return;
+                }
+            }
+            // Silent, the connection kept open for longer than any test waits
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        url
+    }
+
+    /// The events read from the stream, and whether it ended by an error.
+    async fn read_events(client: &reqwest::Client, url: &str) -> (usize, bool) {
+        let mut body = client.get(url).send().await.unwrap().bytes_stream();
+        let mut text = String::new();
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(bytes) => text.push_str(&String::from_utf8_lossy(&bytes)),
+                Err(_) => return (text.matches("data:").count(), true),
+            }
+        }
+        (text.matches("data:").count(), false)
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_keeps_sending_lasts_longer_than_the_read_limit() {
+        // 15 events over 1.5 s, read with a limit of 1 s
+        let url = server(Answer::Events {
+            events: 15,
+            every: Duration::from_millis(100),
+            then_silent: false,
+        })
+        .await;
+        let client = backend_client(READ).unwrap();
+
+        assert_eq!(read_events(&client, &url).await, (15, false));
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_goes_silent_is_given_up_at_the_read_limit() {
+        let url = server(Answer::Events {
+            events: 2,
+            every: Duration::from_millis(50),
+            then_silent: true,
+        })
+        .await;
+        let client = backend_client(READ).unwrap();
+
+        let started = Instant::now();
+        assert_eq!(read_events(&client, &url).await, (2, true));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_request_never_answered_fails_at_the_read_limit() {
+        let url = server(Answer::Nothing).await;
+        let client = backend_client(READ).unwrap();
+
+        let started = Instant::now();
+        assert!(client.get(&url).send().await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
