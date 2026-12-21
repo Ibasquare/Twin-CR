@@ -125,24 +125,76 @@ export function receivedRows(reply: ReceivedReply, settle: number = RECEIVED_LIM
   });
 }
 
+const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;
+
 /**
- * The names to ask the back end for: the nodes on screen, those with the fewest links first (measurements come
- * from the ends of the network), within the limit of one request. A node that sends nothing costs nothing and
- * comes back without a row.
+ * The nodes on screen: the ends of the network first (a node with one neighbour, or none: measurements come from
+ * there), then the other nodes; each group by name, the letters whatever their case and a number at its value.
+ * A neighbour counts once, as for the hubs of the diagram: a link may be drawn in both directions.
+ * The back end is asked for one page of them at a time (`sourcesPage`).
  */
-export function sourcesOnScreen(svg: SVGSVGElement): { sources: string[]; onScreen: number } {
-  const degree = new Map<string, number>();
+export function sourcesOnScreen(svg: SVGSVGElement): string[] {
+  const neighbours = new Map<string, Set<string>>();
+  const link = (from: string, to: string) => {
+    const known = neighbours.get(from);
+    if (known) known.add(to);
+    else neighbours.set(from, new Set([to]));
+  };
   svg.querySelectorAll<SVGElement>("line[data-from][data-to]").forEach((line) => {
-    for (const end of [line.dataset.from!, line.dataset.to!]) degree.set(end, (degree.get(end) ?? 0) + 1);
+    link(line.dataset.from!, line.dataset.to!);
+    link(line.dataset.to!, line.dataset.from!);
   });
-  const names: string[] = [];
+  const names = new Set<string>();
   svg.querySelectorAll<SVGElement>("circle[data-node], rect[data-node]").forEach((el) => {
     const name = el.dataset.node;
-    if (name && el.style?.display !== "none" && !names.includes(name)) names.push(name);
+    if (name && el.style?.display !== "none") names.add(name);
   });
-  const ordered = names
-    .map((name, index) => ({ name, index, links: degree.get(name) ?? 0 }))
-    .sort((a, b) => a.links - b.links || a.index - b.index)
-    .map((entry) => entry.name);
-  return { sources: ordered.slice(0, RECEIVED_LIMITS.maxSources), onScreen: names.length };
+  const inside = (name: string) => ((neighbours.get(name)?.size ?? 0) > 1 ? 1 : 0);
+  return [...names].sort((a, b) => inside(a) - inside(b) || byName(a, b));
+}
+
+export interface SourcesPage {
+  /** The names to ask the back end for. */
+  sources: string[];
+  /** The page shown, from 0, and the number of pages. */
+  page: number;
+  pages: number;
+  /** Rank of the first and of the last name of the page, from 1, among the `of` names. */
+  from: number;
+  to: number;
+  of: number;
+}
+
+/**
+ * One page of the names, of the size of one request. A page past the end is the last one: the view may hold fewer
+ * nodes than when the page was chosen. A node that sends nothing costs nothing and comes back without a row.
+ */
+export function sourcesPage(names: string[], page: number): SourcesPage {
+  const size = RECEIVED_LIMITS.maxSources;
+  const pages = Math.ceil(names.length / size);
+  const at = Number.isFinite(page) ? Math.min(Math.max(0, Math.floor(page)), Math.max(0, pages - 1)) : 0;
+  const sources = names.slice(at * size, (at + 1) * size);
+  return {
+    sources,
+    page: at,
+    pages,
+    from: sources.length > 0 ? at * size + 1 : 0,
+    to: at * size + sources.length,
+    of: names.length,
+  };
+}
+
+/** Whether two requests name the same sources in the same order: the rows of one are then those of the other. */
+export function sameSources(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((name, index) => name === b[index]);
+}
+
+/** The rows in the order of the names asked for; the rows of one source keep their order. */
+export function rowsInOrder(rows: ReceivedRow[], sources: string[]): ReceivedRow[] {
+  const rank = new Map(sources.map((name, index) => [name, index]));
+  const of = (row: ReceivedRow) => rank.get(row.source) ?? sources.length;
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => of(a.row) - of(b.row) || a.index - b.index)
+    .map((entry) => entry.row);
 }

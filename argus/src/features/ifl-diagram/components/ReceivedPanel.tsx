@@ -12,10 +12,14 @@ import { useIflContext } from "../hooks/useIflContext";
 import {
   RECEIVED_LIMITS,
   receivedRows,
+  rowsInOrder,
+  sameSources,
   sourcesOnScreen,
+  sourcesPage,
   type ReceivedBar,
   type ReceivedReply,
   type ReceivedRow,
+  type SourcesPage,
 } from "../model/receivedView";
 import { startPolling, type Polling } from "../model/statePolling";
 
@@ -75,33 +79,57 @@ const Strip: Component<{ row: ReceivedRow }> = (props) => (
 
 /**
  * What the destinations received from the sources on screen over the last minute: the share of the messages
- * received, the delay, and the values that arrived changed. Closed until asked for.
+ * received, the delay, and the values that arrived changed. The sources are listed one page at a time, the ends of
+ * the network first and by name; a slider moves through the pages. Closed until asked for.
  */
 export const ReceivedPanel: Component<Props> = (props) => {
   const ctx = useIflContext();
   const [open, setOpen] = createSignal(false);
-  const [reply, setReply] = createSignal<ReceivedReply | null>(null);
+  // The reply with the names it was asked for: the rows follow those names, not the page the slider is on by then
+  const [listed, setListed] = createSignal<{ reply: ReceivedReply; sources: string[] } | null>(null);
+  const reply = () => listed()?.reply ?? null;
   const [error, setError] = createSignal<string | null>(null);
-  const [asked, setAsked] = createSignal({ sources: 0, onScreen: 0 });
+  const [wanted, setWanted] = createSignal(0);
+  const [shown, setShown] = createSignal<SourcesPage>(sourcesPage([], 0));
   let polling: Polling | null = null;
 
-  async function read() {
+  /** The page wanted of the nodes now on screen. */
+  function pageNow(): SourcesPage | null {
     const svg = props.svg();
-    if (!svg) return;
-    const { sources, onScreen } = sourcesOnScreen(svg);
-    setAsked({ sources: sources.length, onScreen });
+    if (!svg) return null;
+    // The page wanted is kept as it is: a view with fewer nodes shows its last page, and the page comes back with
+    // the nodes
+    const current = sourcesPage(sourcesOnScreen(svg), wanted());
+    setShown(current);
+    return current;
+  }
+
+  async function read() {
+    const current = pageNow();
+    if (!current) return;
+    const { sources } = current;
     if (sources.length === 0) {
-      setReply(null);
+      setListed(null);
       return;
     }
     try {
-      setReply(await backendPost<ReceivedReply>("/ifl-received?requester=argus", { sources, span: RECEIVED_LIMITS.span }));
+      const answer = await backendPost<ReceivedReply>("/ifl-received?requester=argus", { sources, span: RECEIVED_LIMITS.span });
+      // The slider moved meanwhile: this answer is of another page, and the reading of the page shown follows
+      if (!sameSources(sources, shown().sources)) return;
+      setListed({ reply: answer, sources });
       setError(null);
     } catch (cause) {
-      setReply(null);
+      setListed(null);
       setError(errorMessage(cause));
       throw cause;
     }
+  }
+
+  /** The slider moved: the place in the list follows at once, the rows (dimmed until then) with the next reading. */
+  function turnTo(page: number) {
+    setWanted(page);
+    pageNow();
+    polling?.now();
   }
 
   function toggle() {
@@ -115,8 +143,13 @@ export const ReceivedPanel: Component<Props> = (props) => {
   onCleanup(() => polling?.());
 
   const rows = () => {
-    const current = reply();
-    return current ? receivedRows(current) : [];
+    const current = listed();
+    return current ? rowsInOrder(receivedRows(current.reply), current.sources) : [];
+  };
+  /** The rows on screen are of another page than the one the slider is on: its reading is on its way. */
+  const stale = () => {
+    const current = listed();
+    return current !== null && !sameSources(current.sources, shown().sources);
   };
 
   return (
@@ -136,7 +169,27 @@ export const ReceivedPanel: Component<Props> = (props) => {
         </Show>
       </button>
       <Show when={open()}>
-        <div class="px-2 pb-2 space-y-1 max-h-[60vh] overflow-y-auto">
+        {/* Above the rows and outside their scrolling: the slider stays where it is when the rows change */}
+        <Show when={shown().pages > 1}>
+          <label class="flex flex-col gap-1 px-2 pb-1 text-text-muted">
+            <span class="whitespace-nowrap" data-testid="ifl-received-page">
+              Nodes {shown().from} to {shown().to} of the {shown().of} on screen (ends of the network first, by name)
+            </span>
+            <input
+              type="range"
+              class="w-full accent-[#0f9d8f]"
+              min={0}
+              max={shown().pages - 1}
+              step={1}
+              value={shown().page}
+              title="Move through the nodes on screen"
+              aria-valuetext={`Nodes ${shown().from} to ${shown().to} of ${shown().of}`}
+              data-testid="ifl-received-slider"
+              onInput={(event) => turnTo(Number(event.currentTarget.value))}
+            />
+          </label>
+        </Show>
+        <div class="px-2 pb-2 space-y-1 max-h-[60vh] overflow-y-auto" classList={{ "opacity-40": stale() }}>
           <Show when={error()}>
             {(message) => <p class="text-text-muted break-words max-w-xs">Not available: {message()}</p>}
           </Show>
@@ -155,9 +208,13 @@ export const ReceivedPanel: Component<Props> = (props) => {
               </button>
             )}
           </For>
-          <Show when={!error() && reply() && rows().length === 0}>
+          <Show when={!error() && reply() && rows().length === 0 && !stale()}>
             <p class="text-text-muted">
-              {reply()!.time === null ? "The simulation has not started." : "No node on screen sends measurements."}
+              {reply()!.time === null
+                ? "The simulation has not started."
+                : shown().pages > 1
+                  ? "None of these nodes sends measurements."
+                  : "No node on screen sends measurements."}
             </p>
           </Show>
           <div class="flex items-center gap-3 pt-1 text-text-muted">
@@ -168,11 +225,6 @@ export const ReceivedPanel: Component<Props> = (props) => {
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.late }} />late (1 s or more)</span>
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-1" style={{ background: COLOURS.changed }} />value changed</span>
           </div>
-          <Show when={asked().onScreen > asked().sources}>
-            <p class="text-text-muted">
-              Asked for {asked().sources} of the {asked().onScreen} nodes on screen: zoom in for the others.
-            </p>
-          </Show>
         </div>
       </Show>
     </div>

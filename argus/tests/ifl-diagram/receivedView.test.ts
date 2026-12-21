@@ -10,8 +10,12 @@ import { describe, expect, it } from "vitest";
 import {
   RECEIVED_LIMITS,
   receivedRows,
+  rowsInOrder,
+  sameSources,
   sourcesOnScreen,
+  sourcesPage,
   type ReceivedReply,
+  type ReceivedRow,
 } from "@/features/ifl-diagram/model/receivedView";
 
 // Read from the database of a 4Bus session at t = 748 s: a stall of 8 s on ARP_1 -> SCADA from t = 737 s
@@ -146,27 +150,106 @@ describe("sources asked for", () => {
     return holder.querySelector("svg")!;
   }
 
-  it("are the nodes on screen, in the order of the diagram", () => {
-    expect(sourcesOnScreen(diagram(["SCADA", "ARP_1", "substation_1"], ["ARP_1"]))).toEqual({
-      sources: ["SCADA", "substation_1"], onScreen: 2,
-    });
+  it("are the nodes on screen, by name whatever the case of the letters", () => {
+    expect(sourcesOnScreen(diagram(["substation_1", "SCADA", "ARP_1", "arp_2"], ["ARP_1"]))).toEqual([
+      "arp_2", "SCADA", "substation_1",
+    ]);
   });
 
-  it("take the nodes with the fewest links first: measurements come from the ends of the network", () => {
+  it("put a number in a name at its value: 2 before 10", () => {
+    expect(sourcesOnScreen(diagram(["n10", "n2", "N1"]))).toEqual(["N1", "n2", "n10"]);
+  });
+
+  it("start with the ends of the network, where measurements come from; then the other nodes, by name too", () => {
     const holder = document.createElement("div");
     holder.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg">
-      <line data-from="ARP_1" data-to="SCADA"/><line data-from="substation_1" data-to="ARP_1"/>
-      <line data-from="substation_2" data-to="ARP_1" style="display: none"/>
-      <circle data-node="SCADA"/><circle data-node="ARP_1"/><circle data-node="substation_1"/>
+      <line data-from="ARP_1" data-to="SCADA"/><line data-from="SCADA" data-to="ARP_2"/>
+      <line data-from="substation_2" data-to="ARP_1"/><line data-from="substation_1" data-to="ARP_1"/>
+      <line data-from="substation_3" data-to="ARP_2" style="display: none"/>
+      <circle data-node="SCADA"/><circle data-node="ARP_2"/><circle data-node="ARP_1"/>
+      <circle data-node="substation_2"/><circle data-node="substation_1"/><circle data-node="alone"/>
     </svg>`;
-    expect(sourcesOnScreen(holder.querySelector("svg")!).sources).toEqual(["SCADA", "substation_1", "ARP_1"]);
+    expect(sourcesOnScreen(holder.querySelector("svg")!)).toEqual([
+      "alone", "substation_1", "substation_2", "ARP_1", "ARP_2", "SCADA",
+    ]);
   });
 
-  it("stop at the limit of one request, and say how many nodes are on screen", () => {
+  it("count a neighbour once, as the diagram does: a link drawn in both directions leaves an end an end", () => {
+    const holder = document.createElement("div");
+    holder.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg">
+      <line data-from="substation_1" data-to="ARP_1"/><line data-from="ARP_1" data-to="substation_1"/>
+      <line data-from="ARP_1" data-to="SCADA"/>
+      <circle data-node="ARP_1"/><circle data-node="substation_1"/>
+    </svg>`;
+    expect(sourcesOnScreen(holder.querySelector("svg")!)).toEqual(["substation_1", "ARP_1"]);
+  });
+
+  it("are all the nodes on screen, also beyond the limit of one request", () => {
     const names = Array.from({ length: 30 }, (_, i) => `n${i}`);
-    const { sources, onScreen } = sourcesOnScreen(diagram(names));
-    expect(sources).toHaveLength(RECEIVED_LIMITS.maxSources);
-    expect(sources[0]).toBe("n0");
-    expect(onScreen).toBe(30);
+    expect(sourcesOnScreen(diagram(names))).toHaveLength(30);
+  });
+
+  it("name a node once, also when it is drawn twice", () => {
+    expect(sourcesOnScreen(diagram(["b", "a", "b"]))).toEqual(["a", "b"]);
+  });
+});
+
+describe("page of the sources", () => {
+  const names = Array.from({ length: 45 }, (_, i) => `n${i + 1}`);
+
+  it("is the first names up to the limit of one request", () => {
+    const page = sourcesPage(names, 0);
+    expect(page.sources).toEqual(names.slice(0, RECEIVED_LIMITS.maxSources));
+    expect(page).toMatchObject({ page: 0, pages: 3, from: 1, to: 20, of: 45 });
+  });
+
+  it("goes on where the page before stopped", () => {
+    expect(sourcesPage(names, 1)).toMatchObject({ sources: names.slice(20, 40), page: 1, from: 21, to: 40 });
+  });
+
+  it("ends with the names left", () => {
+    expect(sourcesPage(names, 2)).toMatchObject({ sources: names.slice(40), page: 2, from: 41, to: 45 });
+  });
+
+  it("falls back on the last page when the view has fewer nodes than before", () => {
+    expect(sourcesPage(names.slice(0, 25), 2)).toMatchObject({ sources: names.slice(20, 25), page: 1, pages: 2 });
+    expect(sourcesPage(names, -1).page).toBe(0);
+  });
+
+  it("takes a page that is not a whole number as the page it lies in, and no number as the first page", () => {
+    expect(sourcesPage(names, 1.7)).toMatchObject({ page: 1, from: 21, to: 40 });
+    expect(sourcesPage(names, Number.NaN)).toMatchObject({ page: 0, from: 1, to: 20 });
+  });
+
+  it("is one page when all the names fit in one request", () => {
+    expect(sourcesPage(names.slice(0, 20), 0)).toMatchObject({ pages: 1, from: 1, to: 20, of: 20 });
+  });
+
+  it("is empty without a node on screen", () => {
+    expect(sourcesPage([], 3)).toEqual({ sources: [], page: 0, pages: 0, from: 0, to: 0, of: 0 });
+  });
+});
+
+describe("rows of another page than the one shown", () => {
+  it("are told by the names they were asked for", () => {
+    expect(sameSources(["a", "b"], ["a", "b"])).toBe(true);
+    expect(sameSources(["a", "b"], ["b", "a"])).toBe(false);
+    expect(sameSources(["a", "b"], ["a"])).toBe(false);
+    expect(sameSources([], [])).toBe(true);
+  });
+});
+
+describe("rows in the order of the names asked for", () => {
+  const row = (source: string, destination: string) => ({ source, destination }) as ReceivedRow;
+
+  it("follow the names, and keep the order of the destinations of one source", () => {
+    const rows = [row("b", "SCADA"), row("A", "ARP_2"), row("A", "SCADA"), row("c", "SCADA")];
+    expect(rowsInOrder(rows, ["A", "b", "c"]).map((r) => `${r.source}>${r.destination}`)).toEqual([
+      "A>ARP_2", "A>SCADA", "b>SCADA", "c>SCADA",
+    ]);
+  });
+
+  it("put a source that was not asked for last", () => {
+    expect(rowsInOrder([row("x", "SCADA"), row("a", "SCADA")], ["a"]).map((r) => r.source)).toEqual(["a", "x"]);
   });
 });
