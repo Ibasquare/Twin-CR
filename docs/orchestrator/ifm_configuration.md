@@ -1070,6 +1070,41 @@ only the nodes with several links are named; with more than 250, a limited numbe
 below, all can be. A label is shown only where it covers no other, the nodes with the most links first: zooming in
 names more of them.
 
+The geographical positions come from the optional file `geo_data` of `[input_files]` in `config.toml`, the one that
+also places the substations on the map of the grid. Without it, or for a network none of its entries names, the
+diagram is laid out from the links alone. Each entry of `features` gives a position, `geo_point_poste`
+(`[latitude, longitude]`), to a substation (`code_poste`), to a node of the diagram (`ifl_node`), or to both, the
+code being then for the map of the grid only:
+
+```json
+{
+  "ifl_node_names": ["{code}", "GW_{code}", "RTU_{code}*"],
+  "features": [
+    {"properties": {"code_poste": "S1", "geo_point_poste": [48.52, 2.25]}},
+    {"properties": {"ifl_node": "ARP_1", "geo_point_poste": [47.90, 1.91]}}
+  ]
+}
+```
+
+A node named by `ifl_node` takes the position of its entry: this is how a node that is not a substation (a
+concentrator, a control centre) is placed, and how any node is placed whatever its name. An entry with a
+`code_poste` alone goes to the node of that substation, looked for under the names of `ifl_node_names` in their
+order: `{code}` stands for the code, and a `*` at the end for any ending, in which case the longest codes are
+served first and the first node in the order of the character codes of the names is taken (a digit before a
+letter, a capital before `_`). An earlier name is tried for all the entries before the next one. A position goes to
+one node and a node takes one position; when a node is named by several entries, or a code given by several entries
+that name no node, the last one counts. A network whose nodes carry the codes of its substations gives
+`["{code}"]`. A list that is empty, or a name without `{code}`, is refused when the back end starts, with a
+message that says so.
+
+`ifl_node_names` is optional. Without it the node of a code is looked for as it was before this key existed: the
+node named `RTU_ICCP_` and the code, otherwise a node whose name starts so, each entry on its own in the order of
+the file; a node named by `ifl_node` takes the position of its entry there too. The diagram of a file that was
+already in use therefore does not change. An entry without a name or
+without a position is left out; the back end logs how many were and, at the first request of the diagram, how many
+nodes the file placed, with a warning when it placed none. The positions are stretched to the frame of the diagram,
+longitude from left to right and latitude from bottom to top.
+
 ### 7.5. When a command is checked
 
 A command sent live is checked when it is received: a wrong one is refused in its reply and changes nothing, at once

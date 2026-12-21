@@ -8,4 +8,12 @@ co-simulation of power systems.
 
 package org.TwinCR.argus_backends.common.core.ifl;
 
-public record GeoFeature(String codePoste, double longitude, double latitude) {}
+/**
+ * A geographical position of the positions file: the node of the diagram it names (or null) and the code of its
+ * substation (or null), one of the two at least.
+ */
+public record GeoFeature(String node, String codePoste, double longitude, double latitude) {
+    public GeoFeature(String codePoste, double longitude, double latitude) {
+        this(null, codePoste, longitude, latitude);
+    }
+}

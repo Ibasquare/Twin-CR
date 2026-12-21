@@ -116,6 +116,79 @@ class InformationFlowModelLayoutTest {
     }
 
     @Test
+    void aPositionGoesToTheNodeNamedAsItsCodeInASmallNetwork() {
+        // A test network: its nodes carry the codes of the positions file, and the file says so
+        Set<Link> links = Set.of(new Link("S1", "ARP_1"), new Link("S2", "ARP_1"), new Link("ARP_1", "SCADA"));
+        List<GeoFeature> geo = List.of(
+            new GeoFeature("S1", -4.0, 42.0), new GeoFeature("S2", 8.0, 51.0),
+            new GeoFeature("SCADA", null, 2.0, 46.5));
+        InformationFlowModelLayout.loadGraph(links, geo, List.of("{code}"), List.of());
+        Map<String, Node> nodes = InformationFlowModelLayout.compute().nodes();
+        assertEquals(50.0, nodes.get("S1").x, 1e-9);
+        assertEquals(750.0, nodes.get("S1").y, 1e-9);
+        assertEquals(1150.0, nodes.get("S2").x, 1e-9);
+        assertEquals(50.0, nodes.get("S2").y, 1e-9);
+        assertEquals(600.0, nodes.get("SCADA").x, 1e-9);
+        assertEquals(400.0, nodes.get("SCADA").y, 1e-9);
+        assertTrue(nodes.get("S1").fixed && nodes.get("S2").fixed && nodes.get("SCADA").fixed);
+        // The node without a position is placed by the layout, inside the canvas
+        Node free = nodes.get("ARP_1");
+        assertTrue(!free.fixed && free.x >= 0 && free.x <= 1200 && free.y >= 0 && free.y <= 800,
+            "ARP_1 at " + free.x + ", " + free.y);
+    }
+
+    @Test
+    void theNamesOfTheNodesCanBeGivenWithThePositions() {
+        Set<Link> links = Set.of(new Link("GW_S1", "SCADA"), new Link("GW_S2", "SCADA"),
+            new Link("RTU_ICCP_S1", "SCADA"));
+        List<GeoFeature> geo = List.of(new GeoFeature("S1", -4.0, 42.0), new GeoFeature("S2", 8.0, 51.0));
+        InformationFlowModelLayout.loadGraph(links, geo, List.of("GW_{code}"), List.of());
+        Map<String, Node> nodes = InformationFlowModelLayout.compute().nodes();
+        assertEquals(50.0, nodes.get("GW_S1").x, 1e-9);
+        assertEquals(1150.0, nodes.get("GW_S2").x, 1e-9);
+        assertTrue(!nodes.get("RTU_ICCP_S1").fixed);
+    }
+
+    @Test
+    void withoutNamesTheNodeOfACodeIsLookedForAsBefore() {
+        // The node named RTU_ICCP_ and the code, otherwise a node whose name starts with it; no other node
+        Set<Link> links = Set.of(new Link("RTU_ICCP_S1", "SCADA"), new Link("RTU_ICCP_S2_P104_M_1", "SCADA"),
+            new Link("S3", "SCADA"));
+        List<GeoFeature> geo = List.of(new GeoFeature("S1", -4.0, 42.0), new GeoFeature("S2", 8.0, 51.0),
+            new GeoFeature("S3", 2.0, 46.5), new GeoFeature("SCADA", null, 2.0, 49.0));
+        InformationFlowModelLayout.loadGraph(links, geo, List.of());
+        Map<String, Node> nodes = InformationFlowModelLayout.compute().nodes();
+        assertEquals(50.0, nodes.get("RTU_ICCP_S1").x, 1e-9);
+        assertEquals(1150.0, nodes.get("RTU_ICCP_S2_P104_M_1").x, 1e-9);
+        assertTrue(!nodes.get("S3").fixed);
+        // A node named by its entry is placed all the same
+        assertTrue(nodes.get("SCADA").fixed);
+        assertEquals(600.0, nodes.get("SCADA").x, 1e-9);
+    }
+
+    @Test
+    void aSelectionIsPlacedByTheSamePositions() {
+        Set<Link> links = Set.of(new Link("RTU_ICCP_S1", "SCADA"), new Link("RTU_ICCP_S2_P104_M_1", "SCADA"),
+            new Link("S3", "SCADA"));
+        List<GeoFeature> geo = List.of(new GeoFeature("S1", -4.0, 42.0), new GeoFeature("S2", 8.0, 51.0),
+            new GeoFeature("S3", 2.0, 46.5));
+        // Without names: the node whose name starts with RTU_ICCP_ and the code, as before
+        InformationFlowModelLayout.loadGraph(links, geo, List.of());
+        Map<String, Node> shown = InformationFlowModelLayout.compute(
+            Optional.of(Set.of("RTU_ICCP_S2_P104_M_1")), 1).nodes();
+        assertEquals(Set.of("RTU_ICCP_S2_P104_M_1", "SCADA"), shown.keySet());
+        assertTrue(shown.get("RTU_ICCP_S2_P104_M_1").fixed && !shown.get("SCADA").fixed);
+        // With names: the node of the names
+        InformationFlowModelLayout.loadGraph(links, geo, List.of("{code}"), List.of());
+        shown = InformationFlowModelLayout.compute(Optional.of(Set.of("S3")), 1).nodes();
+        assertEquals(Set.of("S3", "SCADA"), shown.keySet());
+        assertTrue(shown.get("S3").fixed && !shown.get("SCADA").fixed);
+        // One position on its own stands in the middle of the frame
+        assertEquals(600.0, shown.get("S3").x, 1e-9);
+        assertEquals(400.0, shown.get("S3").y, 1e-9);
+    }
+
+    @Test
     void aNodeSimulatedByAnExternalNetworkSimulatorIsMarked() {
         InformationFlowModelLayout.loadGraph(tree(2, 2), List.of(), List.of("HUB_001"));
         Map<String, Node> nodes = InformationFlowModelLayout.compute().nodes();
