@@ -8,13 +8,14 @@ co-simulation of power systems.
 
 import { describe, expect, it } from "vitest";
 import {
-  pageAfterKey,
   RECEIVED_LIMITS,
   receivedRows,
-  rowsInOrder,
+  rowsBySource,
   sameSources,
   sourcesOnScreen,
-  sourcesPage,
+  sourcesWindow,
+  topRow,
+  worstRow,
   type ReceivedReply,
   type ReceivedRow,
 } from "@/features/ifl-diagram/model/receivedView";
@@ -49,7 +50,7 @@ const REPLY: ReceivedReply = {
   ],
 };
 
-describe("rows of the received panel", () => {
+describe("rows of the nodes panel", () => {
   it("has one row per source and destination, in the order of the reply", () => {
     expect(receivedRows(REPLY).map((row) => [row.source, row.destination])).toEqual([
       ["substation_1", "SCADA"], ["substation_3", "SCADA"],
@@ -195,83 +196,78 @@ describe("sources asked for", () => {
   });
 });
 
-describe("page of the sources", () => {
+describe("names in the list, which scrolls through all the nodes on screen", () => {
   const names = Array.from({ length: 45 }, (_, i) => `n${i + 1}`);
+  const { maxSources, rowsShown } = RECEIVED_LIMITS;
 
-  it("is the first names up to the limit of one request", () => {
-    const page = sourcesPage(names, 0);
-    expect(page.sources).toEqual(names.slice(0, RECEIVED_LIMITS.maxSources));
-    expect(page).toMatchObject({ page: 0, pages: 3, from: 1, to: 20, of: 45 });
+  it("are all the nodes on screen when one request holds them: the list does not scroll", () => {
+    expect(sourcesWindow(names.slice(0, maxSources), 0)).toEqual({
+      sources: names.slice(0, maxSources), first: 0, from: 1, to: maxSources, of: maxSources, scrolls: false,
+    });
   });
 
-  it("goes on where the page before stopped", () => {
-    expect(sourcesPage(names, 1)).toMatchObject({ sources: names.slice(20, 40), page: 1, from: 21, to: 40 });
+  it("are one request of names from the row at the top of the list: those in view and the next ones", () => {
+    const top = sourcesWindow(names, 0);
+    expect(top.sources).toEqual(names.slice(0, maxSources));
+    expect(top).toMatchObject({ first: 0, from: 1, to: rowsShown, of: 45, scrolls: true });
+    expect(rowsShown).toBeLessThan(maxSources);
   });
 
-  it("ends with the names left", () => {
-    expect(sourcesPage(names, 2)).toMatchObject({ sources: names.slice(40), page: 2, from: 41, to: 45 });
+  it("follow the list one row at a time", () => {
+    expect(sourcesWindow(names, 7)).toMatchObject({ sources: names.slice(7, 27), first: 7, from: 8, to: 7 + rowsShown });
   });
 
-  it("falls back on the last page when the view has fewer nodes than before", () => {
-    expect(sourcesPage(names.slice(0, 25), 2)).toMatchObject({ sources: names.slice(20, 25), page: 1, pages: 2 });
-    expect(sourcesPage(names, -1).page).toBe(0);
+  it("are the last names at the end of the list", () => {
+    const end = sourcesWindow(names, 45 - rowsShown);
+    expect(end).toMatchObject({ sources: names.slice(25), first: 25, from: 45 - rowsShown + 1, to: 45 });
   });
 
-  it("takes a page that is not a whole number as the page it lies in, and no number as the first page", () => {
-    expect(sourcesPage(names, 1.7)).toMatchObject({ page: 1, from: 21, to: 40 });
-    expect(sourcesPage(names, Number.NaN)).toMatchObject({ page: 0, from: 1, to: 20 });
+  it("are the last names when the view has fewer nodes than the list was scrolled to", () => {
+    expect(sourcesWindow(names, 400)).toMatchObject({ sources: names.slice(25), first: 25, from: 45 - rowsShown + 1, to: 45 });
   });
 
-  it("is one page when all the names fit in one request", () => {
-    expect(sourcesPage(names.slice(0, 20), 0)).toMatchObject({ pages: 1, from: 1, to: 20, of: 20 });
+  it("count the rows in view as the list is tall, when told", () => {
+    expect(sourcesWindow(names, 3, 10)).toMatchObject({ sources: names.slice(3, 23), from: 4, to: 13 });
+    expect(sourcesWindow(names, 40, 10)).toMatchObject({ sources: names.slice(25), from: 36, to: 45 });
+    // A list taller than one request can fill is read as one request
+    expect(sourcesWindow(names, 3, 30)).toMatchObject({ sources: names.slice(3, 23), from: 4, to: 23 });
+    expect(sourcesWindow(names, 3, 0)).toMatchObject({ from: 4, to: 4 });
   });
 
-  it("is empty without a node on screen", () => {
-    expect(sourcesPage([], 3)).toEqual({ sources: [], page: 0, pages: 0, from: 0, to: 0, of: 0 });
-  });
-});
-
-describe("keys of the slider, which stands beside the rows as a scroll bar does", () => {
-  it("go further in the list with the down arrow, and back with the up arrow", () => {
-    expect(pageAfterKey("ArrowDown", 3, 10)).toBe(4);
-    expect(pageAfterKey("ArrowUp", 3, 10)).toBe(2);
+  it("take a row that is not a whole number as the row it lies in, and no number or a negative one as the first", () => {
+    expect(sourcesWindow(names, 7.9)).toMatchObject({ first: 7, from: 8 });
+    expect(sourcesWindow(names, Number.NaN)).toMatchObject({ first: 0, from: 1 });
+    expect(sourcesWindow(names, -3)).toMatchObject({ first: 0, from: 1 });
   });
 
-  it("go ten pages at a time with the page keys", () => {
-    expect(pageAfterKey("PageDown", 3, 40)).toBe(13);
-    expect(pageAfterKey("PageUp", 13, 40)).toBe(3);
+  it("scroll from one name more than a request holds", () => {
+    const one = names.slice(0, maxSources + 1);
+    expect(sourcesWindow(one, 0)).toMatchObject({ sources: one.slice(0, maxSources), first: 0, from: 1, to: rowsShown, scrolls: true });
+    expect(sourcesWindow(one, 3)).toMatchObject({ sources: one.slice(1), first: 1, from: 4, to: 21 });
   });
 
-  it("go to the first and to the last page with Home and End", () => {
-    expect(pageAfterKey("Home", 3, 10)).toBe(0);
-    expect(pageAfterKey("End", 3, 10)).toBe(9);
-  });
-
-  it("stop at the ends of the list", () => {
-    expect(pageAfterKey("ArrowUp", 0, 10)).toBe(0);
-    expect(pageAfterKey("ArrowDown", 9, 10)).toBe(9);
-    expect(pageAfterKey("PageDown", 5, 10)).toBe(9);
-    expect(pageAfterKey("PageUp", 5, 10)).toBe(0);
-  });
-
-  it("take the right and left arrows as the down and up ones", () => {
-    expect(pageAfterKey("ArrowRight", 3, 10)).toBe(4);
-    expect(pageAfterKey("ArrowLeft", 3, 10)).toBe(2);
-  });
-
-  it("stay on the only page there is", () => {
-    expect(pageAfterKey("ArrowDown", 0, 1)).toBe(0);
-    expect(pageAfterKey("End", 0, 0)).toBe(0);
-  });
-
-  it("leave the other keys to the page", () => {
-    expect(pageAfterKey("Tab", 3, 10)).toBeNull();
-    expect(pageAfterKey("a", 3, 10)).toBeNull();
+  it("are none without a node on screen", () => {
+    expect(sourcesWindow([], 3)).toEqual({ sources: [], first: 0, from: 0, to: 0, of: 0, scrolls: false });
   });
 });
 
-describe("rows of another page than the one shown", () => {
-  it("are told by the names they were asked for", () => {
+describe("row at the top of the list", () => {
+  it("is the one the list is scrolled to, rows being of one height", () => {
+    expect(topRow(0, 24)).toBe(0);
+    expect(topRow(23.9, 24)).toBe(0);
+    expect(topRow(24, 24)).toBe(1);
+    expect(topRow(24 * 3400 + 5, 24)).toBe(3400);
+  });
+
+  it("is the first one when the list is pulled past its top, or when there is nothing to tell", () => {
+    expect(topRow(-12, 24)).toBe(0);
+    expect(topRow(Number.NaN, 24)).toBe(0);
+    expect(topRow(100, 0)).toBe(0);
+  });
+});
+
+describe("names of a reading", () => {
+  it("tell whether the list still shows what was asked for", () => {
     expect(sameSources(["a", "b"], ["a", "b"])).toBe(true);
     expect(sameSources(["a", "b"], ["b", "a"])).toBe(false);
     expect(sameSources(["a", "b"], ["a"])).toBe(false);
@@ -279,17 +275,42 @@ describe("rows of another page than the one shown", () => {
   });
 });
 
-describe("rows in the order of the names asked for", () => {
+describe("rows of each node", () => {
   const row = (source: string, destination: string) => ({ source, destination }) as ReceivedRow;
 
-  it("follow the names, and keep the order of the destinations of one source", () => {
-    const rows = [row("b", "SCADA"), row("A", "ARP_2"), row("A", "SCADA"), row("c", "SCADA")];
-    expect(rowsInOrder(rows, ["A", "b", "c"]).map((r) => `${r.source}>${r.destination}`)).toEqual([
-      "A>ARP_2", "A>SCADA", "b>SCADA", "c>SCADA",
-    ]);
+  it("are those of its destinations, in the order of the reply", () => {
+    const rows = [row("b", "SCADA"), row("A", "ARP_2"), row("A", "SCADA")];
+    const bySource = rowsBySource(rows);
+    expect(bySource.get("A")!.map((r) => r.destination)).toEqual(["ARP_2", "SCADA"]);
+    expect(bySource.get("b")).toEqual([rows[0]]);
   });
 
-  it("put a source that was not asked for last", () => {
-    expect(rowsInOrder([row("x", "SCADA"), row("a", "SCADA")], ["a"]).map((r) => r.source)).toEqual(["a", "x"]);
+  it("are none for a node that sent nothing", () => {
+    expect(rowsBySource([row("a", "SCADA")]).get("c")).toBeUndefined();
+  });
+});
+
+describe("row of a node in the list that scrolls, where each node has one row", () => {
+  const row = (destination: string, sent: number, received: number, changed = 0, maxDelay = 0.05) =>
+    ({ source: "a", destination, summary: { sent, received, changed, maxDelay } }) as ReceivedRow;
+
+  it("is that of its only destination", () => {
+    const only = row("SCADA", 100, 100);
+    expect(worstRow([only])).toBe(only);
+  });
+
+  it("is that of the destination that received the smallest share", () => {
+    const rows = [row("SCADA", 100, 100), row("BACKUP", 100, 40), row("ARP_2", 50, 45)];
+    expect(worstRow(rows).destination).toBe("BACKUP");
+  });
+
+  it("is, for the same share, that of the destination with the most changed values, then the largest delay", () => {
+    expect(worstRow([row("SCADA", 100, 100), row("BACKUP", 100, 100, 3)]).destination).toBe("BACKUP");
+    expect(worstRow([row("SCADA", 100, 100, 0, 0.05), row("BACKUP", 100, 100, 0, 2.5)]).destination).toBe("BACKUP");
+  });
+
+  it("is the first of the reply when the destinations fare alike, also when nothing was sent", () => {
+    expect(worstRow([row("SCADA", 100, 100), row("BACKUP", 100, 100)]).destination).toBe("SCADA");
+    expect(worstRow([row("SCADA", 0, 0), row("BACKUP", 0, 0)]).destination).toBe("SCADA");
   });
 });

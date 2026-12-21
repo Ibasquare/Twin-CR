@@ -1042,21 +1042,23 @@ screen, in at most four commands (2000 elements): beyond that the viewer says fo
 read. The Game Master back end serves these readings on `/get-node-state`, `/get-link-state` and
 `/get-network-state`; the SCADA back end does not, since a state names the contingencies in force.
 
-A state says what an element is doing; the **Received** panel of the diagram, in Game Master mode, says what the
-destinations got. Closed until it is opened, it shows for each node on screen that sends measurements, and for each
-of its destinations, one bar per second of emission over the last 60 simulated seconds: the share of the messages
-of that second received so far, a pale bar when none arrived, another colour when a message took one second or
-more, and a mark above the bar when a value or its validity arrived different from what was sent. The line beside
-it sums the window up without its last two seconds, whose messages may still be on their way: share received,
-largest delay, values changed. A message held by a stalled queue therefore counts as not received until it is
-delivered, then as late. Clicking a line opens the card of the source.
+A state says what an element is doing; the **Nodes** panel of the diagram, in Game Master mode, says what the
+destinations got. Closed until it is opened, it lists the nodes on screen, the ends of the network first, then the
+others, each group by name. For a node that sends measurements, and for each of its destinations, it shows one bar
+per second of emission over the last 60 simulated seconds: the share of the messages of that second received so
+far, a pale bar when none arrived, another colour when a message took one second or more, and a mark above the bar
+when a value or its validity arrived different from what was sent. The line beside it sums the window up without
+its last two seconds, whose messages may still be on their way: share received, largest delay, values changed. A
+message held by a stalled queue therefore counts as not received until it is delivered, then as late. A node that
+sent nothing in the window says so. Clicking a line opens the card of the node.
 
 The panel is read every five seconds while it is open, from the database of the session and not from the model, on
 the `/ifl-received` route of the Game Master back end (`{"sources": [...], "span": 60}`, at most 20 names, a span
 between 10 and 120 s). The back end compares the measurements sent with the measurements received, a message being
 known by its source, its destination, its identifier and its time of emission, in one query bounded to the sources
-and the window asked for. The viewer asks for at most 20 nodes, those with the fewest links first: zoom in to see
-others. A second the database did not record shows as empty. Commands are not in this comparison.
+and the window asked for. When one request does not hold the nodes on screen, the list scrolls through all of them
+and the viewer asks for those in view, again as the list moves. A second the database did not record shows as
+empty. Commands are not in this comparison.
 
 The diagram is laid out by the back end and drawn by the viewer so that a network of several thousand nodes stays
 usable. A node keeps its geographical position when the configuration of the back end gives one. Up to 500 nodes,

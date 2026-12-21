@@ -58,6 +58,8 @@ export interface ReceivedRow {
 export const RECEIVED_LIMITS = {
   /** Largest number of names of one request: the back end refuses more. */
   maxSources: 20,
+  /** Rows of the list in view when it scrolls: fewer than one request holds, so that a row coming into view is read. */
+  rowsShown: 18,
   /** Simulated seconds shown. */
   span: 60,
   /** Last seconds of the window left out of the summary: their messages may still be on their way. */
@@ -131,7 +133,7 @@ const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).c
  * The nodes on screen: the ends of the network first (a node with one neighbour, or none: measurements come from
  * there), then the other nodes; each group by name, the letters whatever their case and a number at its value.
  * A neighbour counts once, as for the hubs of the diagram: a link may be drawn in both directions.
- * The back end is asked for one page of them at a time (`sourcesPage`).
+ * The back end is asked for those the list shows, one request of them at a time (`sourcesWindow`).
  */
 export function sourcesOnScreen(svg: SVGSVGElement): string[] {
   const neighbours = new Map<string, Set<string>>();
@@ -153,75 +155,66 @@ export function sourcesOnScreen(svg: SVGSVGElement): string[] {
   return [...names].sort((a, b) => inside(a) - inside(b) || byName(a, b));
 }
 
-export interface SourcesPage {
-  /** The names to ask the back end for. */
+export interface SourcesWindow {
+  /** The names to ask the back end for, and to draw: the rows in view and the next ones. */
   sources: string[];
-  /** The page shown, from 0, and the number of pages. */
-  page: number;
-  pages: number;
-  /** Rank of the first and of the last name of the page, from 1, among the `of` names. */
+  /** Rank of the first of them among the names, from 0. */
+  first: number;
+  /** Rank of the first and of the last row in view, from 1, among the `of` names. */
   from: number;
   to: number;
   of: number;
+  /** One request does not hold all the names: the list scrolls through them. */
+  scrolls: boolean;
 }
 
 /**
- * One page of the names, of the size of one request. A page past the end is the last one: the view may hold fewer
- * nodes than when the page was chosen. A node that sends nothing costs nothing and comes back without a row.
+ * The names the list shows when the row `top` (from 0) is at its top and `inView` rows fit in it: one request of
+ * names from that row on, the last names at the end of the list. A row past the end is the last one: the view may
+ * hold fewer nodes than when the list was scrolled.
  */
-export function sourcesPage(names: string[], page: number): SourcesPage {
+export function sourcesWindow(names: string[], top: number, inView: number = RECEIVED_LIMITS.rowsShown): SourcesWindow {
   const size = RECEIVED_LIMITS.maxSources;
-  const pages = Math.ceil(names.length / size);
-  const at = Number.isFinite(page) ? Math.min(Math.max(0, Math.floor(page)), Math.max(0, pages - 1)) : 0;
-  const sources = names.slice(at * size, (at + 1) * size);
-  return {
-    sources,
-    page: at,
-    pages,
-    from: sources.length > 0 ? at * size + 1 : 0,
-    to: at * size + sources.length,
-    of: names.length,
-  };
+  const of = names.length;
+  if (of <= size) return { sources: names, first: 0, from: of > 0 ? 1 : 0, to: of, of, scrolls: false };
+  const view = Number.isFinite(inView) ? Math.min(Math.max(1, Math.floor(inView)), size) : RECEIVED_LIMITS.rowsShown;
+  const row = Number.isFinite(top) ? Math.min(Math.max(0, Math.floor(top)), of - view) : 0;
+  const first = Math.min(row, of - size);
+  return { sources: names.slice(first, first + size), first, from: row + 1, to: row + view, of, scrolls: true };
 }
 
-/**
- * The page a key leads to from `page`, for a slider that stands beside the rows as a scroll bar does: down is
- * further in the list. Null for a key that is not one of the slider.
- */
-export function pageAfterKey(key: string, page: number, pages: number): number | null {
-  const last = Math.max(0, pages - 1);
-  const within = (wanted: number) => Math.min(Math.max(0, wanted), last);
-  switch (key) {
-    case "ArrowDown":
-    case "ArrowRight":
-      return within(page + 1);
-    case "ArrowUp":
-    case "ArrowLeft":
-      return within(page - 1);
-    case "PageDown":
-      return within(page + 10);
-    case "PageUp":
-      return within(page - 10);
-    case "Home":
-      return 0;
-    case "End":
-      return last;
-    default:
-      return null;
-  }
+/** The row at the top of a list scrolled by `scrollTop`, its rows being `rowHeight` tall; from 0. */
+export function topRow(scrollTop: number, rowHeight: number): number {
+  if (!Number.isFinite(scrollTop) || !(rowHeight > 0)) return 0;
+  return Math.max(0, Math.floor(scrollTop / rowHeight));
 }
 
-/** Whether two requests name the same sources in the same order: the rows of one are then those of the other. */
+/** Whether two lists name the same sources in the same order. */
 export function sameSources(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((name, index) => name === b[index]);
 }
 
-/** The rows in the order of the names asked for; the rows of one source keep their order. */
-export function rowsInOrder(rows: ReceivedRow[], sources: string[]): ReceivedRow[] {
-  const rank = new Map(sources.map((name, index) => [name, index]));
-  const of = (row: ReceivedRow) => rank.get(row.source) ?? sources.length;
-  return rows
-    .map((row, index) => ({ row, index }))
-    .sort((a, b) => of(a.row) - of(b.row) || a.index - b.index)
-    .map((entry) => entry.row);
+/** The rows of each source, in the order of the reply; a source that sent nothing has none. */
+export function rowsBySource(rows: ReceivedRow[]): Map<string, ReceivedRow[]> {
+  const bySource = new Map<string, ReceivedRow[]>();
+  for (const row of rows) {
+    const known = bySource.get(row.source);
+    if (known) known.push(row);
+    else bySource.set(row.source, [row]);
+  }
+  return bySource;
+}
+
+/**
+ * The row that stands for a node where each node has one row: that of the destination that fares worst, by the share
+ * received, then the values changed, then the largest delay; the first of the reply when they fare alike.
+ * `rows` holds at least one row.
+ */
+export function worstRow(rows: ReceivedRow[]): ReceivedRow {
+  const share = ({ summary }: ReceivedRow) => (summary.sent > 0 ? Math.min(1, summary.received / summary.sent) : 1);
+  return rows.reduce((worst, row) => {
+    const order =
+      share(row) - share(worst) || worst.summary.changed - row.summary.changed || worst.summary.maxDelay - row.summary.maxDelay;
+    return order < 0 ? row : worst;
+  });
 }

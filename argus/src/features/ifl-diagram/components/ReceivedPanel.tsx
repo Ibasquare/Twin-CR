@@ -6,27 +6,29 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { Component, createSignal, For, onCleanup, Show } from "solid-js";
+import { Component, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { backendPost } from "@/services/backend";
 import { useIflContext } from "../hooks/useIflContext";
 import {
-  pageAfterKey,
   RECEIVED_LIMITS,
   receivedRows,
-  rowsInOrder,
+  rowsBySource,
   sameSources,
   sourcesOnScreen,
-  sourcesPage,
+  sourcesWindow,
+  topRow,
+  worstRow,
   type ReceivedBar,
   type ReceivedReply,
   type ReceivedRow,
-  type SourcesPage,
 } from "../model/receivedView";
 import { startPolling, type Polling } from "../model/statePolling";
 
 // The reading costs the database of the session a query on the traffic of the sources shown: it is made every
-// five seconds, and only while the panel is open.
-const TIMES = { everyMs: 5000, afterFailureMs: 10000 };
+// five seconds, and only while the panel is open; while the list is scrolled, at most once in `afterScrollMs`.
+const TIMES = { everyMs: 5000, afterFailureMs: 10000, afterScrollMs: 150 };
+// In a list that scrolls every node takes one row of this height, in pixels: the place of a row tells its node
+const ROW_HEIGHT = 24;
 const BAR_WIDTH = 3;
 const BAR_HEIGHT = 16;
 const COLOURS = { all: "#0f9d8f", part: "#d9722e", none: "#c62828", late: "#e0a800", changed: "#d946ef" };
@@ -78,91 +80,163 @@ const Strip: Component<{ row: ReceivedRow }> = (props) => (
   </svg>
 );
 
+const ROW_CLASS = "flex items-center gap-2 w-full text-left hover:bg-[var(--theme-hover)] rounded px-1";
+
+interface NodeRowsProps {
+  name: string;
+  rows: ReceivedRow[] | undefined;
+  /** A reply named the node. */
+  read: boolean;
+  /** One row for the node, of its destination that fares worst, instead of one row per destination. */
+  single: boolean;
+  onOpen: () => void;
+}
+
 /**
- * What the destinations received from the sources on screen over the last minute: the share of the messages
- * received, the delay, and the values that arrived changed. The sources are listed one page at a time, the ends of
- * the network first and by name; a slider beside the rows, upright as a scroll bar, moves through the pages. Closed
- * until asked for.
+ * The rows of one node: one per destination, or one that says the node sent nothing, or was not read yet. In a list
+ * that scrolls a node has one row, since the place of a row tells its node. A click opens the card of the node; the
+ * rows carry no tooltip, which would cover the next ones under a pointer that rests on the list to scroll it.
+ */
+const NodeRows: Component<NodeRowsProps> = (props) => {
+  const drawn = () => (props.rows && props.single ? [worstRow(props.rows)] : props.rows);
+  const others = () => (props.single && props.rows ? props.rows.length - 1 : 0);
+  return (
+    <Show
+      when={drawn()}
+      fallback={
+        <button class={ROW_CLASS} style={{ height: `${ROW_HEIGHT}px` }} onClick={props.onOpen}>
+          <span class="w-36 shrink-0 truncate">{props.name}</span>
+          <span class="whitespace-nowrap text-text-muted">{props.read ? "nothing sent" : "…"}</span>
+        </button>
+      }
+    >
+      <For each={drawn()}>
+        {(row) => (
+          <button class={ROW_CLASS} style={{ height: `${ROW_HEIGHT}px` }} onClick={props.onOpen}>
+            <span class="w-36 shrink-0 truncate">
+              {row.source} <span class="text-text-muted">→ {row.destination}</span>
+            </span>
+            <Strip row={row} />
+            <span class="whitespace-nowrap" classList={{ "text-red-500": row.alert }}>{row.text}</span>
+            <Show when={others() > 0}>
+              <span class="whitespace-nowrap text-text-muted">(worst of {others() + 1} destinations)</span>
+            </Show>
+          </button>
+        )}
+      </For>
+    </Show>
+  );
+};
+
+/**
+ * The panel "Nodes" of the diagram: the nodes on screen, the ends of the network first and by name, and for each
+ * what its destinations received from it over the last minute: the share of the messages received, the delay, and
+ * the values that arrived changed. When one request does not hold the nodes on screen, the list scrolls through all
+ * of them: only those in view are drawn and read, and a node has one row. Closed until asked for.
  */
 export const ReceivedPanel: Component<Props> = (props) => {
   const ctx = useIflContext();
   const [open, setOpen] = createSignal(false);
-  // The reply with the names it was asked for: the rows follow those names, not the page the slider is on by then
+  // The reply with the names it was asked for: a node is read once a reply names it
   const [listed, setListed] = createSignal<{ reply: ReceivedReply; sources: string[] } | null>(null);
   const reply = () => listed()?.reply ?? null;
   const [error, setError] = createSignal<string | null>(null);
-  const [wanted, setWanted] = createSignal(0);
-  const [shown, setShown] = createSignal<SourcesPage>(sourcesPage([], 0));
+  const [names, setNames] = createSignal<string[]>([]);
+  // The row at the top of the list and the rows that fit in it, as the list was last scrolled and measured
+  const [top, setTop] = createSignal(0);
+  const [inView, setInView] = createSignal(RECEIVED_LIMITS.rowsShown);
+  const shown = createMemo(() => sourcesWindow(names(), top(), inView()));
+  const bySource = createMemo(() => {
+    const current = listed();
+    return current ? rowsBySource(receivedRows(current.reply)) : new Map<string, ReceivedRow[]>();
+  });
+  const readNames = createMemo(() => new Set(listed()?.sources ?? []));
   let polling: Polling | null = null;
+  let soon: ReturnType<typeof setTimeout> | null = null;
+  // The names of the last request, answered or not, and the opening of the panel it was made for
+  let asked: string[] = [];
+  let opening = 0;
   let rowsBox: HTMLDivElement | undefined;
+  const placeId = createUniqueId();
 
-  /** The page wanted of the nodes now on screen. */
-  function pageNow(): SourcesPage | null {
-    const svg = props.svg();
-    if (!svg) return null;
-    // The page wanted is kept as it is: a view with fewer nodes shows its last page, and the page comes back with
-    // the nodes
-    const current = sourcesPage(sourcesOnScreen(svg), wanted());
-    setShown(current);
-    return current;
+  /** Where the list stands: the row at its top, and how many rows fit in it. */
+  function place() {
+    if (!rowsBox) return;
+    // A row that shows in part counts: at the end of the list the last row is then the last name
+    if (rowsBox.clientHeight >= ROW_HEIGHT) setInView(Math.ceil(rowsBox.clientHeight / ROW_HEIGHT));
+    setTop(topRow(rowsBox.scrollTop, ROW_HEIGHT));
+  }
+
+  /** A reading for the names the list shows now, not sooner than `afterScrollMs` after it was found wanting. */
+  function readSoon() {
+    if (soon !== null || sameSources(shown().sources, asked)) return;
+    soon = setTimeout(() => {
+      soon = null;
+      polling?.now();
+    }, TIMES.afterScrollMs);
   }
 
   async function read() {
-    const current = pageNow();
-    if (!current) return;
-    const { sources } = current;
+    const svg = props.svg();
+    if (!svg) return;
+    const mine = opening;
+    const onScreen = sourcesOnScreen(svg);
+    if (!sameSources(onScreen, names())) setNames(onScreen);
+    // A view with fewer nodes has a shorter list, which may stand elsewhere
+    place();
+    const { sources } = shown();
+    asked = sources;
     if (sources.length === 0) {
       setListed(null);
       return;
     }
     try {
       const answer = await backendPost<ReceivedReply>("/ifl-received?requester=argus", { sources, span: RECEIVED_LIMITS.span });
-      // The slider moved meanwhile: this answer is of another page, and the reading of the page shown follows
-      if (!sameSources(sources, shown().sources)) return;
+      // The panel was closed meanwhile, and maybe opened again: this answer is of a reading that was given up
+      if (mine !== opening) return;
+      // The list may have moved meanwhile: the rows still in view are of this answer, the others of the next one
       setListed({ reply: answer, sources });
       setError(null);
+      readSoon();
     } catch (cause) {
-      setListed(null);
-      setError(errorMessage(cause));
+      if (mine === opening) {
+        asked = [];
+        setListed(null);
+        setError(errorMessage(cause));
+      }
       throw cause;
     }
   }
 
-  /** The slider moved: the place in the list follows at once, the rows (dimmed until then) with the next reading. */
-  function turnTo(page: number) {
-    setWanted(page);
-    pageNow();
-    if (rowsBox) rowsBox.scrollTop = 0;
-    polling?.now();
+  /** The list was scrolled: the names follow at once, their rows with a reading that is not asked for at each step. */
+  function onScroll() {
+    place();
+    readSoon();
   }
 
-  /** The keys of the slider are those of a scroll bar: down is further in the list, whatever the web view does. */
-  function onSliderKey(event: KeyboardEvent) {
-    const page = pageAfterKey(event.key, shown().page, shown().pages);
-    if (page === null) return;
-    event.preventDefault();
-    if (page !== shown().page) turnTo(page);
+  /** A click on a row opens the card of its node. The list takes the focus: a row leaves the page once scrolled away. */
+  function openCard(name: string) {
+    rowsBox?.focus({ preventScroll: true });
+    ctx.setSelected({ elementType: "node", nodeId: name });
+  }
+
+  function stop() {
+    opening += 1;
+    asked = [];
+    polling?.();
+    polling = null;
+    if (soon !== null) clearTimeout(soon);
+    soon = null;
   }
 
   function toggle() {
-    polling?.();
-    polling = null;
+    stop();
     const next = !open();
     setOpen(next);
     if (next) polling = startPolling(read, TIMES);
   }
 
-  onCleanup(() => polling?.());
-
-  const rows = () => {
-    const current = listed();
-    return current ? rowsInOrder(receivedRows(current.reply), current.sources) : [];
-  };
-  /** The rows on screen are of another page than the one the slider is on: its reading is on its way. */
-  const stale = () => {
-    const current = listed();
-    return current !== null && !sameSources(current.sources, shown().sources);
-  };
+  onCleanup(stop);
 
   return (
     <div
@@ -171,80 +245,63 @@ export const ReceivedPanel: Component<Props> = (props) => {
     >
       <button
         class="flex items-center gap-2 px-2 py-1 w-full text-left hover:opacity-80"
-        title="What the destinations received from the sources on screen"
+        title="The nodes on screen, and what the destinations received from them; a click on a node opens its card"
         onClick={toggle}
       >
         <span class="font-mono">{open() ? "▾" : "▸"}</span>
-        <span class="font-semibold tracking-wide">Received</span>
+        <span class="font-semibold tracking-wide">Nodes</span>
         <Show when={open() && reply()?.time != null}>
           <span class="ml-auto font-mono text-text-muted">t = {Math.floor(reply()!.time!)} s</span>
         </Show>
       </button>
       <Show when={open()}>
-        <Show when={shown().pages > 1}>
-          <p class="px-2 pb-1 text-text-muted whitespace-nowrap" data-testid="ifl-received-page">
-            Nodes {shown().from} to {shown().to} of the {shown().of} on screen (ends of the network first, by name)
+        <Show when={shown().scrolls}>
+          <p id={placeId} class="px-2 pb-1 text-text-muted whitespace-nowrap" data-testid="ifl-received-page">
+            {shown().from} to {shown().to} of the {shown().of} on screen (ends of the network first, by name)
           </p>
         </Show>
-        <div class="flex items-stretch gap-2 px-2">
-          {/* With pages the rows have at least the height of a full page of single rows, so that the slider beside
-              them keeps its length from one page to the next; a page with more rows makes the box taller before it
-              scrolls */}
+        <Show when={error()}>
+          {(message) => <p class="px-2 text-text-muted break-words max-w-xs">Not available: {message()}</p>}
+        </Show>
+        <Show when={reply()?.time === null}>
+          <p class="px-2 text-text-muted">The simulation has not started.</p>
+        </Show>
+        {/* The list stays when a reading fails: its place is kept, and the rows wait for the next reading */}
+        <Show when={reply()?.time !== null}>
+          {/* A list that scrolls is as tall as the rows it shows, fewer than one request reads; above and below the
+              rows drawn, the room of those that are not keeps each row at its place and the scroll bar at its size */}
           <div
             ref={rowsBox}
-            class="grow space-y-1 overflow-y-auto max-h-[60vh]"
-            classList={{ "opacity-40": stale(), "min-h-[min(30rem,60vh)]": shown().pages > 1 }}
+            class="mx-2 pr-2 overflow-y-auto max-h-[60vh]"
+            style={{ "overflow-anchor": "none", height: shown().scrolls ? `${RECEIVED_LIMITS.rowsShown * ROW_HEIGHT}px` : undefined }}
+            tabindex={0}
+            role="region"
+            aria-label="Nodes on screen"
+            aria-describedby={shown().scrolls ? placeId : undefined}
+            data-testid="ifl-received-rows"
+            onScroll={onScroll}
           >
-            <Show when={error()}>
-              {(message) => <p class="text-text-muted break-words max-w-xs">Not available: {message()}</p>}
+            <Show when={shown().of === 0}>
+              <p class="text-text-muted">No node on screen.</p>
             </Show>
-            <For each={rows()}>
-              {(row) => (
-                <button
-                  class="flex items-center gap-2 w-full text-left hover:bg-[var(--theme-hover)] rounded px-1"
-                  title={`Open the card of ${row.source}`}
-                  onClick={() => ctx.setSelected({ elementType: "node", nodeId: row.source })}
-                >
-                  <span class="w-36 shrink-0 truncate">
-                    {row.source} <span class="text-text-muted">→ {row.destination}</span>
-                  </span>
-                  <Strip row={row} />
-                  <span class="whitespace-nowrap" classList={{ "text-red-500": row.alert }}>{row.text}</span>
-                </button>
+            <div aria-hidden="true" style={{ height: `${shown().first * ROW_HEIGHT}px` }} />
+            <For each={shown().sources}>
+              {(name) => (
+                <NodeRows
+                  name={name}
+                  rows={bySource().get(name)}
+                  read={readNames().has(name)}
+                  single={shown().scrolls}
+                  onOpen={() => openCard(name)}
+                />
               )}
             </For>
-            <Show when={!error() && reply() && rows().length === 0 && !stale()}>
-              <p class="text-text-muted">
-                {reply()!.time === null
-                  ? "The simulation has not started."
-                  : shown().pages > 1
-                    ? "None of these nodes sends measurements."
-                    : "No node on screen sends measurements."}
-              </p>
-            </Show>
+            <div
+              aria-hidden="true"
+              style={{ height: `${(shown().of - shown().first - shown().sources.length) * ROW_HEIGHT}px` }}
+            />
           </div>
-          <Show when={shown().pages > 1}>
-            {/* An ordinary slider turned upright, the first page at the top: the web views do not agree on how an
-                upright one is asked for, nor on which end its first value is. Its length is the height of the rows. */}
-            <div class="relative shrink-0 w-4" style={{ "container-type": "size" }}>
-              <input
-                type="range"
-                class="absolute top-0 left-0 h-4 m-0 origin-top-left accent-[#0f9d8f]"
-                style={{ width: "100cqh", transform: "rotate(90deg) translateY(-100%)" }}
-                min={0}
-                max={shown().pages - 1}
-                step={1}
-                value={shown().page}
-                aria-label="Nodes on screen"
-                aria-orientation="vertical"
-                aria-valuetext={`Nodes ${shown().from} to ${shown().to} of ${shown().of}`}
-                data-testid="ifl-received-slider"
-                onInput={(event) => turnTo(Number(event.currentTarget.value))}
-                onKeyDown={onSliderKey}
-              />
-            </div>
-          </Show>
-        </div>
+        </Show>
         <div class="px-2 pb-2">
           <div class="flex items-center gap-3 pt-1 text-text-muted">
             <span>last {RECEIVED_LIMITS.span} s, by second of emission, read every 5 s</span>
