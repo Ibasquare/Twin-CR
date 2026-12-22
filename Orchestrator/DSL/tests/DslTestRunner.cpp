@@ -17,8 +17,10 @@ co-simulation of power systems.
  *                  iidm_id, or by dynamic_model for an output on a purely dynamic model), and a
  *                  reload_at / cancel_at / replace_at point, partial statements to complete, statements that
  *                  must be refused (rejected), elements whose characteristics are read at the end (read_back),
- *                  events whose status is read at the end (status_of), and whether the golden holds the
- *                  replay log of the run (replay)
+ *                  events whose status is read at the end, with the reason of those that were refused when
+ *                  they came due (status_of), whether the golden holds the replay log of the run (replay), and
+ *                  commands that fail when they are applied, which no check at load can foresee
+ *                  (fails_when_applied)
  *   cyber_config.json  optional: the communication network of the case. With it, the commands that change the
  *                  network go through the real ScenarioHandler and the real information flow model, which check
  *                  them when the statement is loaded and apply them when it comes due. Without it, they are
@@ -87,6 +89,9 @@ struct CaseSpec {
     std::vector<std::string> read_back;
     // Events whose status is read at the end of the run: each entry is a text that one event shows, and no other
     std::vector<std::string> status_of;
+    // Texts of commands that the handler refuses when it is asked to apply them, though it accepted them at load:
+    // the state of a simulation that the load could not foresee. A command whose JSON holds one of them fails.
+    std::vector<std::string> fails_when_applied;
     // Whether the golden holds the replay log: the statements the engine recorded as applied, in order
     bool replay = false;
     std::vector<Measurement> measurements;
@@ -115,7 +120,8 @@ CaseSpec readCaseSpec(const std::filesystem::path& case_dir) {
         }
     }
     for (auto [key, list] : {std::pair{"rejected", &spec.rejected}, std::pair{"read_back", &spec.read_back},
-                             std::pair{"status_of", &spec.status_of}}) {
+                             std::pair{"status_of", &spec.status_of},
+                             std::pair{"fails_when_applied", &spec.fails_when_applied}}) {
         if (auto* entries = table[key].as_array()) {
             for (auto& node : *entries) {
                 if (auto entry = node.value<std::string>()) list->push_back(*entry);
@@ -151,11 +157,12 @@ std::optional<nlohmann::json> findSingleEvent(DSLEngine& engine, const std::stri
     return matched.front();
 }
 
-/** The status of each event that the case names, where the run has left it. */
+/** The status of each event that the case names, where the run has left it, and why it was refused if it was. */
 void readStatuses(DSLEngine& engine, const CaseSpec& spec, nlohmann::json& result) {
     for (auto& match : spec.status_of) {
         auto found = findSingleEvent(engine, match);
         result["statuses"][match] = found ? found->value("status", std::string()) : "did not match exactly one event";
+        if (found && found->contains("refusal")) result["refusals"][match] = found->at("refusal");
     }
 }
 
@@ -190,8 +197,15 @@ nlohmann::json replaceMatchingEvent(DSLEngine& engine, const std::string& match,
 class ModelCheckedScenarioHandler : public RecordingScenarioHandler {
     public:
         void checkWith(ScenarioHandler* handler) { handler_ = handler; }
+        void failWhenApplied(std::vector<std::string> texts) { fails_when_applied_ = std::move(texts); }
 
         nlohmann::json applyScenario(const nlohmann::json& scenario, Mode mode) override {
+            if (mode == Mode::Execute) {
+                const std::string text = scenario.dump();
+                for (auto& failing : fails_when_applied_) {
+                    if (text.find(failing) != std::string::npos) throw std::runtime_error("the simulator refuses " + failing);
+                }
+            }
             std::string command = scenario.value("command", std::string());
             if (handler_ && (command == "change_network_characteristics" || command == "clear_network_contingencies")) {
                 nlohmann::json reply = handler_->applyScenario(scenario, mode);
@@ -209,6 +223,7 @@ class ModelCheckedScenarioHandler : public RecordingScenarioHandler {
 
     private:
         ScenarioHandler* handler_ = nullptr;
+        std::vector<std::string> fails_when_applied_;
 };
 
 /** The characteristics the model holds for "node <name>" or "link <from> <to>", or why they cannot be read. */
@@ -281,6 +296,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<ScenarioHandler> model_handler;
 
     ModelCheckedScenarioHandler scenario_handler;
+    scenario_handler.failWhenApplied(spec.fails_when_applied);
     if (has_network) {
         model_logger = std::make_unique<ClickHouseLogger>(case_dir / "config.toml", "", 0.0, false);
         model = std::make_unique<InformationFlowModel>(true, *model_logger, std::nullopt);
@@ -394,6 +410,10 @@ int main(int argc, char** argv) {
         }
     }
     result["applied"] = scenario_handler.applied();
+    // What a staggered change could not give to an element when its turn came, and why
+    if (model_handler && !model_handler->passedOverByStaggeredChanges().empty()) {
+        result["passed_over"] = model_handler->passedOverByStaggeredChanges();
+    }
     if (spec.replay) {
         // Every engine of the run has ended by now, and the logger holds the log they wrote one after the other
         result["replayed"] = nlohmann::json::array();
