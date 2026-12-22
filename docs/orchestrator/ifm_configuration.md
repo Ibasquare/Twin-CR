@@ -589,6 +589,25 @@ out of one protocol without checking its authentication and sends them on in ano
 are credible for every element after it. Two protections are two checks with different selections (`kinds`,
 `topics`, `signals`).
 
+By protocol. A protection holds for one protocol association or one segment: none follows a message through a
+gateway that converts one protocol into another (TASE.2 to MMS at a front-end, MMS to GOOSE in a substation), which
+sends the data on under its own protection. Each segment therefore has its own check, on the element where its
+protocol ends:
+
+| Protocol and its protection | Verified by | On a failure | Check |
+|---|---|---|---|
+| TASE.2, MMS, IEC 60870-5-104, DNP3 or Modbus over TLS (IEC 62351-3) | the next TLS endpoint: the peer control centre, the front-end, the gateway | the connection is closed and set up again | `"drop"` with `session_reset`, on the node where the connection ends |
+| DNP3 Secure Authentication (IEEE 1815) | the master or the outstation | the message is not executed, the session goes on; it covers the messages declared critical, typically the commands | `"drop"` with `"kinds": ["control"]`, on the end node |
+| GOOSE and Sampled Values with IEC 62351-6 | every subscriber | the frame is not used, the frames after it are | `"drop"` on the node of the destination |
+| MACsec (IEEE 802.1AE), IPsec ESP | the other end of the link, the end of the tunnel | the frame or the packet is discarded | `"drop"` on the node where the link or the tunnel ends |
+| Ethernet frame check sequence, TCP and UDP checksums, frame check of IEC 60870-5-101, check word of IEEE C37.118.2 | each receiver | the frame is discarded | `"drop"` on each node, for transmission errors only (below) |
+| the same protocols without these protections | nobody | the message is accepted | no check, or `"trust"` on the gateway |
+
+A checksum detects a transmission error, not a deliberate change: whoever changes the message computes the checksum
+again. A falsification on a segment that only checksums protect is a `"credible"` one; `"non_credible"` is for a
+message whose authentication fails, or for a transmission error. `session_reset` is the time the two ends take to set
+the session up again; it depends on the products and their settings.
+
 Limits. The check does not know which protection a falsification broke: a non-credible message fails every check that
 covers it. `session_reset` loses the messages of one neighbour for a fixed time and simulates no handshake. An element
 with a stochastic delay and no queue shows no effect of load: the messages lost at a check are missing only for the
