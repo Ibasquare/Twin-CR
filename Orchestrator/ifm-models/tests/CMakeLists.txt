@@ -165,6 +165,7 @@ set(IFM_TEST_TARGETS ${IFM_TEST_TARGETS} PARENT_SCOPE)
 # 13. Non-credible messages and the integrity check: the mark, a message lost by a corruption function, the check on its
 #     own and on the elements of the core
 add_executable(ifm_test_integrity_check test_integrity_check.cpp ${MODELS_DIR}/Register.cpp ${MODELS_DIR}/PlausibilityCheck.cpp ${MODELS_DIR}/IntegrityCheck.cpp)
+target_compile_definitions(ifm_test_integrity_check PRIVATE IFM_EXAMPLES_DIR="${MODELS_DIR}/../../docs/orchestrator/examples/4Bus" IFM_SCHEMAS_DIR="${MODELS_DIR}/../../schemas/Orchestrator/Requests")
 target_include_directories(ifm_test_integrity_check PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_test_integrity_check PRIVATE informationflowmodel tomlplusplus::tomlplusplus fmt::fmt-header-only GTest::gtest_main)
 gtest_discover_tests(ifm_test_integrity_check TEST_PREFIX "ifm." PROPERTIES LABELS ifm)

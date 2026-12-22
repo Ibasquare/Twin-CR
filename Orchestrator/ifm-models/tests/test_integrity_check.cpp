@@ -1044,3 +1044,62 @@ TEST_F(Network, ADumpWithoutMarkedMessagesHasNoRecordAndOneWithMarkedMessagesKee
     std::string wrong = second.substr(0, at_tag) + std::string(8, '\x07');
     EXPECT_THROW(restore(wrong, 2.0), std::runtime_error);
 }
+
+// --- The example and the schema --------------------------------------------------------------------------------------
+
+// docs/orchestrator/examples/4Bus/scenarios_integrity_check.json: a non-credible bias on the link of substation 1 is
+// rejected by the check of ARP_1, which resets the session of substation 1 for 5 s; the non-credible messages of the
+// reset are lost in it, and the first one after it is rejected again. The credible drift of substation 2 passes
+TEST_F(Network, TheExampleOfTheIntegrityCheck) {
+    std::ifstream file(std::string(IFM_EXAMPLES_DIR) + "/scenarios_integrity_check.json");
+    ASSERT_TRUE(file.good());
+    const json scenario = json::parse(file);
+    graph_ = std::make_unique<NetworkGraph>(std::filesystem::path(IFM_EXAMPLES_DIR) / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+    size_t next = 0;
+    std::map<std::string, std::vector<int>> delivered_seconds;
+    for (int second = 0; second <= 100; second++) {
+        while (next < scenario.size() && scenario[next].at("t_start").get<double>() <= second) {
+            at(scenario[next].at("t_start").get<double>());
+            const json characteristics = {{"corruption_functions", scenario[next].at("corruption_functions")}};
+            for (const auto& link : scenario[next].at("links")) linkCommand(link.at("from"), link.at("to"), characteristics);
+            for (const auto& node : scenario[next].at("nodes")) nodeCommand(node, characteristics);
+            next++;
+        }
+        at(second + 0.25);
+        for (int k = 1; k <= 4; k++) send("substation_" + std::to_string(k), "NETWORK_B" + std::to_string(k) + "_U_value", 225.0);
+        at(second + 0.5);
+        for (const auto& d : received()) {
+            delivered_seconds[d.id].push_back(second);
+            EXPECT_EQ(d.mark, 0) << d.id << " at " << second;
+        }
+    }
+    std::vector<int> b1;
+    for (int s = 0; s <= 100; s++)
+        if (s < 30 || s >= 60) b1.push_back(s);  // rejected at 30, 35, ..., 55, lost in the resets between, until 60.35
+    EXPECT_EQ(delivered_seconds["NETWORK_B1_U_value"], b1);
+    for (int k = 2; k <= 4; k++) EXPECT_EQ(delivered_seconds["NETWORK_B" + std::to_string(k) + "_U_value"].size(), 101u) << k;
+    const json check = graph_->getNodeState("ARP_1").at("corruption_functions").at(0);
+    EXPECT_EQ(count(check, "rejected"), 6);
+    EXPECT_EQ(count(check, "lost_in_reset"), 24);
+    const json record = graph_->integrityRecord()->reply(now(), {"substation_1"}, 55, 64, 500);
+    EXPECT_EQ(rows(record), json::parse("[[55, 1, 0, 0, 0, 0, 0], [56, 0, 0, 0, 1, 0, 0], [57, 0, 0, 0, 1, 0, 0], [58, 0, 0, 0, 1, 0, 0], [59, 0, 0, 0, 1, 0, 0]]"));
+    EXPECT_EQ(record.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 1})"));
+}
+
+// Every example of the schema of the corruption functions is accepted by the model
+TEST(Schema, EveryExampleOfACorruptionFunctionIsAccepted) {
+    std::ifstream file(std::string(IFM_SCHEMAS_DIR) + "/corruption_function.json");
+    ASSERT_TRUE(file.good());
+    const json schema = json::parse(file);
+    size_t examples = 0;
+    bool check = false;
+    for (const auto& entry : schema.at("oneOf")) {
+        for (const auto& example : entry.value("examples", json::array())) {
+            EXPECT_EQ(refusal(example), "") << example.dump();
+            examples++;
+            check = check || example.at("type") == "integrity_check";
+        }
+    }
+    EXPECT_GE(examples, 20u);
+    EXPECT_TRUE(check);
+}

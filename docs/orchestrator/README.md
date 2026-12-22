@@ -460,6 +460,19 @@ The getters above return the configuration of the elements. Their state, what th
 
 The replies and the rules of these commands are described in [ifm_configuration.md](ifm_configuration.md#74-state-of-the-elements).
 
+What became of the non-credible messages (those that an integrity function with `"credibility": "non_credible"` changed), per source and destination and per second of emission, is returned by `get_integrity_record`:
+
+```json
+{
+  "command": "get_integrity_record",
+  "sources": ["substation_1"],
+  "from": 100,
+  "to": 160
+}
+```
+
+Its reply and its rules are described in the same section.
+
 ### 4.3.7. Get simulation name
 
 Get the name of the current simulation
