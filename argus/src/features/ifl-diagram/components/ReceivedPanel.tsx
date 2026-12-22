@@ -12,7 +12,7 @@ import { useIflContext } from "../hooks/useIflContext";
 import {
   RECEIVED_LIMITS,
   barStack,
-  readIntegrity,
+  integrityReader,
   receivedRows,
   rowsBySource,
   sameSources,
@@ -38,11 +38,11 @@ const ROW_HEIGHT = 24;
 const BAR_WIDTH = 3;
 const BAR_HEIGHT = 16;
 // Violet for the values that arrived changed: it stands apart from the four other colours, also for a reader who
-// does not tell red from green or blue from yellow, and reads as text on the light and the dark themes. Blue for the
-// messages rejected by a check and magenta for the values delivered non-credible, which the record of the model tells
-// apart (Game Master mode): each at 3:1 or more on the light and the dark surfaces of the panel, and apart from the
-// colours a part can touch in a bar under the simulated deficiencies of red-green vision. The line of text names every
-// part: no part is told by its colour alone.
+// does not tell red from green or blue from yellow. Blue for the rejected messages (lost at an element, or in the reset
+// of a session) and magenta for the values delivered non-credible, which the record of the model tells apart (Game
+// Master mode): each at 3:1 or more on the light and the dark surfaces of the panel, and apart from the colours a part
+// can touch in a bar under the simulated deficiencies of red-green vision. The line of text names every part: no part
+// is told by its colour alone; its text takes a shade of the same hue (TEXT_CLASSES).
 const COLOURS = {
   all: "#0f9d8f", part: "#d9722e", none: "#c62828", late: "#e0a800", changed: "#8b5cf6", nonCredible: "#dd13c7", rejected: "#4570a8",
 };
@@ -71,7 +71,7 @@ function barTitle(bar: ReceivedBar): string {
     [changed - integrity.nonCredible, "changed credible"],
     [integrity.nonCredible, integrity.flagged > 0 ? `changed non-credible (${integrity.flagged} flagged invalid)` : "changed non-credible"],
     [integrity.rejected, "rejected"],
-    [missing - integrity.rejected, "lost"],
+    [missing - integrity.rejected, "missing"],
   ] as const;
   const parts = counts.filter(([n]) => n > 0).map(([n, what]) => `, ${n} ${what}`).join("");
   return `t = ${bar.second} s: ${bar.received} of ${bar.sent} received${delay}${parts}`;
@@ -79,21 +79,22 @@ function barTitle(bar: ReceivedBar): string {
 
 function toneColour(tone: BarTone, bar: ReceivedBar): string {
   if (tone === "received") return bar.late ? COLOURS.late : COLOURS[bar.level as "all" | "part"];
-  if (tone === "lost") return COLOURS.none;
+  if (tone === "missing") return COLOURS.none;
   return COLOURS[tone];
 }
 
-/** The style of a part of the line: in the colour of its part of the bar, and named by its text. */
-function textStyle(tone: ReceivedTone): { class?: string; style?: Record<string, string> } {
-  switch (tone) {
-    case "missing": return { class: "text-red-500" };
-    case "changed": return { style: { color: COLOURS.changed } };
-    case "nonCredible": return { style: { color: COLOURS.nonCredible } };
-    case "rejected": return { style: { color: COLOURS.rejected } };
-    case "forged": return { class: "font-semibold" };
-    default: return {};
-  }
-}
+// The text of a part in the hue of its part of the bar, a shade darker on the light surfaces of the panel and lighter
+// on the dark ones, at 4.5:1 or more on each (#fafafa, #e8e8e8 for the light themes; #121417, #21252b for the dark
+// ones). The dark shades follow the theme class that Argus sets on the page (.dark, .one-dark): its `dark:` variant
+// follows the system setting, not the theme chosen.
+const TEXT_CLASSES: Record<ReceivedTone, string> = {
+  plain: "",
+  missing: "text-[#ce031f] [.dark_&]:text-[#fe4a49] [.one-dark_&]:text-[#fe4a49]",
+  changed: "text-[#7744de] [.dark_&]:text-[#9b76ff] [.one-dark_&]:text-[#9b76ff]",
+  nonCredible: "text-[#bb03a8] [.dark_&]:text-[#f337db] [.one-dark_&]:text-[#f337db]",
+  rejected: "text-[#3d679e] [.dark_&]:text-[#6390ca] [.one-dark_&]:text-[#6390ca]",
+  forged: "font-semibold",
+};
 
 const Strip: Component<{ row: ReceivedRow }> = (props) => (
   <svg
@@ -107,7 +108,7 @@ const Strip: Component<{ row: ReceivedRow }> = (props) => (
         <Show when={bar.level !== "silent"}>
           <g>
             <title>{barTitle(bar)}</title>
-            {/* From the top of the bar: rejected, non-credible, changed, then the rest of it; or lost when nothing arrived */}
+            {/* From the top of the bar: rejected, non-credible, changed, then the rest of it; or missing when nothing arrived */}
             <For each={barStack(bar, BAR_HEIGHT)}>
               {(segment) => (
                 <rect
@@ -116,7 +117,7 @@ const Strip: Component<{ row: ReceivedRow }> = (props) => (
                   width={BAR_WIDTH - 1}
                   height={segment.height}
                   fill={toneColour(segment.tone, bar)}
-                  opacity={segment.tone === "lost" ? 0.35 : 1}
+                  opacity={segment.tone === "missing" ? 0.35 : 1}
                 />
               )}
             </For>
@@ -169,7 +170,7 @@ const NodeRows: Component<NodeRowsProps> = (props) => {
                 {(part, index) => (
                   <>
                     {index() > 0 ? ", " : ""}
-                    <span class={textStyle(part.tone).class} style={textStyle(part.tone).style}>
+                    <span class={TEXT_CLASSES[part.tone]}>
                       {part.text}
                     </span>
                   </>
@@ -209,9 +210,14 @@ export const ReceivedPanel: Component<Props> = (props) => {
     const current = listed();
     return current ? rowsBySource(receivedRows(current.reply, RECEIVED_LIMITS.settle, current.integrity)) : new Map<string, ReceivedRow[]>();
   });
-  // The legend names the parts of the record when a row shows them
+  // The legend names the parts of the record when a row shows them. Violet is "value changed" in every row: in a row
+  // with the split those values are the credible ones (the line says "changed credible"), in a row without it their
+  // credibility is not known
   const split = createMemo(() => [...bySource().values()].some((rows) => rows.some((row) => row.integrity !== null)));
   const readNames = createMemo(() => new Set(listed()?.sources ?? []));
+  // The record is not asked for 30 s after it could not be had: the readings are then shown at once, without the
+  // split. A question given up is not cancelled (the back end helpers take no signal); its answer is not used.
+  const readRecord = integrityReader((body) => backendPost<IntegrityRecordReply>("/ifl-integrity-record?requester=argus", body));
   let polling: Polling | null = null;
   let soon: ReturnType<typeof setTimeout> | null = null;
   // The names of the last request, answered or not, and the opening of the panel it was made for
@@ -257,11 +263,7 @@ export const ReceivedPanel: Component<Props> = (props) => {
       if (mine !== opening) return;
       // The record of the model for the seconds this answer sums up; without it, after a refusal or past its time
       // limit, the rows are those of the database alone
-      const integrity = await readIntegrity(
-        (body) => backendPost<IntegrityRecordReply>("/ifl-integrity-record?requester=argus", body),
-        answer,
-        sources,
-      );
+      const integrity = await readRecord(answer, sources);
       if (mine !== opening) return;
       // The list may have moved meanwhile: the rows still in view are of this answer, the others of the next one
       setListed({ reply: answer, sources, integrity });
@@ -378,7 +380,7 @@ export const ReceivedPanel: Component<Props> = (props) => {
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.part }} />part</span>
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.none, opacity: 0.35 }} />none</span>
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.late }} />late (1 s or more)</span>
-            <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.changed }} />{split() ? "changed credible" : "value changed"}</span>
+            <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.changed }} />value changed</span>
             <Show when={split()}>
               <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.nonCredible }} />changed non-credible</span>
               <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.rejected }} />rejected</span>
