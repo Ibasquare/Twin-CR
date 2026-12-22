@@ -16,6 +16,8 @@ export type DslEvent = {
   tag: string | null;
   source: string;
   describe: string;
+  // Why the event was not applied when it came due (or, for a trigger that arms again, its last firing); absent otherwise
+  refusal?: string;
   kind: DslEventKind;
   execution_time?: number;
   interval_start?: number;

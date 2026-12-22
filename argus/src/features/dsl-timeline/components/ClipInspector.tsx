@@ -215,6 +215,12 @@ export function ClipInspector() {
                     {event()!.status || "READY"}
                   </span>
                 </div>
+                <Show when={event()!.refusal}>
+                  <div class="flex flex-col gap-0.5 text-[10px]" data-testid="clip-refusal">
+                    <span class="text-(--icons)">Not applied:</span>
+                    <span class="font-sans text-(--fg) break-words">{event()!.refusal}</span>
+                  </div>
+                </Show>
               </div>
             </div>
           </div>
