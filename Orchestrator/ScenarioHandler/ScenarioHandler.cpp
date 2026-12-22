@@ -731,7 +731,26 @@ void ScenarioHandler::applyStaggeredElement(uint64_t id, size_t rank) {
         it->second.applied++;
         if (rank + 1 == it->second.elements.size()) staggered_.erase(it);
     }
-    changeElement(element, *functions, Mode::Execute);
+    try {
+        changeElement(element, *functions, Mode::Execute);
+    } catch (const std::exception& e) {
+        // The command was checked on every element when it was received. This element has changed since (it has lost
+        // the queue that a delay pattern needs). Nobody waits for an answer at this point, so the refusal would end
+        // the simulation: the element is passed over, the elements after it still get the change, and the refusal
+        // is kept for whoever asks.
+        const std::string refusal = fmt::format("{} did not get the staggered change at {} s: {}",
+                                                element.is_link ? fmt::format("The link from {} to {}", element.name, element.destination)
+                                                                : fmt::format("The node {}", element.name),
+                                                Orchestrator::get().getCurrentTime(), e.what());
+        spdlog::error("{}", refusal);
+        std::lock_guard<std::mutex> lock(staggered_mutex_);
+        passed_over_.push_back(refusal);
+    }
+}
+
+std::vector<std::string> ScenarioHandler::passedOverByStaggeredChanges() {
+    std::lock_guard<std::mutex> lock(staggered_mutex_);
+    return passed_over_;
 }
 
 void ScenarioHandler::stopStaggeredChanges() {

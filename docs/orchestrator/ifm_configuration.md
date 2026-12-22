@@ -802,6 +802,11 @@ of rank k gets the functions at `t_start` + k × `stagger`. A `stagger` of 0 is 
 is refused. A command sent live after its `t_start` gives the functions at once to the elements whose time has
 come, and to the others at their times.
 
+The command is checked on all its elements when it is received. An element after the first one can have changed by
+the time its turn comes: it has lost the queue that a delay pattern needs, for example. The model then refuses the
+functions for it, and the element is passed over: the orchestrator logs the element and the refusal, the elements
+after it still get the functions, and the simulation goes on.
+
 `clear_network_contingencies` stops a staggered change in progress: the elements it has not reached will not get the
 functions, whatever these are. A change is in progress once its first element got the functions; a staggered change
 that has not started is left to start. Commands of the same instant act in the order in which they were written in

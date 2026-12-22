@@ -485,7 +485,8 @@ namespace {
 /**
  * What the model makes of a list of commands when nothing checks them first: each one is handed to the handler for
  * execution, as the commands of a file are once the file is accepted, and the session runs to 100 s. The message of
- * the command that fails at its time, or "" when all of them run.
+ * the command that fails at its time, or of the element that a staggered change had to pass over (the session then
+ * runs to its end), or "" when all of them run.
  */
 std::string failureInTheModel(const json& commands) {
     SessionDirectory directory;
@@ -496,7 +497,8 @@ std::string failureInTheModel(const json& commands) {
     } catch (const std::invalid_argument& e) {
         return e.what();
     }
-    return "";
+    const std::vector<std::string> passed_over = session.handler().passedOverByStaggeredChanges();
+    return passed_over.empty() ? "" : passed_over.front();
 }
 
 json changeOf(double t_start, const json& elements, const json& delay_function) {
@@ -566,7 +568,8 @@ TEST(ScenarioFile, AFileThatTheCheckAcceptsWithAClearGivesTheQueueOfTheModel) {
 
 TEST(ScenarioFile, AnElementThatAStoppedStaggeredChangeNeverReachesIsNotChecked) {
     // The pattern goes to a link at 10 s and to a link that does not exist at 30 s. A clear at 20 s stops the change
-    // before the second one: the model runs the file. Without the clear, the change reaches it and fails.
+    // before the second one: the model runs the file. Without the clear, the change reaches it and the model refuses
+    // it for that link, which it passes over.
     json link_first = changeOf(10, {{"links", json::array({linkBetween("ARP_1", "SCADA"), linkBetween("substation_1", "SCADA")})}},
                                {{"type", "pattern"}, {"pattern", "latency"}, {"extra_delay", 0.2}, {"duration", 100}});
     link_first["stagger"] = 20;

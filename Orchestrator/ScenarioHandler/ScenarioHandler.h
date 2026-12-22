@@ -57,6 +57,13 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          */
         static constexpr size_t kMaxStateElements = 500;
 
+        /**
+         * The elements that a staggered change passed over, each with the refusal of the model: an element after the
+         * first one gets the change at its own time, when nobody waits for an answer, so a refusal then cannot be
+         * returned. The simulation goes on; this list and the log hold what was not done, and why.
+         */
+        std::vector<std::string> passedOverByStaggeredChanges();
+
         std::vector<std::string> listNodes() override {
             return information_flow_model_.listNodes();
         }
@@ -142,7 +149,10 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          */
         void scheduleStaggeredChange(uint64_t id);
 
-        /** The element of rank 'rank' of a staggered change gets its functions, unless the change was stopped. */
+        /**
+         * The element of rank 'rank' of a staggered change gets its functions, unless the change was stopped. An
+         * element that the model refuses the change for is passed over (passedOverByStaggeredChanges).
+         */
         void applyStaggeredElement(uint64_t id, size_t rank);
 
         /**
@@ -177,6 +187,7 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         std::mutex staggered_mutex_;  // commands arrive on another thread than the one that applies the changes
         std::unordered_map<uint64_t, StaggeredChange> staggered_;
         uint64_t next_staggered_id_ = 0;
+        std::vector<std::string> passed_over_;  // see passedOverByStaggeredChanges
 };
 
 #endif // SCENARIO_HANDLER_H
