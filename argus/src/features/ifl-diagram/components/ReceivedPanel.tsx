@@ -11,7 +11,8 @@ import { backendPost } from "@/services/backend";
 import { useIflContext } from "../hooks/useIflContext";
 import {
   RECEIVED_LIMITS,
-  barParts,
+  barStack,
+  readIntegrity,
   receivedRows,
   rowsBySource,
   sameSources,
@@ -19,9 +20,13 @@ import {
   sourcesWindow,
   topRow,
   worstRow,
+  type BarTone,
+  type IntegrityReading,
+  type IntegrityRecordReply,
   type ReceivedBar,
   type ReceivedReply,
   type ReceivedRow,
+  type ReceivedTone,
 } from "../model/receivedView";
 import { startPolling, type Polling } from "../model/statePolling";
 
@@ -33,8 +38,14 @@ const ROW_HEIGHT = 24;
 const BAR_WIDTH = 3;
 const BAR_HEIGHT = 16;
 // Violet for the values that arrived changed: it stands apart from the four other colours, also for a reader who
-// does not tell red from green or blue from yellow, and reads as text on the light and the dark themes
-const COLOURS = { all: "#0f9d8f", part: "#d9722e", none: "#c62828", late: "#e0a800", changed: "#8b5cf6" };
+// does not tell red from green or blue from yellow, and reads as text on the light and the dark themes. Blue for the
+// messages rejected by a check and magenta for the values delivered non-credible, which the record of the model tells
+// apart (Game Master mode): each at 3:1 or more on the light and the dark surfaces of the panel, and apart from the
+// colours a part can touch in a bar under the simulated deficiencies of red-green vision. The line of text names every
+// part: no part is told by its colour alone.
+const COLOURS = {
+  all: "#0f9d8f", part: "#d9722e", none: "#c62828", late: "#e0a800", changed: "#8b5cf6", nonCredible: "#dd13c7", rejected: "#4570a8",
+};
 
 interface Props {
   /** The diagram, to know which nodes are on screen. */
@@ -47,10 +58,41 @@ function errorMessage(error: unknown): string {
 
 function barTitle(bar: ReceivedBar): string {
   if (bar.level === "silent") return `t = ${bar.second} s: nothing sent`;
-  const changed = bar.changed > 0 ? `, ${bar.changed} changed` : "";
   const late = bar.late ? " (late)" : "";
   const delay = bar.received > 0 ? `, delay up to ${bar.maxDelay.toFixed(2)} s${late}` : "";
-  return `t = ${bar.second} s: ${bar.received} of ${bar.sent} received${delay}${changed}`;
+  const integrity = bar.integrity;
+  if (!integrity) {
+    const changed = bar.changed > 0 ? `, ${bar.changed} changed` : "";
+    return `t = ${bar.second} s: ${bar.received} of ${bar.sent} received${delay}${changed}`;
+  }
+  const changed = Math.min(bar.changed, bar.received);
+  const missing = Math.max(0, bar.sent - bar.received);
+  const counts = [
+    [changed - integrity.nonCredible, "changed credible"],
+    [integrity.nonCredible, integrity.flagged > 0 ? `changed non-credible (${integrity.flagged} flagged invalid)` : "changed non-credible"],
+    [integrity.rejected, "rejected"],
+    [missing - integrity.rejected, "lost"],
+  ] as const;
+  const parts = counts.filter(([n]) => n > 0).map(([n, what]) => `, ${n} ${what}`).join("");
+  return `t = ${bar.second} s: ${bar.received} of ${bar.sent} received${delay}${parts}`;
+}
+
+function toneColour(tone: BarTone, bar: ReceivedBar): string {
+  if (tone === "received") return bar.late ? COLOURS.late : COLOURS[bar.level as "all" | "part"];
+  if (tone === "lost") return COLOURS.none;
+  return COLOURS[tone];
+}
+
+/** The style of a part of the line: in the colour of its part of the bar, and named by its text. */
+function textStyle(tone: ReceivedTone): { class?: string; style?: Record<string, string> } {
+  switch (tone) {
+    case "missing": return { class: "text-red-500" };
+    case "changed": return { style: { color: COLOURS.changed } };
+    case "nonCredible": return { style: { color: COLOURS.nonCredible } };
+    case "rejected": return { style: { color: COLOURS.rejected } };
+    case "forged": return { class: "font-semibold" };
+    default: return {};
+  }
 }
 
 const Strip: Component<{ row: ReceivedRow }> = (props) => (
@@ -61,32 +103,26 @@ const Strip: Component<{ row: ReceivedRow }> = (props) => (
     data-testid="ifl-received-strip"
   >
     <For each={props.row.bars}>
-      {(bar, index) => {
-        const parts = barParts(bar, BAR_HEIGHT);
-        const top = 4 + BAR_HEIGHT - parts.height;
-        const rest = parts.height - parts.changed - parts.gap;
-        return (
-          <Show when={bar.level !== "silent"}>
-            <g>
-              <title>{barTitle(bar)}</title>
-              {/* The part whose values arrived changed, from the top of the bar, then the rest of it */}
-              <Show when={parts.changed > 0}>
-                <rect x={index() * BAR_WIDTH} y={top} width={BAR_WIDTH - 1} height={parts.changed} fill={COLOURS.changed} />
-              </Show>
-              <Show when={rest > 0}>
+      {(bar, index) => (
+        <Show when={bar.level !== "silent"}>
+          <g>
+            <title>{barTitle(bar)}</title>
+            {/* From the top of the bar: rejected, non-credible, changed, then the rest of it; or lost when nothing arrived */}
+            <For each={barStack(bar, BAR_HEIGHT)}>
+              {(segment) => (
                 <rect
                   x={index() * BAR_WIDTH}
-                  y={top + parts.changed + parts.gap}
+                  y={4 + segment.y}
                   width={BAR_WIDTH - 1}
-                  height={rest}
-                  fill={bar.late ? COLOURS.late : COLOURS[bar.level as "all" | "part" | "none"]}
-                  opacity={bar.level === "none" ? 0.35 : 1}
+                  height={segment.height}
+                  fill={toneColour(segment.tone, bar)}
+                  opacity={segment.tone === "lost" ? 0.35 : 1}
                 />
-              </Show>
-            </g>
-          </Show>
-        );
-      }}
+              )}
+            </For>
+          </g>
+        </Show>
+      )}
     </For>
   </svg>
 );
@@ -133,10 +169,7 @@ const NodeRows: Component<NodeRowsProps> = (props) => {
                 {(part, index) => (
                   <>
                     {index() > 0 ? ", " : ""}
-                    <span
-                      classList={{ "text-red-500": part.tone === "missing" }}
-                      style={part.tone === "changed" ? { color: COLOURS.changed } : undefined}
-                    >
+                    <span class={textStyle(part.tone).class} style={textStyle(part.tone).style}>
                       {part.text}
                     </span>
                   </>
@@ -162,8 +195,9 @@ const NodeRows: Component<NodeRowsProps> = (props) => {
 export const ReceivedPanel: Component<Props> = (props) => {
   const ctx = useIflContext();
   const [open, setOpen] = createSignal(false);
-  // The reply with the names it was asked for: a node is read once a reply names it
-  const [listed, setListed] = createSignal<{ reply: ReceivedReply; sources: string[] } | null>(null);
+  // The reply with the names it was asked for, and the record of the model for it when there is one: a node is read
+  // once a reply names it
+  const [listed, setListed] = createSignal<{ reply: ReceivedReply; sources: string[]; integrity: IntegrityReading | null } | null>(null);
   const reply = () => listed()?.reply ?? null;
   const [error, setError] = createSignal<string | null>(null);
   const [names, setNames] = createSignal<string[]>([]);
@@ -173,8 +207,10 @@ export const ReceivedPanel: Component<Props> = (props) => {
   const shown = createMemo(() => sourcesWindow(names(), top(), inView()));
   const bySource = createMemo(() => {
     const current = listed();
-    return current ? rowsBySource(receivedRows(current.reply)) : new Map<string, ReceivedRow[]>();
+    return current ? rowsBySource(receivedRows(current.reply, RECEIVED_LIMITS.settle, current.integrity)) : new Map<string, ReceivedRow[]>();
   });
+  // The legend names the parts of the record when a row shows them
+  const split = createMemo(() => [...bySource().values()].some((rows) => rows.some((row) => row.integrity !== null)));
   const readNames = createMemo(() => new Set(listed()?.sources ?? []));
   let polling: Polling | null = null;
   let soon: ReturnType<typeof setTimeout> | null = null;
@@ -219,8 +255,16 @@ export const ReceivedPanel: Component<Props> = (props) => {
       const answer = await backendPost<ReceivedReply>("/ifl-received?requester=argus", { sources, span: RECEIVED_LIMITS.span });
       // The panel was closed meanwhile, and maybe opened again: this answer is of a reading that was given up
       if (mine !== opening) return;
+      // The record of the model for the seconds this answer sums up; without it, after a refusal or past its time
+      // limit, the rows are those of the database alone
+      const integrity = await readIntegrity(
+        (body) => backendPost<IntegrityRecordReply>("/ifl-integrity-record?requester=argus", body),
+        answer,
+        sources,
+      );
+      if (mine !== opening) return;
       // The list may have moved meanwhile: the rows still in view are of this answer, the others of the next one
-      setListed({ reply: answer, sources });
+      setListed({ reply: answer, sources, integrity });
       setError(null);
       readSoon();
     } catch (cause) {
@@ -334,7 +378,11 @@ export const ReceivedPanel: Component<Props> = (props) => {
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.part }} />part</span>
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.none, opacity: 0.35 }} />none</span>
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.late }} />late (1 s or more)</span>
-            <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.changed }} />value changed</span>
+            <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.changed }} />{split() ? "changed credible" : "value changed"}</span>
+            <Show when={split()}>
+              <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.nonCredible }} />changed non-credible</span>
+              <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.rejected }} />rejected</span>
+            </Show>
           </div>
         </div>
       </Show>
