@@ -57,15 +57,19 @@ struct HeldMessage {
     double time_received = 0.0;  // when it reached the element while held; when it leaves once its time is given
     uint32_t hop = 0;            // where the element is on its path (NetworkGraph::carryOn)
     uint8_t mark = 0;            // its mark (MessageMark.h), the mark of the message in progress when it was held
+    uint64_t injection = 0;      // a message injected at a node (mark with message_mark::kForged): the identity of its
+                                 // contingency (MessageInjection::identity)
 
     // The mark is written in the highest byte of the hop (a place on a path, below 2^24): a dump of messages without
-    // a mark is the one written before the mark existed, and such a dump is read with the mark at 0
+    // a mark is the one written before the mark existed, and such a dump is read with the mark at 0. The identity of
+    // the contingency follows, for an injected message only: a dump without one is the one written before
     static constexpr uint32_t kHopBits = 24;
 
     template<class Archive>
     void save(Archive& ar) const {
         const uint32_t hop_and_mark = (hop & ((uint32_t{1} << kHopBits) - 1)) | (static_cast<uint32_t>(mark) << kHopBits);
         ar(control, id, value, time_sent, destination, path, topic, tase2_data, time_received, hop_and_mark);
+        if (mark & message_mark::kForged) ar(injection);
     }
 
     template<class Archive>
@@ -74,6 +78,7 @@ struct HeldMessage {
         ar(control, id, value, time_sent, destination, path, topic, tase2_data, time_received, hop_and_mark);
         hop = hop_and_mark & ((uint32_t{1} << kHopBits) - 1);
         mark = static_cast<uint8_t>(hop_and_mark >> kHopBits);
+        if (mark & message_mark::kForged) ar(injection);
     }
 };
 
@@ -232,18 +237,27 @@ class CommunicationElement {
         }
 
         /**
-         * An injected message (MessageInjection.h) is about to cross the element, at 'until' minus the time it is
-         * kept for (NetworkGraph::kInjectedSimulatedFor): the delay functions of the element, its own and its
-         * backup's, see the injected messages one by one until 'until' (DelayFunction::simulateUntil).
+         * An injected message (MessageInjection.h) reaches the element at 'now' (NetworkGraph::reaches), just before
+         * the element applies its functions to it: the delay functions of the element, its own and its backup's, see
+         * the injected messages one by one until 'until', 'now' + NetworkGraph::kInjectedSimulatedFor
+         * (DelayFunction::simulateUntil).
          */
         void injectedMessageArrives(double until, double now);
 
         /**
-         * A message injected at this node whose path ends: the contingency of the node that sent it, if it is still
-         * on the node, is told what became of it (MessageInjection::ended).
+         * A message injected at this node, that an element held, whose path ends: the contingency of the node whose
+         * identity it carries (MessageInjection::identity), if it is still on the node, is told what became of it.
          */
-        void injectedMessageEnded(const std::string& id, const std::string& topic, const std::string& destination, bool filler,
-                                  ifm::MessageInjection::Outcome outcome);
+        void injectedMessageEnded(uint64_t injection, ifm::MessageInjection::Outcome outcome);
+
+        /**
+         * The messages per second of the contingencies of the node that inject messages, in force or to come (those that
+         * a contingency end has not removed yet are counted); those whose window ends after 'after' only, if it is given.
+         */
+        double injectedRate(double after = -std::numeric_limits<double>::infinity()) const;
+
+        /** The same, without 'after', as injectionsChanged() kept it. */
+        double injectedRateKept() const { return injected_rate_; }
 
         /** Messages the element holds. */
         size_t heldMessages() const { return holding_ ? holding_->held.size() + holding_->leaving.size() : 0; }
@@ -354,6 +368,10 @@ class CommunicationElement {
         /** A message leaves the element at its time_received: the corruption functions, the node, then its path. */
         void carryOn(HeldMessage& message);
 
+        /** carryOn() for a message injected at a node (message_mark::kForged), on its own walk (NetworkGraph::carryOnInjected). */
+        template <class T>
+        [[gnu::noinline, gnu::cold]] void carryOnInjected(HeldMessage& message);
+
         /** Where the element is on a path: the index of the node, or of the node the link starts from. */
         uint32_t positionIn(const std::vector<graaf::vertex_id_t>& path) const;
 
@@ -428,13 +446,15 @@ class CommunicationElement {
         // not dumped, found again after a restore
         struct Injections {
             struct Flow {
-                ifm::MessageInjection* injection;           // owned by corruption_functions_
+                std::shared_ptr<CorruptionFunction> kept;   // the contingency, kept alive while the flow lists it
+                ifm::MessageInjection* injection;           // the same
                 std::vector<graaf::vertex_id_t> path;       // of its messages
             };
             std::vector<Flow> flows;                        // in the order of the list
             uint64_t generation = 0;                        // Invalidates the callback armed for the next message
         };
         std::unique_ptr<Injections> injections_;
+        double injected_rate_ = 0.0;  // injectedRateKept() (not dumped: recomputed at load)
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);

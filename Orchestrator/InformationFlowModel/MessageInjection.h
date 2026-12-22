@@ -15,6 +15,8 @@ co-simulation of power systems.
 
 #include <cstdint>
 #include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace ifm {
@@ -34,13 +36,19 @@ namespace ifm {
  *
  * The node tells the contingency what became of each of its messages whose path ends while the contingency is on the
  * node (ended()): it reached its destination, a function rejected it (an integrity check, message_mark::kLost), or it
- * was lost (a drop function, a full buffer, an element out of service). It finds the contingency of a message from the
- * node the path starts with and owns().
+ * was lost (a drop function, a full buffer, an element out of service). A message whose path ends when it is sent is
+ * told to the contingency that sends it; a message that an element holds carries the identity() of its contingency
+ * and is told, when its path ends, to the contingency of that identity on the node it started from, if there is one
+ * still: a message of a contingency that is over is counted nowhere.
+ *
+ * The rates of the contingencies of a model that are not over, in force or to come, add up to kMaxTotalRate at most:
+ * the node refuses one that would go beyond (CommunicationElement::setCorruptionFunctions).
  */
 class MessageInjection : public CorruptionFunction {
     public:
         MessageInjection() = default;  // for deserialization
-        MessageInjection(uint64_t seed) : CorruptionFunction(seed, 0.0) {}
+        /** 'seed' is the seed of the contingency, which no other contingency of its node has: its identity(). */
+        MessageInjection(uint64_t seed) : CorruptionFunction(seed, 0.0), identity_(seed) {}
 
         /** One message to send. */
         struct Message {
@@ -54,8 +62,29 @@ class MessageInjection : public CorruptionFunction {
 
         enum class Outcome { kReached, kRejected, kLost };
 
-        /** The identifier and topic of a filler message, which no receiver knows; never published by a node. */
-        static constexpr const char* kFillerId = "forged_messages_filler";
+        /**
+         * The identifier and topic of a filler message, which no receiver knows; never published by a node. Short
+         * enough to be kept inside a std::string without an allocation.
+         */
+        static constexpr const char* kFillerId = "forged_filler";
+
+        /** The most messages per second that the contingencies of a model that are not over send together. */
+        static constexpr double kMaxTotalRate = 20000.0;
+
+        /** A contingency that would take the forged messages of the model beyond kMaxTotalRate. */
+        struct BeyondTheBound : std::invalid_argument {
+            using std::invalid_argument::invalid_argument;
+        };
+
+        /** Why a contingency is refused when the contingencies of the model would send 'total' messages per second. */
+        static std::string totalRefusal(double total) {
+            std::ostringstream message;
+            message.precision(15);
+            message << "the forged messages of the model would total " << total << " messages per second, above the bound of " << kMaxTotalRate
+                    << " messages per second for the contingencies that are not over (in force or to come): a larger volume is a flood,"
+                    << " which the pattern \"ddos\" models as the \"delay_function\" of the elements it loads";
+            return message.str();
+        }
 
         /** It changes no message that crosses its node. */
         void apply(MeasurementReceived& info) final { (void) info; }
@@ -73,16 +102,22 @@ class MessageInjection : public CorruptionFunction {
         /** The message to send at nextEmission(); the next one comes after it. */
         virtual void take(Message& message) = 0;
 
-        /** Whether a message whose path ends is one of its own (its destination, identifier, topic and filler mark). */
-        virtual bool owns(const std::string& id, const std::string& topic, const std::string& destination, bool filler) const = 0;
+        /** Messages per second, from the start of its window to its end (endsAt()). */
+        virtual double rate() const = 0;
+
+        /** Which contingency of its node it is: kept with each of its messages that an element holds. */
+        uint64_t identity() const { return identity_; }
 
         /** What became of one of its messages. */
         virtual void ended(Outcome outcome) = 0;
 
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(ser20::base_class<CorruptionFunction>(this));
+            ar(ser20::base_class<CorruptionFunction>(this), identity_);
         }
+
+    private:
+        uint64_t identity_ = 0;
 };
 
 }  // namespace ifm

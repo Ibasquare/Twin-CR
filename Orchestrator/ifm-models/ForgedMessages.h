@@ -44,8 +44,11 @@ namespace ifm {
 
 class ForgedMessages : public MessageInjection {
     public:
-        /** The largest rate of one contingency, in messages per second: a larger volume is what the queue pattern "ddos" models. */
-        static constexpr double kMaxRate = 20000.0;
+        /**
+         * The largest rate of one contingency, in messages per second, which is also the bound of the forged messages
+         * of the whole model (MessageInjection::kMaxTotalRate): a larger volume is what the queue pattern "ddos" models.
+         */
+        static constexpr double kMaxRate = MessageInjection::kMaxTotalRate;
         /** The most messages in "messages". */
         static constexpr size_t kMaxListed = 1000;
 
@@ -72,7 +75,7 @@ class ForgedMessages : public MessageInjection {
         uint8_t mark() const override;
         double nextEmission() const override;
         void take(Message& message) override;
-        bool owns(const std::string& id, const std::string& topic, const std::string& destination, bool filler) const override;
+        double rate() const override { return rate_; }
         void ended(Outcome outcome) override;
 
         double endsAt() const override { return to_; }

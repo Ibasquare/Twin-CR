@@ -72,18 +72,20 @@ class NetworkGraph {
          * for a new message (InformationFlowModel::propagateInformation), or after the element of a message that it
          * held (carryOn()): the node path[hop] (kAfterNode), or the link from path[hop] to path[hop + 1] (kAfterLink).
          * One body for both, so that a change of the propagation is made once; for a new message the code is that of
-         * the propagation alone.
+         * the propagation alone. With kInjected (a message injected at a node, MessageInjection.h, inject()), each
+         * element is told that the message reaches it just before it applies its functions (reaches()): only the
+         * elements it reaches see it. The other instantiations have none of it.
          */
-        template <From kFrom, class T>
+        template <From kFrom, bool kInjected = false, class T>
         [[gnu::always_inline]] inline bool propagate(T& info, size_t hop = 0) const {
-            return propagate<kFrom>(this, info, hop);
+            return propagate<kFrom, kInjected>(this, info, hop);
         }
 
         /**
          * propagate() with the graph read through 'graph' (a pointer) at each element, as InformationFlowModel reads its
          * own: the code of a new message is then the one it always had.
          */
-        template <From kFrom, class Graph, class T>
+        template <From kFrom, bool kInjected = false, class Graph, class T>
         [[gnu::always_inline]] static inline bool propagate(const Graph& graph, T& info, size_t hop = 0) {
             graaf::vertex_id_t sender;
             graaf::vertex_id_t receiver;
@@ -94,6 +96,7 @@ class NetworkGraph {
                 // Case: routing with a single element
                 if (info.path.size() == 1) {
                     receiver = info.path.front();
+                    if constexpr (kInjected) graph->reaches(graph->getNode(receiver));
                     dropped = graph->getNode(receiver).apply(info);
                     return dropped;
                 }
@@ -107,7 +110,10 @@ class NetworkGraph {
                 if constexpr (kFrom == From::kAfterLink) it++;  // on from the node the link goes to
                 if (it + 1 >= info.path.end()) {
                     // The destination is next (after a link), or is the element itself (after a node)
-                    if constexpr (kFrom == From::kAfterLink) return graph->getNode(*it).apply(info);
+                    if constexpr (kFrom == From::kAfterLink) {
+                        if constexpr (kInjected) graph->reaches(graph->getNode(*it));
+                        return graph->getNode(*it).apply(info);
+                    }
                     return false;
                 }
                 skip_node = kFrom == From::kAfterNode;  // the node that held it is behind it
@@ -124,17 +130,20 @@ class NetworkGraph {
 
                 if constexpr (kFrom == From::kAfterNode) {
                     if (!skip_node) {
+                        if constexpr (kInjected) graph->reaches(graph->getNode(sender));
                         dropped = graph->getNode(sender).apply(info);
                         if (dropped)
                             return true;
                     }
                     skip_node = false;
                 } else {
+                    if constexpr (kInjected) graph->reaches(graph->getNode(sender));
                     dropped = graph->getNode(sender).apply(info);
                     if (dropped)
                         return true;
                 }
 
+                if constexpr (kInjected) graph->reaches(graph->getLink(sender, receiver));
                 dropped = graph->getLink(sender, receiver).apply(info);
                 if (dropped)
                     return true;
@@ -143,6 +152,7 @@ class NetworkGraph {
                 it++;
             } while (it != info.path.end());
 
+            if constexpr (kInjected) graph->reaches(graph->getNode(receiver));
             dropped = graph->getNode(receiver).apply(info);
             return dropped;
         }
@@ -181,24 +191,67 @@ class NetworkGraph {
         }
 
         /**
-         * Sends 'message' (MessageInjection::Message) at 'now' on 'path' to 'destination', with the mark 'mark' (and
-         * message_mark::kFiller for a filler message), as the message in progress (message_mark::PathScope): the
-         * elements of the path from its first node (propagate()), the end of the path (pathEnded()), and its delivery at
-         * its time_received unless an element loses or holds it or it is a filler message. Before, the elements of the
-         * path are told that an injected message crosses them (CommunicationElement::injectedMessageArrives). The fields
-         * of 'message' are moved.
+         * Sends a message of the contingency 'sender' (MessageInjection::take) at 'now' on 'path', with the mark of the
+         * contingency (and message_mark::kFiller for a filler message), as the message in progress
+         * (message_mark::PathScope): the elements of the path from its first node (propagate() with kInjected), the end
+         * of the path (pathEnded()), and its delivery at its time_received unless an element loses or holds it or it is
+         * a filler message. What became of it is told to 'sender' when its path ends now; a held message carries the
+         * identity of 'sender'. The fields of 'message' are moved; 'path' is lent to a filler message and given back.
          */
-        void inject(ifm::MessageInjection::Message& message, const std::vector<graaf::vertex_id_t>& path, const std::string& destination,
-                    uint8_t mark, double now);
+        void inject(ifm::MessageInjection& sender, ifm::MessageInjection::Message& message, std::vector<graaf::vertex_id_t>& path, double now);
+
+        /**
+         * A message injected at a node, held by an element, goes on from it (carryOn()) on the walk of injected messages:
+         * its identity is that of its contingency, 'injection' (HeldMessage::injection).
+         */
+        void carryOnInjected(MeasurementReceived& info, size_t hop, bool link, uint64_t injection);
+        void carryOnInjected(ControlReceived& info, size_t hop, bool link, uint64_t injection);
 
         /** A message injected at a node, held by an element, that the element loses when it would let it go. */
         void injectedHeldLost(const HeldMessage& message);
 
         /**
-         * When an injected message is sent, the delay functions of the elements of its path, and of their backups, see
-         * the messages one by one for this time at least (DelayFunction::simulateUntil); the next one renews it.
+         * A message injected at a node, held by an element, that the element loses when it lets it go (its corruption
+         * functions): the end of its path, as the message in progress, for the contingency of identity 'injection'.
+         */
+        void injectedHeldEnded(const InformationReceived& info, uint64_t injection);
+
+        /** The contingency whose message is in progress: its identity, for a message that an element holds. */
+        uint64_t injectionInProgress() const { return injecting_.identity; }
+
+        /**
+         * The messages per second of the contingencies of the model that inject messages and are not over, in force
+         * or to come; without those of 'except' (a node whose contingencies a command clears) if it is given. Kept up
+         * to date as the nodes change (injectedRateChanged), without a walk over the nodes at each command: the rates
+         * added and taken away can leave a rounding error of the order of 1e-12 messages per second.
+         */
+        double injectedRate(const CommunicationElement* except = nullptr) const {
+            return injected_rate_ - (except ? except->injectedRateKept() : 0.0);
+        }
+
+        /** A node whose contingencies inject 'delta' more messages per second (CommunicationElement::injectionsChanged). */
+        void injectedRateChanged(double delta) { injected_rate_ += delta; }
+
+        /**
+         * The same for a scenario file (CommunicationElement::injectedRate): those whose window ends after 'after', on
+         * the nodes not named in 'except'.
+         */
+        double injectedRateAfter(double after, const std::vector<std::string>& except) const;
+
+        /**
+         * A command that gives the corruption list 'list' to several nodes (each one checked on its own already): refused
+         * if the forged messages of the model would go beyond MessageInjection::kMaxTotalRate with those of every node.
+         */
+        void checkInjectedTotal(const std::vector<std::string>& nodes, const nlohmann::json& list) const;
+
+        /**
+         * When an injected message reaches an element, the delay functions of the element, and of its backup, see the
+         * messages one by one for this time at least (DelayFunction::simulateUntil); the next one renews it.
          */
         static constexpr double kInjectedSimulatedFor = 1.0;
+
+        /** An injected message reaches 'element' (propagate() with kInjected). */
+        [[gnu::noinline, gnu::cold]] void reaches(CommunicationElement& element) const;
 
         /**
          * Called with each marked message that is delivered, and its mark, after the record (for tests and tools that
@@ -348,7 +401,8 @@ class NetworkGraph {
             }
             for (graaf::vertex_id_t i = 0; i < graph_fast_node_accesser_.size(); i++) graph_fast_node_accesser_[i]->setGraph(this, i, i, false);
             for (auto& [key, link] : graph_fast_link_accesser_) link->setGraph(this, key.first, key.second, true);
-            // Orchestrator callbacks are not part of the dump
+            // Orchestrator callbacks are not part of the dump; the nodes, new, give their rates again (injectedRateKept)
+            injected_rate_ = 0.0;
             rescheduleAvailabilityProcesses();
         }
 
@@ -378,6 +432,18 @@ class NetworkGraph {
 
         template <class T>
         void injectAs(T& info, uint8_t mark, double now);
+        template <class T>
+        void carryOnInjectedFrom(T& info, size_t hop, bool link, uint64_t injection);
+
+        double injected_rate_ = 0.0;  // injectedRateKept(): the sum of the rates the nodes keep (not dumped)
+        // The injected message in progress: the contingency that sends it now (null for a held message that goes on),
+        // the identity of its contingency, and the times its elements are told (reaches())
+        struct Injecting {
+            ifm::MessageInjection* sender = nullptr;
+            uint64_t identity = 0;
+            double now = 0.0;
+        };
+        Injecting injecting_;
 
         void addCommunicationNodeToGraph(std::string name, std::string type);
         void addCommunicationLinkToGraph(std::string source, std::string destination, std::string channel_type);

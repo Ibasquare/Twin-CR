@@ -108,7 +108,7 @@ void ForgedMessages::configure(const json& config, const FunctionContext& contex
     rate_ = rate.get<double>();
     if (rate_ > kMaxRate)
         fail("'rate' is at most " + std::to_string(static_cast<int>(kMaxRate)) +
-             " messages per second; a larger volume is the load of a queue: send the pattern \"ddos\" as \"delay_function\" of the elements it loads");
+             " messages per second, and so are the forged messages of the whole model together; a larger volume is a flood, the load of a queue: send the pattern \"ddos\" as \"delay_function\" of the elements it loads");
 
     non_credible_ = true;
     if (config.contains("credibility")) {
@@ -164,14 +164,6 @@ void ForgedMessages::take(Message& message) {
     }
     next_++;
     sent_++;
-}
-
-bool ForgedMessages::owns(const std::string& id, const std::string& topic, const std::string& destination, bool filler) const {
-    if (destination != destination_) return false;
-    if (filler) return messages_.empty();
-    for (const Listed& m : messages_)
-        if (m.id == id && m.topic == topic) return true;
-    return false;
 }
 
 void ForgedMessages::ended(Outcome outcome) {

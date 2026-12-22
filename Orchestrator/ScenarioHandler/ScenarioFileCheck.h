@@ -110,6 +110,17 @@ class NetworkChangeCheck {
         std::unordered_map<std::string, Followed> followed_;
         std::unordered_map<std::string, FollowedBackup> backups_;
         std::vector<double> clears_;  // the times of the clears so far, for the elements met after them
+
+        // The contingencies of the file that inject messages (MessageInjection.h), for the bound of the model on their
+        // total rate: their node, the end of their window and their rate
+        struct Injection {
+            std::string node;
+            double ends;
+            double rate;
+        };
+        std::vector<Injection> injections_;
+        std::vector<std::string> cleared_nodes_;  // the nodes whose contingencies in force a "clear" of the file ends
+        bool cleared_ = false;                    // a clear_network_contingencies ends those of every node
 };
 
 }  // namespace scenario_file

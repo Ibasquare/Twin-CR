@@ -539,6 +539,15 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                         if (checked.contains(function) && checked[function].empty()) checked.erase(function);
                     }
                 }
+                // Once each element is checked: the forged messages of the model are bounded together, and the nodes
+                // of the command count together
+                const auto checkTotal = [&] {
+                    if (!checked.contains("corruption_functions")) return;
+                    std::vector<std::string> nodes;
+                    for (const auto& element : elements)
+                        if (!element.is_link) nodes.push_back(element.name);
+                    information_flow_model_.checkInjectedTotal(nodes, checked["corruption_functions"]);
+                };
 
                 // With a stagger, the elements get the functions one after the other (nodes, then links, as written)
                 const double stagger = staggerOf(scenario);
@@ -547,6 +556,7 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                         startStaggeredChange(elements, functions, t_start, stagger, origin);
                     } else {
                         for (const auto& element : elements) changeElement(element, checked, mode);
+                        checkTotal();
                     }
                     return reply;
                 }
@@ -562,6 +572,7 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                         changeElement(element, checked, mode);
                     }
                 }
+                if (mode == Mode::Validate) checkTotal();
                 break;
             }
             case Command::ClearNetworkContingencies: {

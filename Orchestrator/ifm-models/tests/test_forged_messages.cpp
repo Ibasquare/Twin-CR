@@ -26,6 +26,7 @@ co-simulation of power systems.
 #include <toml++/toml.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -33,6 +34,7 @@ co-simulation of power systems.
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using json = nlohmann::json;
@@ -243,6 +245,10 @@ class Forged : public ::testing::Test {
 };
 
 uint64_t counter(const json& state, const std::string& key) { return state.at(key).get<uint64_t>(); }
+
+void PrintTo(const Delivery& d, std::ostream* os) {
+    *os << d.id << " sent " << d.time_sent << " received " << d.time_received << " mark " << static_cast<int>(d.mark);
+}
 
 }  // namespace
 
@@ -651,4 +657,336 @@ TEST_F(Forged, AFillerMessageIsNeverPublishedByANodeOnItsPath) {
     at(5.0);
     EXPECT_TRUE(received().empty());
     EXPECT_EQ(served("GW", "SCADA"), 30u);  // through GW: those held by the stall, then the others
+}
+
+// --- Only the elements that a forged message reaches see it ---------------------------------------------------------
+
+// The check of GW rejects the non-credible messages of RTU_1: the queue GW -> SCADA, in its steady state, after the
+// check, never sees them. It keeps its steady state, and the messages of RTU_2 that cross it are those of a run without
+// forged messages, bit for bit
+TEST_F(Forged, AQueueAfterTheCheckThatRejectsTheMessagesKeepsItsSteadyState) {
+    std::vector<Delivery> runs[2];
+    std::string modes[2];
+    for (int injected = 0; injected < 2; injected++) {
+        build(network(queue(), queue({{"offered_messages_per_second", 20}})));
+        nodeCommand("GW", {{"corruption_functions", json::array({kDropCheck})}});
+        at(1.0);
+        if (injected) inject("RTU_1", forged({{"rate", 50}, {"delay", 1.0}, {"duration", 2.0}}));
+        traffic(1.0, 2.5);
+        at(2.5);
+        modes[injected] = linkState("GW", "SCADA").at("delay_function").at("mode").get<std::string>();
+        traffic(2.5, 6.0);
+        at(20.0);
+        runs[injected] = received();
+    }
+    EXPECT_EQ(modes[0], "steady_state");
+    EXPECT_EQ(modes[1], modes[0]);
+    EXPECT_EQ(from(runs[1], "R2_").size(), 50u);
+    EXPECT_EQ(from(runs[1], "R2_"), from(runs[0], "R2_"));
+}
+
+// A failed forging node loses its messages at once: the elements after it see nothing of them
+TEST_F(Forged, AFailedForgingNodeLeavesTheRestOfThePathAsItIs) {
+    std::vector<Delivery> runs[2];
+    for (int injected = 0; injected < 2; injected++) {
+        const json steady = queue({{"offered_messages_per_second", 20}});
+        build(network(steady, steady));
+        at(1.0);
+        nodeCommand("RTU_1", {{"drop_function", pattern("failure", {{"duration", 5.0}})}});
+        if (injected) inject("RTU_1", forged({{"rate", 50}, {"duration", 2.0}}));
+        traffic(1.0, 2.5);
+        at(2.5);
+        EXPECT_EQ(linkState("RTU_1", "GW").at("delay_function").at("mode"), "steady_state");
+        EXPECT_EQ(linkState("GW", "SCADA").at("delay_function").at("mode"), "steady_state");
+        if (injected) EXPECT_EQ(counter(contingency("RTU_1"), "lost"), 76u);  // 1.0, 1.02, ..., 2.5
+        traffic(2.5, 4.0);
+        at(20.0);
+        runs[injected] = received();
+    }
+    EXPECT_EQ(from(runs[1], "R2_").size(), 30u);
+    EXPECT_EQ(from(runs[1], "R2_"), from(runs[0], "R2_"));
+}
+
+// A forged message held by a stalled link reaches the elements after it when it is released, not before
+TEST_F(Forged, AHeldForgedMessageReachesTheElementsAfterItWhenItIsReleased) {
+    const json steady = queue({{"offered_messages_per_second", 20}});
+    build(network(queue(), steady));
+    at(1.0);
+    linkCommand("RTU_1", "GW", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 0.5}}));
+    at(2.5);
+    EXPECT_EQ(linkState("RTU_1", "GW").value("held_messages", 0), 5);
+    EXPECT_EQ(linkState("GW", "SCADA").at("delay_function").at("mode"), "steady_state");
+    at(3.5);  // released at 3.0
+    EXPECT_EQ(linkState("GW", "SCADA").at("delay_function").at("mode"), "simulated");
+    EXPECT_TRUE(contingencies("RTU_1").empty());  // over at 1.5: removed
+}
+
+// --- Each contingency counts its own messages ------------------------------------------------------------------------
+
+// Two filler flows of one node to one destination: each one counts what it sent
+TEST_F(Forged, TwoFillerFlowsToOneDestinationCountTheirOwnMessages) {
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 1.0}}));
+    inject("RTU_1", forged({{"rate", 5}, {"duration", 1.0}}));
+    at(1.95);
+    const json first = contingency("RTU_1", 0), second = contingency("RTU_1", 1);
+    EXPECT_EQ(counter(first, "sent"), 10u);
+    EXPECT_EQ(counter(first, "reached_destination"), 10u);
+    EXPECT_EQ(counter(second, "sent"), 5u);
+    EXPECT_EQ(counter(second, "reached_destination"), 5u);
+}
+
+// The messages of a contingency that is cleared while an element holds them are counted nowhere when they are
+// released: not by a new contingency of the node, which counts its own
+TEST_F(Forged, TheHeldMessagesOfAClearedContingencyAreNotCountedByTheNextOne) {
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 1.0}}));
+    at(1.55);  // 1.0, 1.1, ..., 1.5 held
+    inject("RTU_1", pattern("clear"));
+    inject("RTU_1", forged({{"rate", 1}, {"duration", 10.0}}));
+    at(4.5);  // released at 3.0
+    const json s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "sent"), 3u);  // 1.55, 2.55, 3.55
+    EXPECT_EQ(counter(s, "reached_destination"), 3u);
+    EXPECT_EQ(counter(s, "lost") + counter(s, "rejected"), 0u);
+}
+
+// A contingency whose window ends while an element holds its messages: they go on, are delivered, and are counted
+// nowhere; a contingency given to the node later counts its own
+TEST_F(Forged, TheHeldMessagesOfAnEndedContingencyGoOnAndAreCountedNowhere) {
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 3.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 1.0}, {"credibility", "credible"}, {"messages", {{{"id", "F"}, {"topic", "t"}, {"value", 1.0}}}}}));
+    at(2.5);
+    EXPECT_TRUE(contingencies("RTU_1").empty());
+    EXPECT_EQ(linkState("GW", "SCADA").value("held_messages", 0), 10);
+    inject("RTU_1", forged({{"rate", 1}, {"duration", 10.0}}));
+    at(6.0);  // released at 4.0
+    EXPECT_EQ(from(received(), "F").size(), 10u);
+    const json s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "sent"), 4u);  // 2.5, 3.5, 4.5, 5.5
+    EXPECT_EQ(counter(s, "reached_destination"), 4u);
+}
+
+// --- The total rate of the forged messages of the model --------------------------------------------------------------
+
+TEST_F(Forged, TheTotalRateOfTheForgedMessagesOfTheModelIsBounded) {
+    const auto accepted = [this](const std::string& node, const json& contingency) {
+        EXPECT_EQ(nodeRefusal(node, contingency), "") << node << " " << contingency.dump();
+        inject(node, contingency);
+    };
+    at(1.0);
+    accepted("RTU_1", forged({{"rate", 15000}, {"duration", 2.0}}));
+    accepted("RTU_2", forged({{"rate", 5000}, {"delay", 5.0}, {"duration", 1.0}}));  // scheduled: counted too
+    // Exactly the bound over two nodes; one more message per second is refused, and the refusal changes nothing
+    std::string refusal = nodeRefusal("GW", forged({{"rate", 0.5}}));
+    EXPECT_NE(refusal.find("20000.5"), std::string::npos) << refusal;
+    EXPECT_NE(refusal.find("20000 messages per second"), std::string::npos) << refusal;
+    EXPECT_NE(refusal.find("ddos"), std::string::npos) << refusal;
+    // A clear in the list gives back the room of the contingencies of the node
+    EXPECT_EQ(nodeRefusal("RTU_1", forged({{"rate", 1}})).empty(), false);
+    accepted("RTU_1", pattern("clear"));
+    accepted("RTU_1", forged({{"rate", 15000}, {"duration", 1.0}}));
+    {
+        std::string r;
+        try {
+            graph_->addCharacteristicsToNode("RTU_1", {{"corruption_functions", json::array({pattern("clear"), forged({{"rate", 15000}, {"duration", 1.0}})})}}, Mode::Validate);
+        } catch (const std::exception& e) {
+            r = e.what();
+        }
+        EXPECT_EQ(r, "");
+    }
+    // A clear of the network gives back all the room. A list is accepted or refused as a whole
+    graph_->clearContingencies();
+    const json before = graph_->getNodeState("GW");
+    EXPECT_THROW(nodeCommand("GW", {{"corruption_functions", json::array({forged({{"rate", 15000}}), forged({{"rate", 6000}})})}}), std::invalid_argument);
+    EXPECT_EQ(graph_->getNodeState("GW"), before);
+    accepted("GW", forged({{"rate", 20000}, {"duration", 0.5}}));
+    // The end of a window gives it back too
+    at(1.6);
+    EXPECT_TRUE(contingencies("GW").empty());
+    accepted("RTU_1", forged({{"rate", 20000}, {"delay", 1.0}, {"duration", 1.0}}));
+    // Read back from a dump: still counted
+    restore(dump(), 1.6);
+    EXPECT_NE(nodeRefusal("RTU_2", forged({{"rate", 1}})).find("20001"), std::string::npos);
+    at(3.7);  // the window of RTU_1 is over at 3.6
+    accepted("RTU_2", forged({{"rate", 20000}, {"duration", 0.1}}));
+}
+
+// --- Faults the earlier tests did not see ----------------------------------------------------------------------------
+
+// A dump keeps what the contingency is: its credibility and its list
+TEST_F(Forged, ADumpKeepsTheCredibilityAndTheListOfTheContingency) {
+    nodeCommand("GW", {{"corruption_functions", json::array({kDropCheck})}});
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 2.0}, {"credibility", "credible"},
+                            {"messages", {{{"id", "A"}, {"topic", "t"}, {"value", 1.0}}, {{"id", "B"}, {"topic", "t"}, {"value", 2.0}}}}}));
+    at(1.45);
+    const json before = contingency("RTU_1");
+    EXPECT_EQ(before.at("credibility"), "credible");
+    EXPECT_EQ(before.at("messages"), 2);
+    received();
+    restore(dump(), 1.45);
+    EXPECT_EQ(contingency("RTU_1"), before);
+    at(2.95);
+    const json after = contingency("RTU_1");
+    EXPECT_EQ(counter(after, "sent"), 20u);
+    EXPECT_EQ(counter(after, "reached_destination"), 20u);  // credible: the check lets them pass
+    for (const auto& d : received()) EXPECT_EQ(d.mark, mark::kForged) << d.id;
+}
+
+// A queue in its steady state on the backup that carries the path is simulated while the forged messages cross it: the
+// messages of RTU_2 wait behind them there
+TEST_F(Forged, AQueueInItsSteadyStateOnABackupSeesTheForgedMessages) {
+    std::vector<Delivery> runs[2];
+    for (int injected = 0; injected < 2; injected++) {
+        build(network());
+        at(1.0);
+        linkCommand("GW", "SCADA", {{"backup", {{"switchover", 0}, {"delay_function", queue({{"offered_messages_per_second", 20}})}}}});
+        linkCommand("GW", "SCADA", {{"drop_function", pattern("failure", {{"duration", 10.0}})}});
+        if (injected) inject("RTU_1", forged({{"rate", 150}, {"duration", 1.0}}));
+        traffic(1.0, 4.0);
+        at(20.0);
+        runs[injected] = received();
+    }
+    double delay[2] = {0, 0};
+    for (int i = 0; i < 2; i++)
+        for (const auto& d : from(runs[i], "R2_")) delay[i] += d.time_received - d.time_sent;
+    EXPECT_EQ(from(runs[1], "R2_").size(), 30u);
+    EXPECT_GT(delay[1], delay[0] + 1.0);
+}
+
+// A check with a session reset: the forged message that the check rejects is counted rejected, those lost while the
+// session is reset are counted lost
+TEST_F(Forged, TheMessagesLostInTheResetOfASessionAreCountedLost) {
+    nodeCommand("GW", {{"corruption_functions", json::array({{{"type", "integrity_check"}, {"action", "drop"}, {"session_reset", 0.35}}})}});
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 1.0}}));
+    at(1.95);
+    const json s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "sent"), 10u);
+    EXPECT_GT(counter(s, "rejected"), 0u);
+    EXPECT_GT(counter(s, "lost"), 0u);
+    EXPECT_EQ(counter(s, "rejected") + counter(s, "lost"), 10u);
+}
+
+// A held message that the queue loses when it would let it go is counted lost. As in the test of the held messages of
+// the queue: the 100 messages of the first contingency reach GW -> SCADA during its stall and are held (1 s of work,
+// a buffer of 1.005 s). M, of the second one, reaches it at 3.3, after the stall, while they leave: it waits behind
+// them and is held too. At 2.6 the stall is made to end at 4.6: M meets the 100 at once, more than the buffer, and
+// the queue loses it when it lets them go
+TEST_F(Forged, AHeldMessageThatTheQueueLosesIsCountedLost) {
+    linkCommand("RTU_2", "GW", {{"delay_function", {{"type", "fixed"}, {"delay", 0.8}}}});
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    inject("RTU_2", forged({{"rate", 100}, {"duration", 1.0}}));
+    at(2.5);
+    inject("RTU_2", forged({{"rate", 0.1}, {"duration", 100.0}}));  // M, at 2.5
+    at(2.55);
+    EXPECT_EQ(linkState("GW", "SCADA").value("held_messages", 0), 101);
+    at(2.6);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    at(10.0);
+    const json s = contingency("RTU_2", 0);
+    EXPECT_EQ(counter(s, "sent"), 1u);
+    EXPECT_EQ(counter(s, "lost"), 1u);
+    EXPECT_EQ(counter(s, "reached_destination"), 0u);
+}
+
+// A forged control held by a stalled link is counted once, when its path ends
+TEST_F(Forged, AHeldForgedControlIsCountedOnce) {
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 5.0}, {"credibility", "credible"},
+                            {"messages", {{{"id", "OPEN"}, {"topic", "t"}, {"value", 1}, {"kind", "control"}}}}}));
+    at(2.55);
+    json s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "sent"), 16u);
+    EXPECT_EQ(counter(s, "reached_destination") + counter(s, "lost") + counter(s, "rejected"), 0u);
+    at(4.55);
+    s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "lost") + counter(s, "rejected"), 0u);
+    EXPECT_EQ(counter(s, "reached_destination"), 36u);
+}
+
+// A held message that the check of the element that held it rejects when it leaves is counted rejected
+TEST_F(Forged, AHeldMessageRejectedWhenItLeavesIsCountedRejected) {
+    at(1.0);
+    nodeCommand("GW", {{"delay_function", queue()}, {"corruption_functions", json::array({kDropCheck})}});
+    nodeCommand("GW", {{"delay_function", pattern("stall", {{"duration", 1.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 0.5}}));
+    at(1.45);
+    EXPECT_EQ(graph_->getNodeState("GW").value("held_messages", 0), 5);
+    at(3.0);
+    const json check = graph_->getNodeState("GW").at("corruption_functions").at(0);
+    EXPECT_EQ(counter(check, "rejected"), 5u);
+    EXPECT_TRUE(contingencies("RTU_1").empty());  // over: the counts are read from a contingency in force below
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 5.0}}));
+    nodeCommand("GW", {{"delay_function", pattern("stall", {{"duration", 1.0}})}});
+    at(3.45);
+    at(4.5);
+    const json s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "sent"), 16u);  // 3.0, ..., 4.5
+    EXPECT_EQ(counter(s, "rejected"), 16u);
+    EXPECT_EQ(counter(s, "lost"), 0u);
+}
+
+// After the window, the queue in its steady state goes back to it once what the forged messages left has drained: a
+// message that arrives before then waits behind them
+TEST_F(Forged, AQueueGoesBackToItsSteadyStateOnceTheForgedMessagesHaveDrained) {
+    build(network(queue({{"offered_messages_per_second", 20}, {"max_backlog_seconds", 5.0}})));
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 300}, {"duration", 1.0}}));
+    at(3.05);  // the last forged message is sent at 1.9967: simulated until 2.9967; 3 s of work from 1.0
+    send("RTU_1", "R", 1.0);
+    at(10.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_GT(got[0].time_received - got[0].time_sent, 0.9);  // behind about 0.95 s of forged messages in A
+}
+
+// Read back later than the dump: the messages due in between are sent at once, at the time of the restore
+TEST_F(Forged, ReadBackLaterTheMessagesDueAreSentAtOnce) {
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 5.0}, {"credibility", "credible"}, {"messages", {{{"id", "F"}, {"topic", "t"}, {"value", 1.0}}}}}));
+    at(2.05);
+    received();
+    restore(dump(), 2.5);
+    at(2.7);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 6u);
+    for (size_t k = 0; k < 5; k++) EXPECT_EQ(got[k].time_sent, 2.5) << k;  // those of 2.1, 2.2, 2.3, 2.4, 2.5
+    EXPECT_EQ(got[5].time_sent, 1.0 + 16.0 / 10.0);
+    EXPECT_EQ(counter(contingency("RTU_1"), "sent"), 18u);  // and 2.7
+}
+
+// The state read by another thread while the messages are sent: under the lock of the model, every message sent has
+// its outcome counted with it
+TEST_F(Forged, TheStateReadByAnotherThreadCountsEveryMessageSent) {
+    nodeCommand("GW", {{"corruption_functions", json::array({kDropCheck})}});
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 20000}, {"duration", 3.0}}));
+    std::atomic<bool> done{false};
+    std::atomic<uint64_t> reads{0}, mismatches{0};
+    std::thread reader([&] {
+        while (!done.load()) {
+            json state;
+            {
+                std::lock_guard<std::recursive_mutex> lock(CommunicationElement::stateMutex());
+                state = graph_->getNodeState("RTU_1");
+            }
+            const json list = state.value("integrity_contingencies", json::array());
+            if (list.empty()) continue;
+            const json& s = list.at(0);
+            reads++;
+            if (counter(s, "sent") != counter(s, "rejected") + counter(s, "lost") + counter(s, "reached_destination")) mismatches++;
+        }
+    });
+    at(3.9);
+    done = true;
+    reader.join();
+    EXPECT_GT(reads.load(), 10u);
+    EXPECT_EQ(mismatches.load(), 0u);
 }

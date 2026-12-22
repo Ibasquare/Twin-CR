@@ -141,6 +141,8 @@ void NetworkChangeCheck::clearDelayFunction(Followed& followed, double time) {
 }
 
 void NetworkChangeCheck::clear(double time) {
+    injections_.clear();
+    cleared_ = true;
     clears_.push_back(time);
     for (auto& [key, followed] : followed_) {
         (void) key;
@@ -218,6 +220,11 @@ bool NetworkChangeCheck::change(const Element& element, const nlohmann::json& co
             for (const auto& corruption : command["corruption_functions"]) {
                 if (corruption.empty()) continue;
                 description = &corruption;
+                if (!element.is_link && corruption.is_object() && corruption.value("pattern", std::string()) == "clear") {
+                    // The contingencies of the node end here, those of the file and those in force
+                    std::erase_if(injections_, [&element](const Injection& i) { return i.node == element.name; });
+                    cleared_nodes_.push_back(element.name);
+                }
                 // Built as at the time of the command, where a window that is already over is accepted and stays inactive
                 ifm::FunctionContext context{0, time};
                 context.link = element.is_link;
@@ -226,6 +233,14 @@ bool NetworkChangeCheck::change(const Element& element, const nlohmann::json& co
                 if (const auto* injection = dynamic_cast<const ifm::MessageInjection*>(function.get())) {
                     if (element.is_link) throw std::invalid_argument("messages are injected at a node, as a contingency pattern: send it to a node");
                     model_.checkInjection(element.name, injection->destination());
+                    // The bound of the model on the total rate, at the time of the command: the contingencies in force
+                    // that have not ended by then (none after a clear of the network), those of the file before it, its own
+                    double total = cleared_ ? 0.0 : model_.injectedRateAfter(time, cleared_nodes_);
+                    for (const Injection& i : injections_)
+                        if (i.ends > time) total += i.rate;
+                    total += injection->rate();
+                    if (total > ifm::MessageInjection::kMaxTotalRate) throw std::invalid_argument(ifm::MessageInjection::totalRefusal(total));
+                    injections_.push_back({element.name, injection->endsAt(), injection->rate()});
                 }
             }
         }

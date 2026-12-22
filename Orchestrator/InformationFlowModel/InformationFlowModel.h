@@ -132,6 +132,20 @@ class InformationFlowModel {
             network_graph_->injectionPath(node, destination);
         }
 
+        /**
+         * The messages per second of the contingencies of the model that inject messages and whose window ends after
+         * 'after', on the nodes not named in 'except' (NetworkGraph::injectedRateAfter): for the check of a scenario file.
+         */
+        void checkInjectedTotal(const std::vector<std::string>& nodes, const nlohmann::json& list) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            network_graph_->checkInjectedTotal(nodes, list);
+        }
+
+        double injectedRateAfter(double after, const std::vector<std::string>& except) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            return network_graph_->injectedRateAfter(after, except);
+        }
+
         nlohmann::json getNodeState(const std::string& node_name) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getNodeState(node_name);
