@@ -84,15 +84,16 @@ function toneColour(tone: BarTone, bar: ReceivedBar): string {
 }
 
 // The text of a part in the hue of its part of the bar, a shade darker on the light surfaces of the panel and lighter
-// on the dark ones, at 4.5:1 or more on each (#fafafa, #e8e8e8 for the light themes; #121417, #21252b for the dark
-// ones). The dark shades follow the theme class that Argus sets on the page (.dark, .one-dark): its `dark:` variant
-// follows the system setting, not the theme chosen.
+// on the dark ones, at 4.5:1 or more on each, a row under the pointer included (#fafafa, #e8e8e8 and the hover colour
+// #e6e6e6 for the light themes; #121417, #21252b and the hover colour of the dark theme #373d48 for the dark ones).
+// The dark shades follow the theme class that Argus sets on the page (.dark, .one-dark): its `dark:` variant follows
+// the system setting, not the theme chosen.
 const TEXT_CLASSES: Record<ReceivedTone, string> = {
   plain: "",
-  missing: "text-[#ce031f] [.dark_&]:text-[#fe4a49] [.one-dark_&]:text-[#fe4a49]",
-  changed: "text-[#7744de] [.dark_&]:text-[#9b76ff] [.one-dark_&]:text-[#9b76ff]",
-  nonCredible: "text-[#bb03a8] [.dark_&]:text-[#f337db] [.one-dark_&]:text-[#f337db]",
-  rejected: "text-[#3d679e] [.dark_&]:text-[#6390ca] [.one-dark_&]:text-[#6390ca]",
+  missing: "text-[#ce031f] [.dark_&]:text-[#ff837a] [.one-dark_&]:text-[#ff837a]",
+  changed: "text-[#7744de] [.dark_&]:text-[#af98ff] [.one-dark_&]:text-[#af98ff]",
+  nonCredible: "text-[#bb03a8] [.dark_&]:text-[#ff71e8] [.one-dark_&]:text-[#ff71e8]",
+  rejected: "text-[#3d679e] [.dark_&]:text-[#7cabe6] [.one-dark_&]:text-[#7cabe6]",
   forged: "font-semibold",
 };
 

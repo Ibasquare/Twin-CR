@@ -1320,24 +1320,32 @@ in magenta (delivered as non-credible), and **changed credible**, in violet (the
 messages received as sent, changed credible, changed non-credible, rejected, then missing. A part of 0 is not drawn.
 The rejected part sits on the part received, one pixel apart, and reaches the top of the bar when nothing else is
 missing; otherwise it leaves at least one empty pixel above it, and the part received gives up the pixels this needs.
-The two changed parts follow the rules of the changed part above: on a bar of three pixels or less the changed part,
-one pixel high, touches the rest of the bar; a changed part of two pixels holds the two changed parts, one pixel each,
-touching; a changed part of one pixel shows the non-credible part only; from three pixels the two are one pixel apart.
+The two changed parts follow the rules of the changed part above: a changed part of two pixels holds the two changed
+parts, one pixel each, touching; from three pixels the two are one pixel apart. When both changed parts and messages
+received as sent are there, a part received of three or four pixels gives two pixels to the changed parts (one pixel
+apart from the rest on four pixels, touching it on three), so that each part shows; a part received of two pixels has
+room for two parts only, the non-credible part and the messages received as sent, and the credible part is not drawn.
 The line names the parts in the order of the bar, with their shares: received, rejected and missing of the messages
 sent, the two changed parts of the messages received, each rounded on its own (`80 % received, delay up to 0.05 s, 15
 % rejected at ARP_1, 5.0 % missing`); a part of 0 is not named. In the line each part has the hue of its part of the
-bar, a shade darker on the light themes and lighter on the dark ones, so that it reads at 4.5:1 or more. The line also
-says how many non-credible values a check flagged invalid, the element that lost the most of the rejected messages
-with the number of the others ("rejected at ARP_1 and 2 others"; "and others" when the model counted some under
-`(other elements)`), and the forged messages, apart, when there are any (`forged: 3 delivered, 2 rejected`). The sent,
-received and changed counts come from the database; the rejected, non-credible, flagged and forged counts from the
-model. The two are counted independently and at slightly different instants, so the model's counts of rejected,
-non-credible and flagged messages are held to the database's, second by second: no more rejected than missing in that
-second, no more non-credible than changed, no more flagged than non-credible; over the line, rejected and missing
-together are what the window misses (a message received in one second that the table of sent messages does not hold
-makes up for one missing in another), rejected being cut last. What the model counts beyond is not shown, and the
-element is then not named, since the record does not say in which seconds each element lost its messages. The forged
-counts are shown as the model gives them, over the seconds the line sums up.
+bar, a shade darker on the light themes and lighter on the dark ones, so that it reads at 4.5:1 or more on the panel and on a row under the pointer (the One Dark theme
+excepted there: its hover colour is a light grey). The line also
+says how many non-credible values a check flagged invalid, the element where the rejected messages were lost when
+they were all lost at one element (`rejected at ARP_1`: rejected there, or lost in the reset of a session that a check
+there ended; no element is named when they were lost at several), and the forged messages, apart, when there are any
+(`forged: 3 delivered, 2 rejected`). The sent, received and changed counts come from the database; the rejected,
+non-credible, flagged and forged counts from the model. A forged message is not a message of the source: the model
+counts it under the forged counts only, and the panel takes the forged messages delivered out of what the database
+counts as received from the source, second by second. The two are counted independently and at slightly different
+instants, so the model's counts of rejected, non-credible and flagged messages are held to the database's, second by
+second: no more rejected than missing in that second, no more non-credible than changed, no more flagged than
+non-credible. The line sums what the bars draw: a second that received more than it sent counts what it sent, and
+received, rejected and missing add up to the messages sent. What the model counts beyond is not shown, and the
+element is then not named, since the record does not say in which seconds each element lost its messages; nor is it
+when the counts per element do not add up to the rejected messages of the line. The forged counts are shown as the
+model gives them, over the seconds the line sums up. For forged messages the State section of the node that sends them
+says `rejected` (stopped by a check) and `lost` (lost elsewhere: in a reset, at an element out of service, in a full
+buffer), while the row of the panel counts both as `forged: N rejected`.
 
 The record is asked for the seconds the line sums up: from the first second of the window to the last one before the
 two seconds left out, both included; the bars of those two seconds are not split. The split is shown only when the
