@@ -210,9 +210,9 @@ class Session {
             return reply;
         }
 
-        /** A measurement sent by 'source' to the SCADA at 'time'. */
-        void sendMeasurement(const std::string& source, const std::string& id, double time) {
-            Orchestrator::get().emitLater(MeasurementSent(id, Value(1.0), time, "SCADA", model_->getPath(source, "SCADA"), "test", std::nullopt), time);
+        /** A measurement sent by 'source' to the SCADA at 'time', on 'topic'. */
+        void sendMeasurement(const std::string& source, const std::string& id, double time, const std::string& topic = "test") {
+            Orchestrator::get().emitLater(MeasurementSent(id, Value(1.0), time, "SCADA", model_->getPath(source, "SCADA"), topic, std::nullopt), time);
         }
 
         /** One measurement per 'step' seconds from 'source', from 'from' (included) to 'to' (excluded). */

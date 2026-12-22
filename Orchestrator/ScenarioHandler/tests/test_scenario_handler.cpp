@@ -1840,3 +1840,99 @@ TEST(ScenarioFile, ABackupIsCheckedAtLoad) {
     const std::string removal = R"({"t_start": 15, "command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}], "backup": null})";
     EXPECT_TRUE(contains(refusalAtLoad(fileOf({backupCommand(10), removal, pattern_on_backup})), "switchover"));
 }
+
+// --- get_integrity_record ------------------------------------------------------------------------------------------------
+
+namespace {
+
+// substation_1 falsifies its values in a way that only the verification of their protection detects; ARP_1 verifies it
+void falsifyAndCheck(Session& session) {
+    const json falsified = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                             {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                             {"corruption_functions", json::array({{{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}}})}});
+    ASSERT_EQ(falsified.at("status"), "OK") << falsified.dump();
+    const json checked = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array({"ARP_1"})}, {"links", json::array()},
+                                           {"corruption_functions", json::array({{{"type", "integrity_check"}}})}});
+    ASSERT_EQ(checked.at("status"), "OK") << checked.dump();
+}
+
+}  // namespace
+
+TEST(IntegrityRecordCommand, TheRecordOfEachPairPerSecond) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json empty = session.sendLive({{"command", "get_integrity_record"}});
+    ASSERT_EQ(empty.at("status"), "OK") << empty.dump();
+    EXPECT_TRUE(empty.at("reply").at("sources").empty());
+    EXPECT_TRUE(empty.at("reply").at("from").is_null());
+
+    falsifyAndCheck(session);
+    for (int i = 0; i < 9; i++) {
+        session.sendMeasurement("substation_1", "S1_" + std::to_string(i), 1.25 + i, "substation_1");
+        session.sendMeasurement("substation_3", "S3_" + std::to_string(i), 1.25 + i, "substation_3");
+    }
+    session.run(12);
+    EXPECT_EQ(session.receptions().size(), 9u);  // those of substation_3
+
+    const json reply = session.sendLive({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1", "substation_3"})}, {"from", 3}, {"to", 5}});
+    ASSERT_EQ(reply.at("status"), "OK") << reply.dump();
+    const json& body = reply.at("reply");
+    EXPECT_EQ(body.at("time"), session.now());
+    EXPECT_EQ(body.at("from"), 3);
+    EXPECT_EQ(body.at("to"), 5);
+    EXPECT_EQ(body.at("overflow"), 0);
+    ASSERT_EQ(body.at("sources").size(), 1u);  // substation_3 has nothing recorded
+    EXPECT_EQ(body.at("sources")[0].at("source"), "substation_1");
+    EXPECT_EQ(body.at("sources")[0].at("destination"), "SCADA");
+    EXPECT_EQ(body.at("sources")[0].at("seconds"), json::parse("[[3, 1, 0, 0, 0, 0, 0], [4, 1, 0, 0, 0, 0, 0], [5, 1, 0, 0, 0, 0, 0]]"));
+    EXPECT_EQ(body.at("sources")[0].at("rejected_at"), json::parse(R"({"ARP_1": 3})"));
+
+    // Every pair, every second kept
+    const json all = session.sendLive({{"command", "get_integrity_record"}, {"sources", json::array()}});
+    ASSERT_EQ(all.at("status"), "OK") << all.dump();
+    EXPECT_EQ(all.at("reply").at("from"), 9 - 119);
+    EXPECT_EQ(all.at("reply").at("to"), 9);
+    EXPECT_EQ(all.at("reply").at("sources")[0].at("seconds").size(), 9u);
+    EXPECT_EQ(all.at("reply").at("sources")[0].at("rejected_at"), json::parse(R"({"ARP_1": 9})"));
+}
+
+TEST(IntegrityRecordCommand, AWrongRequestIsRefusedWithWhatToWrite) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    auto status = [&session](const json& command) { return session.sendLive(command).at("status").get<std::string>(); };
+    const std::string limit = std::to_string(ScenarioHandler::kMaxStateElements);
+
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"source", "substation_1"}}),
+              "Command 'get_integrity_record': unknown key 'source' (command, sources, from, to)");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"t_start", 3}}),
+              "Command 'get_integrity_record': unknown key 't_start' (command, sources, from, to); a state is read when the command arrives");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"sources", "substation_1"}}),
+              "Command 'get_integrity_record': 'sources' must be a list of sources (the topics of the messages), at most " + limit);
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1", 2})}}),
+              "Command 'get_integrity_record', sources[1]: a source is given by its topic");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"from", 1.5}}),
+              "Command 'get_integrity_record': 'from' must be a whole second (the time of emission of the messages)");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"to", "end"}}),
+              "Command 'get_integrity_record': 'to' must be a whole second (the time of emission of the messages)");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"from", 10}, {"to", 9}}),
+              "Command 'get_integrity_record': 'from' (10) is after 'to' (9)");
+    json sources = json::array();
+    for (size_t i = 0; i <= ScenarioHandler::kMaxStateElements; i++) sources.push_back("substation_1");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"sources", sources}}),
+              "Command 'get_integrity_record': " + std::to_string(ScenarioHandler::kMaxStateElements + 1) + " sources asked, at most " + limit +
+                  " in one command: send several commands");
+}
+
+TEST(IntegrityRecordCommand, AScenarioFileWithAWrongCheckOrRecordRequestIsRefusedAtTheStart) {
+    std::string refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+            "corruption_functions": [{"type": "integrity_check", "action": "flag", "session_reset": 5}]})"}));
+    EXPECT_TRUE(contains(refusal, "is refused for node 'ARP_1': Corruption function 'integrity_check': 'session_reset' goes with \"action\": \"drop\"")) << refusal;
+    // A state command reads the model when it arrives: in a file, as the other state commands, it is refused
+    refusal = refusalAtLoad(fileOf({R"({"t_start": 30, "command": "get_integrity_record", "from": 1, "to": 9})"}));
+    EXPECT_TRUE(contains(refusal, "Command 'get_integrity_record': unknown key 't_start' (command, sources, from, to); a state is read when the command arrives")) << refusal;
+    EXPECT_EQ(refusalAtLoad(fileOf({
+                  R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+                      "corruption_functions": [{"type": "integrity_check", "kinds": ["control"], "session_reset": 5}]})"})),
+              "");
+}

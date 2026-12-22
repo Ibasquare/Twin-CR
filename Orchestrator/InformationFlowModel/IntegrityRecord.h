@@ -1,0 +1,105 @@
+/*
+Copyright (c) 2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+#ifndef IFM_INTEGRITY_RECORD_H
+#define IFM_INTEGRITY_RECORD_H
+
+#include "Information.h"
+
+#include <nlohmann/json.hpp>
+#include <ser20/types/array.hpp>
+#include <ser20/types/map.hpp>
+#include <ser20/types/string.hpp>
+#include <ser20/types/utility.hpp>
+#include <ser20/types/vector.hpp>
+
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+/**
+ * What became of the non-credible messages, per pair (source, destination) and per second: the record that the
+ * command get_integrity_record reads.
+ *
+ * The source of a message is its topic. A second is the whole second of the time the message was sent. For each pair
+ * and each second, among the last kWindowSeconds seconds seen (the latest second of emission seen and the 119 before
+ * it), the record counts:
+ *   rejected         non-credible messages lost at an element (an integrity check that drops them, or another
+ *                    function that loses them), with the elements that rejected them (the kElementsPerSecond first
+ *                    ones by name, the others together under kOtherElements);
+ *   flagged          non-credible messages delivered with the validity invalid by an integrity check;
+ *   delivered        non-credible messages delivered to their destination, flagged ones included;
+ *   lost_in_reset    messages lost in the reset of a session that an integrity check ended;
+ *   forged_rejected, forged_delivered: the same for injected messages (message_mark::kForged), which the model does not
+ *                    make yet.
+ * A message without a mark never touches the record. A pair is kept from the first message recorded for it; when
+ * kMaxPairs pairs are kept, the messages of a new pair are counted under "overflow" only. The record is part of the
+ * dump of the network graph.
+ */
+class IntegrityRecord {
+    public:
+        static constexpr int64_t kWindowSeconds = 120;
+        static constexpr size_t kMaxPairs = 10000;
+        static constexpr size_t kElementsPerSecond = 3;
+        static constexpr const char* kOtherElements = "(other elements)";
+
+        enum Column : size_t { kRejected = 0, kFlagged, kDelivered, kLostInReset, kForgedRejected, kForgedDelivered, kColumns };
+
+        /** A marked message lost at 'element' (its name). */
+        void lost(const InformationReceived& info, const std::string& element);
+
+        /** A marked message that reaches its destination. */
+        void delivered(const InformationReceived& info);
+
+        bool empty() const { return pairs_.empty() && overflow_ == 0; }
+        size_t pairs() const { return pairs_.size(); }
+        uint64_t overflow() const { return overflow_; }
+
+        /** The first second kept and the latest one seen; none before the first message recorded. */
+        std::optional<std::pair<int64_t, int64_t>> window() const;
+
+        /**
+         * The reply of get_integrity_record at simulation time 'now': the pairs of the 'sources' asked (every pair when
+         * empty, at most 'max_pairs', the others counted under "omitted"), their seconds from 'from' to 'to' (whole
+         * seconds, both included; by default the seconds kept), the non-zero ones only, in increasing order. A pair with
+         * no second in the range is left out.
+         */
+        nlohmann::json reply(double now, const std::vector<std::string>& sources, std::optional<int64_t> from, std::optional<int64_t> to,
+                             size_t max_pairs) const;
+
+        template <class Archive>
+        void serialize(Archive& ar) {
+            ar(pairs_, latest_, overflow_);
+        }
+
+        struct Second {
+            int64_t second = 0;
+            std::array<uint32_t, kColumns> counts{};
+            std::vector<std::pair<std::string, uint32_t>> rejected_at;  // at most kElementsPerSecond + 1 entries
+
+            template <class Archive>
+            void serialize(Archive& ar) {
+                ar(second, counts, rejected_at);
+            }
+        };
+
+    private:
+        /** The row of the second of 'info' for its pair; null when the message is older than the window or the pair cannot be kept. */
+        Second* row(const InformationReceived& info);
+
+        std::map<std::pair<std::string, std::string>, std::vector<Second>> pairs_;  // (source, destination): seconds in increasing order
+        int64_t latest_ = std::numeric_limits<int64_t>::min();                       // latest second seen
+        uint64_t overflow_ = 0;
+};
+
+#endif // IFM_INTEGRITY_RECORD_H

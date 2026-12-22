@@ -53,7 +53,8 @@ class ScenarioHandler : public ScenarioHandlerInterface {
 
         /**
          * Most elements (nodes and links together) whose state one get_network_state command returns: it bounds the
-         * time the reply takes to build and its size.
+         * time the reply takes to build and its size. It bounds the same way the sources asked and the pairs returned
+         * by one get_integrity_record command.
          */
         static constexpr size_t kMaxStateElements = 500;
 
@@ -98,6 +99,13 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          * read (null is returned). Throws std::invalid_argument for a wrong request or an element that does not exist.
          */
         nlohmann::json stateReply(const std::string& command, const nlohmann::json& scenario, Mode mode);
+
+        /**
+         * Reply of get_integrity_record: the record of the sources asked (every pair when none, at most
+         * kMaxStateElements pairs), from 'from' to 'to' (InformationFlowModel::getIntegrityRecord). With Mode::Validate
+         * the request is checked and nothing is read (null is returned). Throws std::invalid_argument for a wrong request.
+         */
+        nlohmann::json integrityRecordReply(const nlohmann::json& scenario, Mode mode);
 
         /** The power system simulator; throws std::invalid_argument in a session without one. */
         DynawoInterface& dynawoInterface() const;

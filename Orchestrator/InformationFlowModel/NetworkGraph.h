@@ -12,6 +12,7 @@ co-simulation of power systems.
 #include "CommunicationElements.h"
 #include "CommunicationLinks.h"
 #include "CommunicationNodes.h"
+#include "IntegrityRecord.h"
 
 #include <graaflib/graph.h>
 #include <graaflib/types.h>
@@ -152,6 +153,20 @@ class NetworkGraph {
         void carryOn(MeasurementReceived& info, size_t hop, bool link);
         void carryOn(ControlReceived& info, size_t hop, bool link);
 
+        /**
+         * A message that reaches its destination: one with a mark (message_mark, Information.h) goes to the integrity
+         * record; one without costs the test of its mark.
+         */
+        [[gnu::always_inline]] inline void delivered(const InformationReceived& info) {
+            if (info.mark) [[unlikely]] recordDelivered(info);
+        }
+
+        /** A marked message lost at the element from 'from' to 'to' (a node: from == to, 'link' false). */
+        void recordLost(const InformationReceived& info, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link);
+
+        /** The integrity record (IntegrityRecord.h); null until a marked message is recorded. */
+        const IntegrityRecord* integrityRecord() const { return integrity_record_.get(); }
+
         CommunicationNode& getNode(graaf::vertex_id_t id) const { return *graph_fast_node_accesser_[id]; }
         size_t nodeCount() const { return graph_fast_node_accesser_.size(); }
         std::shared_ptr<CommunicationNode> getNodePtr(graaf::vertex_id_t id) { return graph_fast_node_accesser_[id]; }
@@ -266,6 +281,9 @@ class NetworkGraph {
         template<class Archive>
         void save(Archive& ar) const {
             ar(graph_.get_vertices(), graph_.get_edges(), graph_fast_node_accesser_, graph_fast_link_accesser_, node_name_to_id_, link_names_, monitored_paths_, computed_routes_, seed_);
+            // The integrity record last, and only when there is one: the dump of a model without marked messages is
+            // the one written before the record existed
+            if (integrity_record_ && !integrity_record_->empty()) ar(kIntegrityRecordTag, *integrity_record_);
         }
 
         template <class Archive>
@@ -273,6 +291,7 @@ class NetworkGraph {
             std::unordered_map<graaf::vertex_id_t, std::shared_ptr<CommunicationNode>> vertices;
             std::unordered_map<graaf::edge_id_t, std::shared_ptr<CommunicationLink>, graaf::edge_id_hash> edges;
             ar(vertices, edges, graph_fast_node_accesser_, graph_fast_link_accesser_, node_name_to_id_, link_names_, monitored_paths_, computed_routes_, seed_);
+            loadIntegrityRecord(ar);
 
             // Rebuild graph manually as it cannot be automatically serialized
             for (graaf::vertex_id_t i = 0; i < graph_fast_node_accesser_.size(); i++) {
@@ -292,6 +311,25 @@ class NetworkGraph {
         }
 
     private:
+        static constexpr uint64_t kIntegrityRecordTag = 0x7265636f72640001;  // what follows is the integrity record
+
+        /** The integrity record at the end of a dump, if it has one: a dump that ends before it has none. */
+        template <class Archive>
+        void loadIntegrityRecord(Archive& ar) {
+            integrity_record_.reset();
+            uint64_t tag = 0;
+            try {
+                ar(tag);
+            } catch (const ser20::Exception&) {
+                return;  // the end of the dump
+            }
+            if (tag != kIntegrityRecordTag) throw std::runtime_error("unexpected data after the network graph in the dump");
+            integrity_record_ = std::make_unique<IntegrityRecord>();
+            ar(*integrity_record_);
+        }
+
+        [[gnu::cold, gnu::noinline]] void recordDelivered(const InformationReceived& info);
+
         void addCommunicationNodeToGraph(std::string name, std::string type);
         void addCommunicationLinkToGraph(std::string source, std::string destination, std::string channel_type);
         template <class T>
@@ -315,6 +353,7 @@ class NetworkGraph {
         std::unordered_map<std::pair<graaf::vertex_id_t, graaf::vertex_id_t>, std::vector<graaf::vertex_id_t>, PairHash> computed_routes_;
         std::unordered_set<std::string> cycosim_nodes_;
         uint64_t seed_ = 0;
+        std::unique_ptr<IntegrityRecord> integrity_record_;  // made at the first marked message recorded
 };
 
 #endif // NETWORK_GRAPH_H

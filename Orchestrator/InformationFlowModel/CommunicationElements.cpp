@@ -166,7 +166,8 @@ bool CommunicationElement::keepIfHeld(const ControlReceived& info) {
 }
 
 bool CommunicationElement::lostHere(const InformationReceived& info) {
-    (void) info;
+    // A non-credible message, or one lost in a reset, goes to the integrity record of the graph
+    if (graph_ && (info.mark & (message_mark::kNonCredible | message_mark::kForged | message_mark::kLostInReset))) graph_->recordLost(info, vertex_from_, vertex_to_, link_);
     return 1;
 }
 

@@ -18,6 +18,7 @@ co-simulation of power systems.
 #include "Information.h"
 #include "IntegrityCheck.h"
 #include "IntegrityFunctions.h"
+#include "IntegrityRecord.h"
 #include "NetworkGraph.h"
 #include "Orchestrator.h"
 #include "Tase2.h"
@@ -210,6 +211,7 @@ class Network : public ::testing::Test {
             Received received(sent, now());
             received.mark = marks_.count(sent.id) ? marks_.at(sent.id) : 0;  // as a function before the first element would
             if (graph_->propagate<NetworkGraph::From::kStart>(received)) return;  // the code of the information flow model
+            graph_->delivered(received);
             const double time = received.time_received;
             Orchestrator::get().emitLater(std::move(received), time);
         }
@@ -896,4 +898,149 @@ TEST_F(Network, ANonCredibleMessageThatTheCheckFlagsReachesTheScadaInvalidAndMar
     EXPECT_EQ(got[0].mark, mark::kNonCredible | mark::kFlagged);
     EXPECT_FALSE(got[1].invalid);
     EXPECT_EQ(got[1].mark, 0);
+}
+
+// --- The integrity record ------------------------------------------------------------------------------------------------
+
+namespace {
+
+MeasurementReceived sentAt(const std::string& topic, const std::string& destination, double sent, uint8_t with_mark) {
+    MeasurementReceived m = measurement("X", Value(1.0), sent, tagged(TM), topic);
+    m.destination = destination;
+    m.mark = with_mark;
+    return m;
+}
+
+json rows(const json& reply, size_t entry = 0) { return reply.at("sources").at(entry).at("seconds"); }
+
+}  // namespace
+
+TEST(IntegrityRecord, ItCountsPerPairAndPerSecondWhatBecameOfTheMarkedMessages) {
+    IntegrityRecord record;
+    record.delivered(sentAt("substation_1", "SCADA", 112.2, 0));
+    EXPECT_TRUE(record.empty());  // a message without a mark is not recorded
+    record.lost(sentAt("substation_1", "SCADA", 112.2, mark::kNonCredible | mark::kLost), "ARP_1");
+    record.lost(sentAt("substation_1", "SCADA", 112.7, mark::kNonCredible | mark::kLost), "ARP_1");
+    record.lost(sentAt("substation_1", "SCADA", 112.9, mark::kNonCredible | mark::kLost), "GW -> SCADA");
+    record.lost(sentAt("substation_1", "SCADA", 113.0, mark::kLost | mark::kLostInReset), "ARP_1");
+    record.lost(sentAt("substation_1", "SCADA", 113.5, mark::kNonCredible | mark::kLost | mark::kLostInReset), "ARP_1");
+    record.delivered(sentAt("substation_1", "SCADA", 114.0, mark::kNonCredible));
+    record.delivered(sentAt("substation_1", "SCADA", 114.0, mark::kNonCredible | mark::kFlagged));
+    record.delivered(sentAt("substation_2", "SCADA", 114.5, mark::kNonCredible));
+    record.lost(sentAt("substation_2", "RTU", 115.0, mark::kForged | mark::kLost), "ARP_2");
+    record.delivered(sentAt("substation_2", "RTU", 115.0, mark::kForged));
+    EXPECT_EQ(record.pairs(), 3u);
+
+    const json all = record.reply(116.0, {}, std::nullopt, std::nullopt, 500);
+    EXPECT_EQ(all.at("from"), 115 - 119);
+    EXPECT_EQ(all.at("to"), 115);
+    EXPECT_EQ(all.at("overflow"), 0);
+    EXPECT_EQ(all.at("omitted"), 0);
+    ASSERT_EQ(all.at("sources").size(), 3u);  // in the order of the pairs: (source, destination)
+    EXPECT_EQ(all.at("sources").at(0).at("source"), "substation_1");
+    EXPECT_EQ(all.at("sources").at(0).at("destination"), "SCADA");
+    //                       second rej flag deliv reset f_rej f_deliv
+    EXPECT_EQ(rows(all, 0), json::parse("[[112, 3, 0, 0, 0, 0, 0], [113, 0, 0, 0, 2, 0, 0], [114, 0, 1, 2, 0, 0, 0]]"));
+    EXPECT_EQ(all.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 2, "GW -> SCADA": 1})"));
+    EXPECT_EQ(all.at("sources").at(1).at("destination"), "RTU");
+    EXPECT_EQ(rows(all, 1), json::parse("[[115, 0, 0, 0, 0, 1, 1]]"));
+    EXPECT_EQ(rows(all, 2), json::parse("[[114, 0, 0, 1, 0, 0, 0]]"));
+
+    // Asked by source and by seconds, both ends included
+    const json some = record.reply(116.0, {"substation_1"}, 113, 114, 500);
+    ASSERT_EQ(some.at("sources").size(), 1u);
+    EXPECT_EQ(rows(some), json::parse("[[113, 0, 0, 0, 2, 0, 0], [114, 0, 1, 2, 0, 0, 0]]"));
+    EXPECT_EQ(some.at("sources").at(0).at("rejected_at"), json::object());
+    EXPECT_TRUE(record.reply(116.0, {"substation_9"}, std::nullopt, std::nullopt, 500).at("sources").empty());
+    // At most so many pairs: the others are counted
+    const json bounded = record.reply(116.0, {}, std::nullopt, std::nullopt, 2);
+    EXPECT_EQ(bounded.at("sources").size(), 2u);
+    EXPECT_EQ(bounded.at("omitted"), 1);
+}
+
+TEST(IntegrityRecord, ItKeepsTheLast120SecondsAFewElementsPerSecondAndABoundedNumberOfPairs) {
+    IntegrityRecord record;
+    for (int t = 0; t < 300; t++) record.lost(sentAt("s", "SCADA", t + 0.5, mark::kNonCredible | mark::kLost), "E");
+    json reply = record.reply(300.0, {}, std::nullopt, std::nullopt, 500);
+    EXPECT_EQ(reply.at("from"), 180);
+    EXPECT_EQ(reply.at("to"), 299);
+    EXPECT_EQ(rows(reply).size(), 120u);
+    EXPECT_EQ(rows(reply).at(0).at(0), 180);
+    // A message older than the window is not recorded
+    record.lost(sentAt("s", "SCADA", 10.0, mark::kNonCredible | mark::kLost), "E");
+    EXPECT_EQ(rows(record.reply(300.0, {}, 0, 400, 500)).size(), 120u);
+    // Elements of one second: the first three by name, the others together
+    for (const char* e : {"A", "B", "C", "D", "E", "A"}) record.lost(sentAt("t", "SCADA", 299.0, mark::kNonCredible | mark::kLost), e);
+    reply = record.reply(300.0, {"t"}, std::nullopt, std::nullopt, 500);
+    EXPECT_EQ(reply.at("sources").at(0).at("rejected_at"), json::parse(R"j({"A": 2, "B": 1, "C": 1, "(other elements)": 2})j"));
+    // Pairs beyond the bound: counted under overflow
+    IntegrityRecord many;
+    for (size_t i = 0; i < IntegrityRecord::kMaxPairs + 5; i++) many.delivered(sentAt("s" + std::to_string(i), "SCADA", 1.0, mark::kNonCredible));
+    EXPECT_EQ(many.pairs(), IntegrityRecord::kMaxPairs);
+    EXPECT_EQ(many.overflow(), 5u);
+    many.delivered(sentAt("s0", "SCADA", 1.0, mark::kNonCredible));  // a pair kept is still counted
+    EXPECT_EQ(many.overflow(), 5u);
+}
+
+TEST_F(Network, TheRecordCountsWhatTheChecksDidAndOnlyMarkedMessagesTouchIt) {
+    for (int i = 0; i < 20; i++) send("RTU_1", "U" + std::to_string(i), 1.0);
+    at(1.0);
+    EXPECT_EQ(graph_->integrityRecord(), nullptr);  // no marked message: no record
+    nodeCommand("GW", {{"corruption_functions", {{{"type", "integrity_check"}, {"session_reset", 2.0}}}}});
+    nodeCommand("SCADA", {{"corruption_functions", {{{"type", "integrity_check"}, {"action", "flag"}}}}});
+    at(10.0);
+    send("RTU_1", "A", 1.0, mark::kNonCredible);  // rejected at GW
+    send("RTU_1", "B", 1.0);                      // lost in the reset
+    send("RTU_2", "C", 1.0);                      // delivered
+    at(20.3);
+    send("RTU_2", "D", 1.0, mark::kNonCredible);  // rejected at GW
+    // The check of the GW now trusts: D2 reaches the SCADA, which flags it
+    nodeCommand("GW", {{"corruption_functions", {{{"type", "integrity_check"}, {"action", "trust"}}}}});
+    nodeCommand("SCADA", {{"corruption_functions", json::array()}});
+    send("RTU_2", "D2", 1.0, mark::kNonCredible);
+    at(21.0);
+    ASSERT_NE(graph_->integrityRecord(), nullptr);
+    json reply = graph_->integrityRecord()->reply(21.0, {}, std::nullopt, std::nullopt, 500);
+    ASSERT_EQ(reply.at("sources").size(), 2u);
+    EXPECT_EQ(reply.at("sources").at(0).at("source"), "RTU_1");
+    EXPECT_EQ(rows(reply, 0), json::parse("[[10, 1, 0, 0, 1, 0, 0]]"));
+    EXPECT_EQ(reply.at("sources").at(0).at("rejected_at"), json::parse(R"({"GW": 1})"));
+    EXPECT_EQ(rows(reply, 1), json::parse("[[20, 1, 0, 0, 0, 0, 0]]"));  // D2 trusted: delivered as credible, not recorded
+
+    // Flagged at the SCADA, delivered with its mark; through a dump
+    nodeCommand("GW", {{"corruption_functions", json::array()}});
+    nodeCommand("SCADA", {{"corruption_functions", {{{"type", "integrity_check"}, {"action", "flag"}}}}});
+    send("RTU_2", "E", 1.0, mark::kNonCredible);
+    restore(dump(), 21.0);
+    at(22.0);
+    reply = graph_->integrityRecord()->reply(22.0, {"RTU_2"}, 21, 21, 500);
+    EXPECT_EQ(rows(reply), json::parse("[[21, 0, 1, 1, 0, 0, 0]]"));
+    EXPECT_EQ(rows(graph_->integrityRecord()->reply(22.0, {"RTU_2"}, std::nullopt, std::nullopt, 500)),
+              json::parse("[[20, 1, 0, 0, 0, 0, 0], [21, 0, 1, 1, 0, 0, 0]]"));
+}
+
+TEST_F(Network, ADumpWithoutMarkedMessagesHasNoRecordAndOneWithMarkedMessagesKeepsIt) {
+    // The bytes that open the record at the end of a dump
+    const std::string tag("\x01\x00" "drocer", 8);
+    nodeCommand("GW", {{"corruption_functions", {{{"type", "integrity_check"}}}}});
+    for (int i = 0; i < 5; i++) send("RTU_1", "U" + std::to_string(i), 1.0);
+    at(1.0);
+    const std::string first = dump();
+    EXPECT_EQ(first.find(tag), std::string::npos);
+    restore(first, 1.0);
+    EXPECT_EQ(graph_->integrityRecord(), nullptr);
+    // With a record: it is written at the end, and read back
+    send("RTU_1", "A", 1.0, mark::kNonCredible);
+    at(2.0);
+    const std::string second = dump();
+    const size_t at_tag = second.rfind(tag);
+    ASSERT_NE(at_tag, std::string::npos);
+    const json before = graph_->integrityRecord()->reply(2.0, {}, std::nullopt, std::nullopt, 500);
+    restore(second, 2.0);
+    ASSERT_NE(graph_->integrityRecord(), nullptr);
+    EXPECT_EQ(graph_->integrityRecord()->reply(2.0, {}, std::nullopt, std::nullopt, 500), before);
+    EXPECT_EQ(rows(before), json::parse("[[1, 1, 0, 0, 0, 0, 0]]"));
+    // Anything else after the graph is refused
+    std::string wrong = second.substr(0, at_tag) + std::string(8, '\x07');
+    EXPECT_THROW(restore(wrong, 2.0), std::runtime_error);
 }

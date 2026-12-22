@@ -66,6 +66,7 @@ void InformationFlowModel::handleMeasurementSent(const MeasurementSent& info) {
     // Apply delay, drop and corruption functions on the created MeasurementReceived event (possibly modifying info.time_received and info.value)
     bool dropped = propagateInformation<MeasurementReceived>(info_received);
     if (!dropped) {
+        network_graph_->delivered(info_received);  // a marked message goes to the integrity record
         // Emit the event if it is not dropped
         Orchestrator::get().emitLater(std::move(info_received), info_received.time_received);
     }
@@ -77,6 +78,7 @@ void InformationFlowModel::handleControlSent(const ControlSent& info) {
     // Apply delay, drop and corruption functions on the created ControlReceived event (possibly modifying info.time_received and info.value)
     bool dropped = propagateInformation<ControlReceived>(info_received);
     if (!dropped) {
+        network_graph_->delivered(info_received);  // a marked message goes to the integrity record
         // Emit the event if it is not dropped
         Orchestrator::get().emitLater(std::move(info_received), info_received.time_received);
     }

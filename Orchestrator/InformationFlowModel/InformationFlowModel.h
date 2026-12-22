@@ -132,6 +132,14 @@ class InformationFlowModel {
             return network_graph_->getLinkState(source, destination);
         }
 
+        /** The reply of get_integrity_record (IntegrityRecord::reply), from an empty record before the first marked message. */
+        nlohmann::json getIntegrityRecord(const std::vector<std::string>& sources, std::optional<int64_t> from, std::optional<int64_t> to, size_t max_pairs) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            const double now = Orchestrator::get().getCurrentTime();
+            if (const IntegrityRecord* record = network_graph_->integrityRecord()) return record->reply(now, sources, from, to, max_pairs);
+            return IntegrityRecord{}.reply(now, sources, from, to, max_pairs);
+        }
+
         nlohmann::json getPathConfig(const std::string& source, const std::string& destination) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getPathConfig(source, destination);

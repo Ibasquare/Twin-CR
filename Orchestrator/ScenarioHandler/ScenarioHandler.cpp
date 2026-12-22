@@ -50,6 +50,7 @@ enum class Command {
     GetNodeState,
     GetLinkState,
     GetNetworkState,
+    GetIntegrityRecord,
     GetSimulationName,
     GetInitialClockTime,
     AddDslSubscription,
@@ -81,6 +82,7 @@ const std::unordered_map<std::string, Command> COMMANDS = {
     {"get_node_state", Command::GetNodeState},
     {"get_link_state", Command::GetLinkState},
     {"get_network_state", Command::GetNetworkState},
+    {"get_integrity_record", Command::GetIntegrityRecord},
     {"get_simulation_name", Command::GetSimulationName},
     {"get_initial_clock_time", Command::GetInitialClockTime},
     {"add_dsl_subscription", Command::AddDslSubscription},
@@ -599,6 +601,12 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                 if (mode == Mode::Execute) reply["reply"] = std::move(state);
                 break;
             }
+            case Command::GetIntegrityRecord: {
+                // What became of the non-credible messages, per source and destination and per second (IntegrityRecord.h)
+                nlohmann::json record = integrityRecordReply(scenario, mode);
+                if (mode == Mode::Execute) reply["reply"] = std::move(record);
+                break;
+            }
             case Command::GetSimulationName: {
                 reply["reply"] = Orchestrator::get().getSimulationName();
                 break;
@@ -762,6 +770,36 @@ void ScenarioHandler::stopStaggeredChangesAt(double time) {
     } else {
         stopStaggeredChanges();
     }
+}
+
+nlohmann::json ScenarioHandler::integrityRecordReply(const nlohmann::json& scenario, Mode mode) {
+    const std::string command = "get_integrity_record";
+    const std::string owner = "Command '" + command + "'";
+    checkStateCommandKeys(scenario, command, {"sources", "from", "to"});
+    const std::string limit = std::to_string(kMaxStateElements);
+    std::vector<std::string> sources;
+    if (scenario.contains("sources")) {
+        const nlohmann::json& list = scenario["sources"];
+        if (!list.is_array()) throw std::invalid_argument(owner + ": 'sources' must be a list of sources (the topics of the messages), at most " + limit);
+        if (list.size() > kMaxStateElements)
+            throw std::invalid_argument(owner + ": " + std::to_string(list.size()) + " sources asked, at most " + limit + " in one command: send several commands");
+        for (size_t i = 0; i < list.size(); i++) {
+            if (!list[i].is_string()) throw std::invalid_argument(owner + ", sources[" + std::to_string(i) + "]: a source is given by its topic");
+            sources.push_back(list[i].get<std::string>());
+        }
+    }
+    const auto second = [&owner, &scenario](const char* key) -> std::optional<int64_t> {
+        if (!scenario.contains(key)) return std::nullopt;
+        const nlohmann::json& t = scenario[key];
+        if (!t.is_number_integer()) throw std::invalid_argument(owner + ": '" + key + "' must be a whole second (the time of emission of the messages)");
+        return t.get<int64_t>();
+    };
+    const std::optional<int64_t> from = second("from");
+    const std::optional<int64_t> to = second("to");
+    if (from && to && *from > *to)
+        throw std::invalid_argument(owner + ": 'from' (" + std::to_string(*from) + ") is after 'to' (" + std::to_string(*to) + ")");
+    if (mode != Mode::Execute) return nullptr;
+    return information_flow_model_.getIntegrityRecord(sources, from, to, kMaxStateElements);
 }
 
 nlohmann::json ScenarioHandler::stateReply(const std::string& command, const nlohmann::json& scenario, Mode mode) {

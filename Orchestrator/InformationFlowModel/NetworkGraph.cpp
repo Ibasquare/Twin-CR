@@ -451,8 +451,20 @@ void NetworkGraph::carryOnFrom(T& info, size_t hop, bool link) {
         return;
     }
     if (link ? propagate<From::kAfterLink>(info, hop) : propagate<From::kAfterNode>(info, hop)) return;
+    delivered(info);
     const double time = info.time_received;
     Orchestrator::get().emitLater(std::move(info), time);
+}
+
+void NetworkGraph::recordDelivered(const InformationReceived& info) {
+    if (!integrity_record_) integrity_record_ = std::make_unique<IntegrityRecord>();
+    integrity_record_->delivered(info);
+}
+
+void NetworkGraph::recordLost(const InformationReceived& info, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link) {
+    if (!integrity_record_) integrity_record_ = std::make_unique<IntegrityRecord>();
+    const std::string element = link ? getNode(from).getName() + " -> " + getNode(to).getName() : getNode(from).getName();
+    integrity_record_->lost(info, element);
 }
 
 size_t NetworkGraph::clearContingencies() {
