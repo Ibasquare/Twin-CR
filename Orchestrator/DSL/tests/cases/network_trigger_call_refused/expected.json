@@ -1,0 +1,51 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "delay": 0.1,
+          "type": "fixed"
+        },
+        "links": [
+          {
+            "from": "ARP_1",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 5,
+          "pattern": "node_failure",
+          "type": "pattern"
+        },
+        "links": [],
+        "nodes": [
+          "ARP_2"
+        ]
+      },
+      "t": 8.0
+    }
+  ],
+  "read_back": {
+    "node ARP_1": {
+      "corruption_functions": [],
+      "delay_function": null,
+      "drop_function": null
+    }
+  },
+  "refusals": {
+    "when load": "Pattern 'latency' needs an element with a \"queue\" delay function (line 4: \"after 1 seconds, change network characteristics\n    link from $target to \"SCADA\",\n    delay pattern latency(extra_delay: 0.3, duration: 5 s);\") (line 1: \"slow(\"ARP_1\");\")"
+  },
+  "statuses": {
+    "drop pattern node_failure": "completed",
+    "packet_loss": "ready",
+    "when load": "interrupted"
+  }
+}

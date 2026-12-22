@@ -8,7 +8,8 @@ after 4 seconds, set load ["02_1", "03_1"] input "P" to 120;
 
 when load "01_1" output "P" > 200, open switch "04_1_breaker";
 
-// A ramp that fails at its third step stops there, with the steps before it applied
-at [6 seconds, 9 seconds] with law linear, set load "11_1" input "P" from 200 to 230;
+// A ramp on two loads whose third step fails on the second load stops there: the steps before it are applied, and the
+// event says that the first load got that last step
+at [6 seconds, 9 seconds] with law linear, set load ["11_1", "12_1"] input "P" from 200 to 230;
 
 after 8 seconds, set load "05_1" input "P" to 90;

@@ -9,7 +9,7 @@
 duration = 10
 period = 1.0
 
-fails_when_applied = ['01_1_breaker', '"03_1"', '04_1_breaker', '"value":220.0']
+fails_when_applied = ['01_1_breaker', '"03_1"', '04_1_breaker', '"iidm_id":"12_1","value":220.0']
 status_of = ['open switch "01_1_breaker"', 'load "01_1" input', 'load ["02_1", "03_1"]', 'when load', 'with law linear',
              'load "05_1"']
 replay = true

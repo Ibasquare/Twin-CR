@@ -1,0 +1,156 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 2,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 1
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "backup": {
+          "switchover": 5
+        },
+        "command": "change_network_characteristics",
+        "corruption_functions": [
+          {
+            "cap": 0.03,
+            "duration": 120,
+            "rate": 0.001,
+            "signals": [
+              "NETWORK_B1_U_value"
+            ],
+            "start": 30,
+            "type": "drift"
+          }
+        ],
+        "delay_function": {
+          "duration": 2,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 3
+      },
+      "t": 6.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "delay": 0.1,
+          "type": "fixed"
+        },
+        "links": [
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 7.0
+    }
+  ],
+  "passed_over": [
+    "The link from substation_4 to ARP_2 did not get the staggered change at 9 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+  ],
+  "passed_over_reported_by": {
+    "when load": [
+      "The link from substation_4 to ARP_2 did not get the staggered change at 9 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+    ]
+  },
+  "read_back": {
+    "link substation_3 ARP_2": {
+      "backup": {
+        "switchover": 5.0
+      },
+      "corruption_functions": [
+        {
+          "cap": 0.03,
+          "duration": 120,
+          "rate": 0.001,
+          "signals": [
+            "NETWORK_B1_U_value"
+          ],
+          "start": 30,
+          "type": "drift"
+        }
+      ],
+      "delay_function": {
+        "_nominal": {
+          "propagation_delay": 0.01
+        },
+        "_patterns": [
+          {
+            "from": 6.0,
+            "pattern": "latency",
+            "sets": [
+              "propagation_delay"
+            ],
+            "to": 8.0
+          }
+        ],
+        "link_rate_bps": 64000,
+        "max_backlog_seconds": 5.0,
+        "message_size_bytes": 60,
+        "propagation_delay": {
+          "times": [
+            6.0,
+            8.0
+          ],
+          "type": "hold",
+          "values": [
+            0.01,
+            0.31,
+            0.01
+          ]
+        },
+        "type": "queue"
+      },
+      "drop_function": null
+    },
+    "link substation_4 ARP_2": {
+      "corruption_functions": [],
+      "delay_function": {
+        "delay": 0.1,
+        "type": "fixed"
+      },
+      "drop_function": null
+    }
+  },
+  "statuses": {
+    "delay fixed": "completed",
+    "stagger 1 seconds": "completed",
+    "when load": "completed"
+  }
+}

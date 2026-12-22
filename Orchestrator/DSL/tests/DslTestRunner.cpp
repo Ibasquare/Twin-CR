@@ -163,6 +163,7 @@ void readStatuses(DSLEngine& engine, const CaseSpec& spec, nlohmann::json& resul
         auto found = findSingleEvent(engine, match);
         result["statuses"][match] = found ? found->value("status", std::string()) : "did not match exactly one event";
         if (found && found->contains("refusal")) result["refusals"][match] = found->at("refusal");
+        if (found && found->contains("passed_over")) result["passed_over_reported_by"][match] = found->at("passed_over");
     }
 }
 

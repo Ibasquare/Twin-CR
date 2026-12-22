@@ -22,7 +22,25 @@
       "command": {
         "attribute": "P",
         "command": "iidm_command",
+        "iidm_id": "12_1",
+        "value": 200.0
+      },
+      "t": 6.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
         "iidm_id": "11_1",
+        "value": 210.0
+      },
+      "t": 7.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "12_1",
         "value": 210.0
       },
       "t": 7.0
@@ -35,19 +53,31 @@
         "value": 90.0
       },
       "t": 8.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 220.0
+      },
+      "t": 8.0
     }
   ],
   "refusals": {
-    "load [\"02_1\", \"03_1\"]": "the simulator refuses \"03_1\" (1 of the 2 commands of the statement were applied before it)",
+    "load [\"02_1\", \"03_1\"]": "the simulator refuses \"03_1\" (applied before it: 1 of the 2 commands of the statement)",
     "open switch \"01_1_breaker\"": "the simulator refuses 01_1_breaker",
     "when load": "the simulator refuses 04_1_breaker",
-    "with law linear": "the simulator refuses \"value\":220.0 (the ramp stops at 8 s)"
+    "with law linear": "the simulator refuses \"iidm_id\":\"12_1\",\"value\":220.0 (the ramp stops at 8 s; that last step reached 1 of its 2 elements)"
   },
   "replayed": [
     "after \"run/opened\" is completed, set load \"01_1\" input \"P\" to 80;",
     "when load \"01_1\" output \"P\" > 200, open switch \"04_1_breaker\";",
+    "// not applied at 2 seconds: at 2 seconds, open switch \"01_1_breaker\" tagged \"run/opened\"; (the simulator refuses 01_1_breaker)",
+    "// not applied at 4 seconds: at 4 seconds, set load [\"02_1\", \"03_1\"] input \"P\" to 120; (the simulator refuses \"03_1\" (applied before it: 1 of the 2 commands of the statement))",
+    "// not applied at 6 seconds: when load \"01_1\" output \"P\" > 200, open switch \"04_1_breaker\"; (the simulator refuses 04_1_breaker)",
     "at 8 seconds, set load \"05_1\" input \"P\" to 90;",
-    "at [6 seconds, 7 seconds] with law linear, set load \"11_1\" input \"P\" from 200 to 230; // reached at t=7: 11_1=210 (+5.00%)"
+    "at [6 seconds, 7 seconds] with law linear, set load [\"11_1\", \"12_1\"] input \"P\" from 200 to 230; // reached at t=7: 11_1=210 (+5.00%) 12_1=210 (+5.00%); stopped: the simulator refuses \"iidm_id\":\"12_1\",\"value\":220.0 (the ramp stops at 8 s; that last step reached 1 of its 2 elements)"
   ],
   "statuses": {
     "load \"01_1\" input": "ready",

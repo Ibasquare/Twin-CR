@@ -658,6 +658,7 @@ nlohmann::json DSLEngine::listEvents() const {
         entry["source"] = event->getSource();
         entry["describe"] = event->describe();
         if (!event->getRefusal().empty()) entry["refusal"] = event->getRefusal();
+        if (!event->getPassedOver().empty()) entry["passed_over"] = event->getPassedOver();
 
         if (auto* action = dynamic_cast<ActionEvent*>(event.get())) {
             entry["kind"] = "action";
@@ -808,8 +809,13 @@ void DSLEngine::applyDuePointActions(double now) {
         auto* action = dynamic_cast<ActionEvent*>(events_.at(id).get());
         if (!action) continue;
         action->execute(scenario_handler_);
-        // The replay holds what was applied: not an action that the model refused when it came due
-        if (action->getStatus() == DSLStatus::Completed) replay_logger_.logLine(action->describe());
+        // The replay holds what was applied. An action that could not be is there as a comment, with the reason: it
+        // says how far the action went, which a statement cannot.
+        if (action->getStatus() == DSLStatus::Completed) {
+            replay_logger_.logLine(action->describe());
+        } else if (!action->getRefusal().empty()) {
+            replay_logger_.logLine(fmt::format("// not applied at {} seconds: {} ({})", now, action->describe(), action->getRefusal()));
+        }
         propagateStatusToParents(id);
     }
 }
@@ -819,23 +825,13 @@ void DSLEngine::reportPassedOverElements() {
     // refuses then is passed over by the handler, which cannot answer anyone: the event that sent the change says it.
     for (auto& passed : scenario_handler_.passedOverByStaggeredChanges(passed_over_reported_)) {
         passed_over_reported_++;
-        // Of the actions that hold such a change of the element, the last one applied before the change started;
-        // otherwise a trigger that fired it
-        DSLEvent* sender = nullptr;
-        double sent_at = 0;
+        // The event that sent, at the instant the change started, a change with that stagger on that element. A
+        // change that no statement sent (a command of another source) is reported by no event.
         for (auto& [id, event] : events_) {
             if (!event->sentStaggeredChangeOf(passed)) continue;
-            auto* action = dynamic_cast<ActionEvent*>(event.get());
-            if (!action) {
-                if (!sender) sender = event.get();
-            } else if (!sender || !dynamic_cast<ActionEvent*>(sender) || action->getExecutionTime() > sent_at) {
-                sender = action;
-                sent_at = action->getExecutionTime();
-            }
-        }
-        if (sender) {
-            sender->reportPassedOver(passed);
-            spdlog::error("DSL event {}: {} (statement: {})", sender->getId(), passed.text, sender->getDslText());
+            event->reportPassedOver(passed);
+            spdlog::error("DSL event {}: {} (statement: {})", id, passed.text, event->getDslText());
+            break;
         }
     }
 }
@@ -850,8 +846,15 @@ void DSLEngine::expandTriggeredCall(unsigned long conditional_id, const std::str
         visitor.visit(parsed.program()->statement(0)->eventDef());
         commitBatch(visitor.batch());
     } catch (const std::exception& e) {
-        // The call was validated when the trigger was written, so this should only occur if the mapping change which it does not.
+        // The call was validated when the trigger was written, against the state of that moment: what the function
+        // acts on has changed since. Nothing of the function runs, and the trigger says why.
         spdlog::error("Trigger {} fired but its call could not be expanded: {}", conditional_id, e.what());
+        if (events_.contains(conditional_id)) {
+            if (auto* trigger = dynamic_cast<ConditionalEvent*>(events_.at(conditional_id).get())) {
+                trigger->callNotExpanded(e.what());
+                replay_logger_.logLine(fmt::format("// not applied at {} seconds: {} ({})", now, trigger->describe(), trigger->getRefusal()));
+            }
+        }
     }
 }
 
@@ -878,8 +881,10 @@ void DSLEngine::goToNextTimeStep() {
             if (ramp->getRefusal().empty()) {
                 replay_logger_.logLine(ramp->describeInterval(now));
             } else if (now - period_ >= ramp->getParameters().interval_start) {
-                // A ramp that a step stopped: the replay holds it as far as its last applied step, the tick before
-                replay_logger_.logLine(ramp->describeInterval(now - period_));
+                // A ramp that a step stopped: the replay holds it as far as its last whole step, the tick before
+                replay_logger_.logLine(ramp->describeInterval(now - period_) + "; stopped: " + ramp->getRefusal());
+            } else {
+                replay_logger_.logLine(fmt::format("// not applied at {} seconds: {} ({})", now, ramp->describe(), ramp->getRefusal()));
             }
             propagateStatusToParents(id);
             completed_ramps.push_back(id);
@@ -888,8 +893,10 @@ void DSLEngine::goToNextTimeStep() {
     watch_list_.removeRamps(completed_ramps);
 
     std::vector<unsigned long> done_conditionals;
-    std::vector<std::pair<unsigned long, std::string>> fired_calls;
-    for (auto& id : watch_list_.conditionalIds()) {
+    bool calls_expanded = false;
+    // A copy: a call expanded below may add triggers of its own, which are first looked at on the next tick
+    const std::vector<unsigned long> conditional_ids = watch_list_.conditionalIds();
+    for (auto& id : conditional_ids) {
         if (!events_.contains(id)) continue;
         auto* cond = dynamic_cast<ConditionalEvent*>(events_.at(id).get());
         if (!cond) continue;
@@ -907,7 +914,13 @@ void DSLEngine::goToNextTimeStep() {
                     break;
             }
             if (cond->evaluate(scenario_handler_, condition_is_true) && !cond->getActionCallSource().empty()) {
-                fired_calls.push_back({id, cond->getActionCallSource()});
+                // Expanded at once: a call that cannot be made ends the trigger as interrupted before what waits
+                // for its tag is looked at
+                expandTriggeredCall(id, cond->getActionCallSource(), now);
+                calls_expanded = true;
+            }
+            if (cond->refusedAtLastEvaluation()) {
+                replay_logger_.logLine(fmt::format("// not applied at {} seconds: {} ({})", now, cond->describe(), cond->getRefusal()));
             }
         }
 
@@ -919,10 +932,7 @@ void DSLEngine::goToNextTimeStep() {
         }
     }
     watch_list_.removeConditionals(done_conditionals);
-    for (auto& [conditional_id, call_source] : fired_calls) {
-        expandTriggeredCall(conditional_id, call_source, now);
-    }
-    if (!fired_calls.empty()) {
+    if (calls_expanded) {
         // Apply the events generated for 'now' from the fired calls
         applyDuePointActions(now);
     }

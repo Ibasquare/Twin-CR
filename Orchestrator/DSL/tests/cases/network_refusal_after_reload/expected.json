@@ -1,0 +1,62 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 20,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 2
+      },
+      "t": 1.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "delay": 0.1,
+          "type": "fixed"
+        },
+        "links": [
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          },
+          {
+            "from": "ARP_1",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 2.0
+    }
+  ],
+  "passed_over_reported_by": {
+    "stagger 2 seconds": [
+      "The link from substation_4 to ARP_2 did not get the staggered change at 3 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+    ]
+  },
+  "refusals": {
+    "to \"SCADA\", delay pattern": "Pattern 'latency' needs an element with a \"queue\" delay function"
+  },
+  "reloaded_at": 6.0,
+  "statuses": {
+    "stagger 2 seconds": "completed",
+    "to \"SCADA\", delay pattern": "interrupted"
+  }
+}

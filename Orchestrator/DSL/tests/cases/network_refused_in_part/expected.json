@@ -152,6 +152,11 @@
   "passed_over": [
     "The link from substation_4 to ARP_2 did not get the staggered change at 8 s: Pattern 'ddos' needs an element with a \"queue\" delay function"
   ],
+  "passed_over_reported_by": {
+    "pattern ddos": [
+      "The link from substation_4 to ARP_2 did not get the staggered change at 8 s: Pattern 'ddos' needs an element with a \"queue\" delay function"
+    ]
+  },
   "read_back": {
     "link ARP_1 SCADA": {
       "corruption_functions": [],
@@ -262,13 +267,14 @@
     }
   },
   "refusals": {
-    "pattern ddos": "The link from substation_4 to ARP_2 did not get the staggered change at 8 s: Pattern 'ddos' needs an element with a \"queue\" delay function",
     "pattern latency": "Pattern 'latency' needs an element with a \"queue\" delay function"
   },
   "replayed": [
     "after \"run/degraded\" is completed, change network characteristics node \"ARP_2\", drop pattern node_failure(duration: 5);",
     "when_rearming load \"01_1\" output \"P\" > 200, change network characteristics link from \"ARP_2\" to \"SCADA\", delay pattern stall(duration: 2);",
     "at 2 seconds, change network characteristics link from \"ARP_2\" to \"SCADA\", delay fixed 0.1 seconds;",
+    "// not applied at 4 seconds: at 4 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", link from \"ARP_2\" to \"SCADA\", delay pattern latency(duration: 30, extra_delay: 0.3); (Pattern 'latency' needs an element with a \"queue\" delay function)",
+    "// not applied at 4 seconds: when_rearming load \"01_1\" output \"P\" > 200, change network characteristics link from \"ARP_2\" to \"SCADA\", delay pattern stall(duration: 2); (Pattern 'stall' needs an element with a \"queue\" delay function)",
     "at 5 seconds, change network characteristics link from \"substation_1\" to \"ARP_1\", link from \"substation_2\" to \"ARP_1\", delay pattern degraded_capacity(duration: 20, factor: 0.5), stagger 30 seconds tagged \"run/degraded\";",
     "at 5 seconds, change network characteristics link from \"substation_3\" to \"ARP_2\", link from \"substation_4\" to \"ARP_2\", delay pattern ddos(duration: 20, intensity: 2), stagger 3 seconds;",
     "at 6 seconds, change network characteristics link from \"substation_4\" to \"ARP_2\", delay fixed 0.1 seconds;",

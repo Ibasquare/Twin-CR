@@ -9,6 +9,7 @@ co-simulation of power systems.
 #include "DSLEvent.h"
 #include "../utils/Mode.h"
 #include "DSLEngine.h"
+#include "Orchestrator.h"
 
 #include <fmt/core.h>
 #include <spdlog/spdlog.h>
@@ -86,15 +87,23 @@ std::optional<std::string> applyOrExplain(ScenarioHandlerInterface& scenario_han
     } catch (const std::exception& e) {
         // A failure that no check could tell beforehand. The commands before it are applied and stay so.
         if (applied == 0) return std::string(e.what());
-        return fmt::format("{} ({} of the {} commands of the statement were applied before it)", e.what(), applied, payloads.size());
+        return fmt::format("{} (applied before it: {} of the {} commands of the statement)", e.what(), applied, payloads.size());
     }
     return std::nullopt;
 }
 
-/** Whether one of the commands is a staggered change of the network that names the element. */
+bool holdStaggeredChange(const std::vector<nlohmann::json>& payloads) {
+    for (auto& payload : payloads) {
+        if (payload.value("command", std::string()) == "change_network_characteristics" && payload.contains("stagger")) return true;
+    }
+    return false;
+}
+
+/** Whether one of the commands is a change of the network with the stagger of the element's change, that names the element. */
 bool holdStaggeredChangeOf(const std::vector<nlohmann::json>& payloads, const PassedOverElement& passed) {
     for (auto& payload : payloads) {
         if (payload.value("command", std::string()) != "change_network_characteristics" || !payload.contains("stagger")) continue;
+        if (!payload.at("stagger").is_number() || payload.at("stagger").get<double>() != passed.stagger) continue;
         if (passed.is_link) {
             if (!payload.contains("links")) continue;
             for (auto& link : payload.at("links")) {
@@ -112,12 +121,16 @@ bool holdStaggeredChangeOf(const std::vector<nlohmann::json>& payloads, const Pa
 }  // namespace
 
 bool ActionEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
-    // The change started when the event was applied: at its time, or at the tick that follows it
-    return status_ == DSLStatus::Completed && execution_time_ <= passed.started_at && holdStaggeredChangeOf(payloads_, passed);
+    return std::ranges::find(staggered_sent_at_, passed.started_at) != staggered_sent_at_.end() && holdStaggeredChangeOf(payloads_, passed);
 }
 
 bool ConditionalEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
-    return activation_count_ > 0 && holdStaggeredChangeOf(action_payloads_, passed);
+    return std::ranges::find(staggered_sent_at_, passed.started_at) != staggered_sent_at_.end() && holdStaggeredChangeOf(action_payloads_, passed);
+}
+
+void ConditionalEvent::callNotExpanded(const std::string& reason) {
+    refusal_ = reason;
+    if (kind_ != TriggerKind::WhenRearming) status_ = DSLStatus::Interrupted;
 }
 
 void ActionEvent::execute(ScenarioHandlerInterface& scenario_handler) {
@@ -129,6 +142,8 @@ void ActionEvent::execute(ScenarioHandlerInterface& scenario_handler) {
         status_ = DSLStatus::Interrupted;
         return;
     }
+    // A staggered change starts at this instant: the handler names it by that instant if it passes an element over
+    if (holdStaggeredChange(payloads_)) staggered_sent_at_.push_back(Orchestrator::get().getCurrentTime());
     status_ = DSLStatus::Completed;
 }
 
@@ -168,6 +183,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
     double duration = parameters_.interval_end - parameters_.interval_start;
     double fraction = duration > 0 ? (t - parameters_.interval_start) / duration : 1.0;
 
+    size_t stepped = 0;  // elements that got the step of this tick
     try {
     switch (parameters_.kind) {
         case RampKind::Multiplier:
@@ -181,6 +197,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
                         target.target, target.attribute, tick_factor - 1.0);
                     scenario_handler.applyScenario(payload, Mode::Execute);
                     target.applied_ratio = target_ratio;
+                    stepped++;
                 }
             }
             break;
@@ -206,13 +223,15 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
                 double value = target.from_value + fraction * (target.to_value - target.from_value);
                 nlohmann::json payload = engine.iidmMapping().buildSetCommand(target.target, target.attribute, value);
                 scenario_handler.applyScenario(payload, Mode::Execute);
+                stepped++;
             }
             break;
     }
     } catch (const std::exception& e) {
         // As for an action that comes due: a step that cannot be applied stops the ramp where it is, with the reason,
         // and the simulation goes on
-        refusal_ = fmt::format("{} (the ramp stops at {} s)", e.what(), now);
+        refusal_ = stepped == 0 ? fmt::format("{} (the ramp stops at {} s)", e.what(), now)
+                                : fmt::format("{} (the ramp stops at {} s; that last step reached {} of its {} elements)", e.what(), now, stepped, targets_.size());
         spdlog::error("DSL ramp {} cannot go on: {} (statement: {})", id_, refusal_, dsl_text_);
         status_ = DSLStatus::Interrupted;
         return;
@@ -260,6 +279,7 @@ std::string RampEvent::describeInterval(double end_time) const {
 }
 
 bool ConditionalEvent::evaluate(ScenarioHandlerInterface& scenario_handler, bool condition_is_true) {
+    refused_at_last_evaluation_ = false;
     if (status_ == DSLStatus::Interrupted || status_ == DSLStatus::Completed) return false;
 
     switch (rearm_state_) {
@@ -269,6 +289,7 @@ bool ConditionalEvent::evaluate(ScenarioHandlerInterface& scenario_handler, bool
                     // As for an action that comes due: what the action acts on has changed since the statement was checked
                     spdlog::error("DSL trigger {} fired but its action is not applied: {} (statement: {})", id_, *refusal, dsl_text_);
                     refusal_ = std::move(*refusal);
+                    refused_at_last_evaluation_ = true;
                     if (kind_ == TriggerKind::WhenRearming) {
                         // This firing is lost and no other: the trigger arms again when its condition falls back
                         rearm_state_ = RearmState::Disarmed;
@@ -278,6 +299,7 @@ bool ConditionalEvent::evaluate(ScenarioHandlerInterface& scenario_handler, bool
                     return false;
                 }
                 refusal_.clear();
+                if (holdStaggeredChange(action_payloads_)) staggered_sent_at_.push_back(Orchestrator::get().getCurrentTime());
                 activation_count_++;
                 rearm_state_ = RearmState::Disarmed;
                 if (kind_ == TriggerKind::WhenRearming) {

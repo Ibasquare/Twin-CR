@@ -64,15 +64,18 @@ class DSLEvent : public std::enable_shared_from_this<DSLEvent> {
         const std::string& getRefusal() const { return refusal_; }
 
         /**
-         * Whether the event sent the staggered change that passed this element over: the commands of the event hold
-         * a change of the network with a stagger and with the element. No event does unless it holds commands.
+         * The elements that a staggered change of the event passed over, each with the reason: the event was applied,
+         * and the change did not reach them when their turn came.
+         */
+        const std::vector<std::string>& getPassedOver() const { return passed_over_; }
+
+        /**
+         * Whether the event sent the staggered change that passed this element over: it sent a change of the network
+         * at the instant that change started, with that stagger and with the element. No event does unless it holds
+         * commands.
          */
         virtual bool sentStaggeredChangeOf(const PassedOverElement&) const { return false; }
-        /** The element that the staggered change of the event passed over is added to what the event reports. */
-        void reportPassedOver(const PassedOverElement& passed) {
-            if (!refusal_.empty()) refusal_ += "; ";
-            refusal_ += passed.text;
-        }
+        void reportPassedOver(const PassedOverElement& passed) { passed_over_.push_back(passed.text); }
 
         /**
          * "Delete" semantics: a Ready event is removed outright by DSLEngine (not via this call);
@@ -87,7 +90,7 @@ class DSLEvent : public std::enable_shared_from_this<DSLEvent> {
 
         template<class Archive>
         void serialize(Archive& ar) {
-            ar(id_, dsl_text_, generation_time_, source_, parent_event_id_, tag_, status_);
+            ar(id_, dsl_text_, generation_time_, source_, parent_event_id_, tag_, status_, refusal_, passed_over_, staggered_sent_at_);
         }
 
     protected:
@@ -98,7 +101,9 @@ class DSLEvent : public std::enable_shared_from_this<DSLEvent> {
         std::optional<unsigned long> parent_event_id_;
         std::optional<std::string> tag_; // fully-qualified tag key, if `tagged` was used
         DSLStatus status_ = DSLStatus::Ready;
-        std::string refusal_;  // not part of the dump: after a restart the log of the orchestrator still holds it
+        std::string refusal_;
+        std::vector<std::string> passed_over_;
+        std::vector<double> staggered_sent_at_;  // the instants at which the event sent a staggered change of the network
 };
 SER20_REGISTER_TYPE(DSLEvent);
 CHECK_SERIALIZABLE(DSLEvent);
@@ -128,7 +133,9 @@ class ActionEvent : public DSLEvent {
         bool sentStaggeredChangeOf(const PassedOverElement& passed) const override;
 
         /**
-         * Applies every payload via ScenarioHandler::applyScenario(Mode::Execute) and marks Completed.
+         * Applies every payload via ScenarioHandler::applyScenario(Mode::Execute) and marks Completed. A payload that
+         * cannot be applied in the state the simulation is in does not leave this call: the event ends as Interrupted
+         * and keeps the reason (getRefusal).
          */
         void execute(ScenarioHandlerInterface& scenario_handler);
 
@@ -308,6 +315,16 @@ class ConditionalEvent : public DSLEvent {
          */
         bool evaluate(ScenarioHandlerInterface& scenario_handler, bool condition_is_true);
 
+        /** Whether the last call of evaluate found the condition true and could not apply the action. */
+        bool refusedAtLastEvaluation() const { return refused_at_last_evaluation_; }
+
+        /**
+         * The trigger fired and the function it calls could not be expanded in the state the simulation is in: nothing
+         * of the function runs. As for an action that is refused: a when ends as Interrupted, a when_rearming loses
+         * that firing, and the trigger keeps the reason.
+         */
+        void callNotExpanded(const std::string& reason);
+
         void interrupt() override {
             if (status_ == DSLStatus::Ready || status_ == DSLStatus::Ongoing) status_ = DSLStatus::Interrupted;
         }
@@ -326,6 +343,7 @@ class ConditionalEvent : public DSLEvent {
         std::vector<nlohmann::json> action_payloads_;  // what to execute once triggered, one per targeted element
         std::optional<std::string> dependency_tag_;  // for After
         std::string action_call_source_;  // set instead of action_payloads_ when the body is a function call
+        bool refused_at_last_evaluation_ = false;  // not part of the dump: it holds for one tick
         RearmState rearm_state_ = RearmState::Armed;
         int activation_count_ = 0;
 };
