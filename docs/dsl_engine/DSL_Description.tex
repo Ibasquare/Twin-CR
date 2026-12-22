@@ -344,7 +344,7 @@ The statement sends the model the request that the same function sends from the 
 A value is one of:
 
 \begin{itemize}
-  \item a number. Followed by a time unit it is a time, and the model receives it in seconds: \texttt{2 min} is \texttt{120}.
+  \item a number. Followed by a time unit it is a time, and the model receives it in seconds: \texttt{2 min} is \texttt{120}. A whole number that fits in 64 bits is given as written, digit for digit, which a seed needs; through a parameter of a function it keeps 15 digits.
   \item \texttt{true} or \texttt{false}.
   \item a text between quotes, or a single word: \texttt{credible} is \texttt{"credible"}.
   \item \texttt{none}, for a parameter without a value.
@@ -543,7 +543,7 @@ after 5 seconds, change network characteristics
   link from "ARP_2" to "SCADA", backup none;
 \end{lstlisting}
 
-\texttt{stagger} makes the change reach the elements of the statement one after the other, the nodes in the order written and then the links, with the given time between two elements.
+\texttt{stagger} makes the change reach the elements of the statement one after the other, the nodes in the order written and then the links, with the given time between two elements. The statement is completed, for what waits for its tag, when the change has reached its first element. A statement takes \texttt{backup} once and \texttt{stagger} once.
 
 \begin{lstlisting}
 after 1 seconds, change network characteristics
@@ -756,13 +756,15 @@ Missing semicolons, unknown keywords, or a reserved keyword used as an identifie
 
 Raised while a statement is being loaded: an element or attribute that is not in the game master mapping, an unknown cluster, function or tag, a ramp overlapping an existing one on the same element and input, a ramp law other than \texttt{linear}, a call argument that would be ignored, or a parameter used where its value has the wrong type. The message carries the line number and the source text of the statement that failed.
 
-A network action is checked by the information flow model itself: a node or a link that the network does not have, an unknown type, pattern or parameter, a missing parameter, a value out of its range, a delay pattern on an element without a queue. The check is made against the network as it is when the statement is loaded. A statement that needs what an earlier statement of the same script will have changed by then, such as a delay pattern on a link that an earlier statement gives a queue, is refused: it is submitted once the earlier one has been applied.
+A network action is checked by the information flow model itself: a node or a link that the network does not have, an unknown type, pattern or parameter, a missing parameter, a value out of its range, a delay pattern on an element without a queue. The check is made against the network as it is when the statement is loaded. A statement that needs what an earlier statement of the same script will have changed by then, such as a delay pattern on a link that an earlier statement gives a queue, is refused: submit it once the earlier one has been applied.
 
 \subsection{Runtime Behaviour}
 
 A regular expression that matches nothing yields an empty cluster and a statement that does nothing. A condition over an output that has not been measured yet is false rather than an error.
 
-The network can have changed between the moment a network action was loaded and the moment it comes due. When the model then refuses it, the action is not applied, the orchestrator logs the refusal with the statement, the event ends as interrupted, so what waits for its tag does not start, and the simulation goes on. A trigger whose action is refused ends the same way.
+The network can have changed between the moment a network action was loaded and the moment it comes due. The model checks the whole statement again at that moment, before any of it is applied. When the model refuses it, no element of the statement is changed, the orchestrator logs the refusal with the statement, and the event ends as interrupted: what waits for its tag does not start, a function call that holds it does not complete, and the simulation goes on. A \texttt{when} trigger whose action is refused ends the same way. A \texttt{when\_rearming} trigger loses that firing and no other: it arms again when its condition falls back.
+
+With \texttt{stagger}, the elements after the first one get the change later, and the statement is not checked again then. If the model refuses the change for one of them when its turn comes, the simulation stops: a script must not take away what a staggered change needs, such as the queue under a delay pattern, from an element that the change has yet to reach.
 
 \section{ANTLR Implementation}
 
@@ -812,6 +814,8 @@ when_rearming load "02_1" output "P" > 150, decrease load "02_1" input "P" by 5%
 \end{lstlisting}
 
 \subsection{Network Contingencies}
+
+A tagged statement is completed once it has been applied, not once its pattern has ended: in the function below the drift starts with the flood.
 
 \begin{lstlisting}
 func flood(concentrator, strength, hold, signal, relative) {
