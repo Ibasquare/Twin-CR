@@ -11,13 +11,15 @@ co-simulation of power systems.
  *
  * This translation unit is either linked into the orchestrator (bundled models, CMake option IFM_BUNDLE_MODELS) or
  * built into the shared library libifm_models.so and loaded at run time through [information_flow_model] plugins.
- * In both cases the static registrations below run when the code is loaded. PlausibilityCheck.cpp is linked with it.
+ * In both cases the static registrations below run when the code is loaded. PlausibilityCheck.cpp and
+ * IntegrityCheck.cpp are linked with it.
  *
  * Every factory first resolves "relative_times" (RelativeTimes.h) against the activation time context.now.
  */
 
 #include "ContingencyPatterns.h"
 #include "FunctionRegistry.h"
+#include "IntegrityCheck.h"
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
 #include "PlausibilityCheck.h"
@@ -197,6 +199,13 @@ IFM_REGISTER_CORRUPTION_FUNCTION("pattern", kProvider, [](const nlohmann::json& 
 // rejects. Its description and message path are in PlausibilityCheck.cpp, which is linked with this file.
 IFM_REGISTER_CORRUPTION_FUNCTION("plausibility_check", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
     return ifm::PlausibilityCheckFunction::fromJson(config, context.seed);
+});
+
+// The integrity check of an element where the protection of the messages is verified (IntegrityCheck.h): what it does
+// with a non-credible message. Its description and message path are in IntegrityCheck.cpp, which is linked with this
+// file.
+IFM_REGISTER_CORRUPTION_FUNCTION("integrity_check", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
+    return ifm::IntegrityCheckFunction::fromJson(config, context);
 });
 
 // --- Plugin identification -------------------------------------------------------------------------------------------

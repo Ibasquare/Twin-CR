@@ -58,6 +58,12 @@ struct FunctionContext {
     // also refuse what depends on the moment, such as a time window that is already over; it must not refuse it when
     // the function is put in place, which for a command of a scenario happens at its time, with nobody to answer to.
     bool validate_only = false;
+    // Where the function is: the vertex of its node, or of the node its link starts from, and whether it is on a link.
+    // kNoVertex for an element outside a network graph. A function that acts by the element a message comes from
+    // (the integrity check of Orchestrator/ifm-models) finds it from there and the path of the message.
+    static constexpr uint64_t kNoVertex = ~uint64_t{0};
+    uint64_t vertex = kNoVertex;
+    bool link = false;
 };
 
 constexpr int kCorePriority = 0;     // Legacy functions of the core

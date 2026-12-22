@@ -153,6 +153,7 @@ class NetworkGraph {
         void carryOn(ControlReceived& info, size_t hop, bool link);
 
         CommunicationNode& getNode(graaf::vertex_id_t id) const { return *graph_fast_node_accesser_[id]; }
+        size_t nodeCount() const { return graph_fast_node_accesser_.size(); }
         std::shared_ptr<CommunicationNode> getNodePtr(graaf::vertex_id_t id) { return graph_fast_node_accesser_[id]; }
 
         CommunicationLink& getLink(graaf::vertex_id_t source, graaf::vertex_id_t destination) const {

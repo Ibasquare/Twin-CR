@@ -421,7 +421,18 @@ nlohmann::json CommunicationElement::getElementState() const {
         corruption_states.push_back(corruption_functions_[i]->state(now));
         any_state = any_state || !corruption_states.back().empty();
     }
-    if (any_state) state["corruption_functions"] = std::move(corruption_states);
+    if (any_state) {
+        // A function that names an element by its vertex ("neighbour" of the resets of an integrity check): its name
+        for (auto& function_state : corruption_states) {
+            if (!graph_ || !function_state.is_object() || !function_state.contains("resets")) continue;
+            for (auto& reset : function_state["resets"]) {
+                if (!reset.is_object() || !reset.contains("neighbour") || !reset["neighbour"].is_number_unsigned()) continue;
+                const auto vertex = reset["neighbour"].get<uint64_t>();
+                if (vertex < graph_->nodeCount()) reset["neighbour"] = graph_->getNode(static_cast<graaf::vertex_id_t>(vertex)).getName();
+            }
+        }
+        state["corruption_functions"] = std::move(corruption_states);
+    }
     // Contingencies laid over them (one that is over has been removed): the pattern, then the state of its function
     nlohmann::json contingencies = nlohmann::json::array();
     for (size_t i = configured_corruption_functions_; i < corruption_functions_.size(); i++) {
@@ -458,6 +469,10 @@ void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mo
                                                      : streamSeed(3 + functions.size()),
                                          now};
             context.validate_only = mode == Mode::Validate;
+            if (graph_) {
+                context.vertex = vertex_from_;
+                context.link = link_;
+            }
             auto corruption_function = ifm::CorruptionFunctionRegistry::get().create(config, context);
             if (!contingency) {
                 functions.push_back(std::move(corruption_function));
