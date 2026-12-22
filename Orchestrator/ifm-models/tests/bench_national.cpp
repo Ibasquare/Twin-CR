@@ -251,6 +251,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
         Message& m = (i & 3) == 3 ? ts : tm;
         m.time_sent = t;
         m.time_received = t;
+        if (s.check || s.non_credible) message_mark::current() = 0;  // a new message in progress, as at the end of a path
         messages++;
         if (rtu_links[static_cast<size_t>(r)]->applyWithLoss(m)) { lost++; return; }
         if (s.check == 2 && checked(*checks[static_cast<size_t>(r / rtus_per_arp)], m)) { lost++; return; }
