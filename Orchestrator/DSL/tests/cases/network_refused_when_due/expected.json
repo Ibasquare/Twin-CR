@@ -33,6 +33,10 @@
       "t": 8.0
     }
   ],
+  "refusals": {
+    "pattern latency": "Pattern 'latency' needs an element with a \"queue\" delay function",
+    "pattern stall": "Pattern 'stall' needs an element with a \"queue\" delay function"
+  },
   "statuses": {
     "delay fixed": "completed",
     "node \"ARP_1\"": "ready",

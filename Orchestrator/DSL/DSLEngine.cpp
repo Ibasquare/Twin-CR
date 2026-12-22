@@ -657,6 +657,7 @@ nlohmann::json DSLEngine::listEvents() const {
         entry["tag"] = event->getTag() ? nlohmann::json(*event->getTag()) : nlohmann::json();
         entry["source"] = event->getSource();
         entry["describe"] = event->describe();
+        if (!event->getRefusal().empty()) entry["refusal"] = event->getRefusal();
 
         if (auto* action = dynamic_cast<ActionEvent*>(event.get())) {
             entry["kind"] = "action";
@@ -847,7 +848,12 @@ void DSLEngine::goToNextTimeStep() {
         ramp->applyTick(scenario_handler_, *this, now);
         bool is_done = ramp->getStatus() == DSLStatus::Completed || ramp->getStatus() == DSLStatus::Interrupted;
         if (!was_done && is_done) {
-            replay_logger_.logLine(ramp->describeInterval(now));
+            if (ramp->getRefusal().empty()) {
+                replay_logger_.logLine(ramp->describeInterval(now));
+            } else if (now - period_ >= ramp->getParameters().interval_start) {
+                // A ramp that a step stopped: the replay holds it as far as its last applied step, the tick before
+                replay_logger_.logLine(ramp->describeInterval(now - period_));
+            }
             propagateStatusToParents(id);
             completed_ramps.push_back(id);
         }

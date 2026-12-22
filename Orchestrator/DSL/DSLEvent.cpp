@@ -70,18 +70,37 @@ std::optional<std::string> refusalOfNetworkCommands(ScenarioHandlerInterface& sc
     return std::nullopt;
 }
 
+/**
+ * Applies the commands of an event that has come due. Returns why they could not be applied, or nothing when they
+ * all are. Nothing that a statement asks for ends the simulation: what cannot be done in the state the simulation is
+ * in is told to the user, who reads it on the event.
+ */
+std::optional<std::string> applyOrExplain(ScenarioHandlerInterface& scenario_handler, const std::vector<nlohmann::json>& payloads) {
+    if (auto refusal = refusalOfNetworkCommands(scenario_handler, payloads)) return refusal;
+    size_t applied = 0;
+    try {
+        for (auto& payload : payloads) {
+            scenario_handler.applyScenario(payload, Mode::Execute);
+            applied++;
+        }
+    } catch (const std::exception& e) {
+        // A failure that no check could tell beforehand. The commands before it are applied and stay so.
+        if (applied == 0) return std::string(e.what());
+        return fmt::format("{} ({} of the {} commands of the statement were applied before it)", e.what(), applied, payloads.size());
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 void ActionEvent::execute(ScenarioHandlerInterface& scenario_handler) {
     if (status_ == DSLStatus::Interrupted) return;
-    if (auto refusal = refusalOfNetworkCommands(scenario_handler, payloads_)) {
+    if (auto refusal = applyOrExplain(scenario_handler, payloads_)) {
         // The event ends as interrupted, so that what waits for its tag does not start, and the simulation goes on
-        spdlog::error("DSL event {} is refused when it comes due and is not applied: {} (statement: {})", id_, *refusal, dsl_text_);
+        spdlog::error("DSL event {} is not applied when it comes due: {} (statement: {})", id_, *refusal, dsl_text_);
+        refusal_ = std::move(*refusal);
         status_ = DSLStatus::Interrupted;
         return;
-    }
-    for (auto& payload : payloads_) {
-        scenario_handler.applyScenario(payload, Mode::Execute);
     }
     status_ = DSLStatus::Completed;
 }
@@ -122,6 +141,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
     double duration = parameters_.interval_end - parameters_.interval_start;
     double fraction = duration > 0 ? (t - parameters_.interval_start) / duration : 1.0;
 
+    try {
     switch (parameters_.kind) {
         case RampKind::Multiplier:
             // Dynawo's multiplier is scaled multiplicatively (UpdatableDiscrete/Continuous::scaleMultiplierBy),
@@ -161,6 +181,14 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
                 scenario_handler.applyScenario(payload, Mode::Execute);
             }
             break;
+    }
+    } catch (const std::exception& e) {
+        // As for an action that comes due: a step that cannot be applied stops the ramp where it is, with the reason,
+        // and the simulation goes on
+        refusal_ = fmt::format("{} (the ramp stops at {} s)", e.what(), now);
+        spdlog::error("DSL ramp {} cannot go on: {} (statement: {})", id_, refusal_, dsl_text_);
+        status_ = DSLStatus::Interrupted;
+        return;
     }
 
     if (t >= parameters_.interval_end) {
@@ -210,9 +238,10 @@ bool ConditionalEvent::evaluate(ScenarioHandlerInterface& scenario_handler, bool
     switch (rearm_state_) {
         case RearmState::Armed:
             if (condition_is_true) {
-                if (auto refusal = refusalOfNetworkCommands(scenario_handler, action_payloads_)) {
+                if (auto refusal = applyOrExplain(scenario_handler, action_payloads_)) {
                     // As for an action that comes due: what the action acts on has changed since the statement was checked
-                    spdlog::error("DSL trigger {} fired but its action is refused and is not applied: {} (statement: {})", id_, *refusal, dsl_text_);
+                    spdlog::error("DSL trigger {} fired but its action is not applied: {} (statement: {})", id_, *refusal, dsl_text_);
+                    refusal_ = std::move(*refusal);
                     if (kind_ == TriggerKind::WhenRearming) {
                         // This firing is lost and no other: the trigger arms again when its condition falls back
                         rearm_state_ = RearmState::Disarmed;
@@ -221,9 +250,7 @@ bool ConditionalEvent::evaluate(ScenarioHandlerInterface& scenario_handler, bool
                     }
                     return false;
                 }
-                for (auto& payload : action_payloads_) {
-                    scenario_handler.applyScenario(payload, Mode::Execute);
-                }
+                refusal_.clear();
                 activation_count_++;
                 rearm_state_ = RearmState::Disarmed;
                 if (kind_ == TriggerKind::WhenRearming) {

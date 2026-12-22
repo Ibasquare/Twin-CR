@@ -57,6 +57,11 @@ class DSLEvent : public std::enable_shared_from_this<DSLEvent> {
         const std::optional<unsigned long>& getParentEventId() const { return parent_event_id_; }
         const std::optional<std::string>& getTag() const { return tag_; }
         void setTag(std::optional<std::string> tag) { tag_ = std::move(tag); }
+        /**
+         * Why the event was not applied when it came due, as the user reads it in the list of the events; empty when
+         * it was applied or is yet to come. For a trigger that arms again: why its last firing was not applied.
+         */
+        const std::string& getRefusal() const { return refusal_; }
 
         /**
          * "Delete" semantics: a Ready event is removed outright by DSLEngine (not via this call);
@@ -82,6 +87,7 @@ class DSLEvent : public std::enable_shared_from_this<DSLEvent> {
         std::optional<unsigned long> parent_event_id_;
         std::optional<std::string> tag_; // fully-qualified tag key, if `tagged` was used
         DSLStatus status_ = DSLStatus::Ready;
+        std::string refusal_;  // not part of the dump: after a restart the log of the orchestrator still holds it
 };
 SER20_REGISTER_TYPE(DSLEvent);
 CHECK_SERIALIZABLE(DSLEvent);

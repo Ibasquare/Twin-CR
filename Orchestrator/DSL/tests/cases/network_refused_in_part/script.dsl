@@ -17,6 +17,15 @@ after 5 seconds, change network characteristics
 
 after "degraded" is completed, change network characteristics node "ARP_2", drop pattern node_failure(duration: 5 s);
 
+// Another stagger, whose second link loses its queue at 6 seconds, before its turn at 8 seconds: the model refuses
+// the pattern for it then. The link is passed over, the reason is kept, and the run goes on.
+after 5 seconds, change network characteristics
+  link from "substation_3" to "ARP_2", link from "substation_4" to "ARP_2",
+  delay pattern ddos(intensity: 2, duration: 20 s),
+  stagger 3 seconds;
+
+after 6 seconds, change network characteristics link from "substation_4" to "ARP_2", delay fixed 0.1 seconds;
+
 // A trigger that arms again: its first firing is refused (no queue), which does not end it. The link gets a queue
 // again at 9 seconds, and the second firing is applied.
 when_rearming load "01_1" output "P" > 200, change network characteristics

@@ -44,6 +44,30 @@
     {
       "command": {
         "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 20,
+          "intensity": 2,
+          "pattern": "ddos",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 3
+      },
+      "t": 5.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
         "drop_function": {
           "duration": 5,
           "pattern": "node_failure",
@@ -55,6 +79,23 @@
         ]
       },
       "t": 5.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "delay": 0.1,
+          "type": "fixed"
+        },
+        "links": [
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 6.0
     },
     {
       "command": {
@@ -107,6 +148,9 @@
       },
       "t": 13.0
     }
+  ],
+  "passed_over": [
+    "The link from substation_4 to ARP_2 did not get the staggered change at 8 s: Pattern 'ddos' needs an element with a \"queue\" delay function"
   ],
   "read_back": {
     "link ARP_1 SCADA": {
@@ -165,19 +209,75 @@
         "type": "queue"
       },
       "drop_function": null
+    },
+    "link substation_3 ARP_2": {
+      "corruption_functions": [],
+      "delay_function": {
+        "_added": [
+          "background_load"
+        ],
+        "_nominal": {
+          "background_load": null
+        },
+        "_patterns": [
+          {
+            "from": 5.0,
+            "pattern": "ddos",
+            "sets": [
+              "background_load"
+            ],
+            "to": 25.0
+          }
+        ],
+        "background_load": {
+          "times": [
+            5.0,
+            10.0,
+            24.999999999999996,
+            25.0
+          ],
+          "type": "linear",
+          "values": [
+            0.0,
+            2.0,
+            2.0,
+            0.0
+          ]
+        },
+        "link_rate_bps": 64000,
+        "max_backlog_seconds": 5.0,
+        "message_size_bytes": 60,
+        "propagation_delay": 0.01,
+        "type": "queue"
+      },
+      "drop_function": null
+    },
+    "link substation_4 ARP_2": {
+      "corruption_functions": [],
+      "delay_function": {
+        "delay": 0.1,
+        "type": "fixed"
+      },
+      "drop_function": null
     }
+  },
+  "refusals": {
+    "pattern latency": "Pattern 'latency' needs an element with a \"queue\" delay function"
   },
   "replayed": [
     "after \"run/degraded\" is completed, change network characteristics node \"ARP_2\", drop pattern node_failure(duration: 5);",
     "when_rearming load \"01_1\" output \"P\" > 200, change network characteristics link from \"ARP_2\" to \"SCADA\", delay pattern stall(duration: 2);",
     "at 2 seconds, change network characteristics link from \"ARP_2\" to \"SCADA\", delay fixed 0.1 seconds;",
     "at 5 seconds, change network characteristics link from \"substation_1\" to \"ARP_1\", link from \"substation_2\" to \"ARP_1\", delay pattern degraded_capacity(duration: 20, factor: 0.5), stagger 30 seconds tagged \"run/degraded\";",
+    "at 5 seconds, change network characteristics link from \"substation_3\" to \"ARP_2\", link from \"substation_4\" to \"ARP_2\", delay pattern ddos(duration: 20, intensity: 2), stagger 3 seconds;",
+    "at 6 seconds, change network characteristics link from \"substation_4\" to \"ARP_2\", delay fixed 0.1 seconds;",
     "at 9 seconds, change network characteristics link from \"ARP_2\" to \"SCADA\", delay queue(link_rate_bps: 256000, message_size_bytes: 60);",
     "at 13 seconds, change network characteristics node \"ARP_1\", drop pattern node_failure(duration: 5);"
   ],
   "statuses": {
     "node \"ARP_1\"": "completed",
     "node \"ARP_2\"": "completed",
+    "pattern ddos": "completed",
     "pattern latency": "interrupted",
     "pattern stall": "ongoing",
     "stagger 30": "completed"
