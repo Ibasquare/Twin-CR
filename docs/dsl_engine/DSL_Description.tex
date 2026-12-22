@@ -762,9 +762,13 @@ A network action is checked by the information flow model itself: a node or a li
 
 A regular expression that matches nothing yields an empty cluster and a statement that does nothing. A condition over an output that has not been measured yet is false rather than an error.
 
-The network can have changed between the moment a network action was loaded and the moment it comes due. The model checks the whole statement again at that moment, before any of it is applied. When the model refuses it, no element of the statement is changed, the orchestrator logs the refusal with the statement, and the event ends as interrupted: what waits for its tag does not start, a function call that holds it does not complete, and the simulation goes on. A \texttt{when} trigger whose action is refused ends the same way. A \texttt{when\_rearming} trigger loses that firing and no other: it arms again when its condition falls back.
+No statement ends the simulation. A statement that is wrong is refused when it is submitted, with a message, and nothing of it runs. A statement that was right when it was submitted and that cannot be applied when it comes due, because of the state the simulation is in by then, is not applied: the event ends as interrupted and keeps the reason, the orchestrator logs it with the statement, what waits for the tag of the event does not start, a function call that holds it does not complete, and the simulation goes on. The list of the events gives the reason (\texttt{refusal}), and the timeline of Argus shows it on the event as \emph{Not applied}.
 
-With \texttt{stagger}, the elements after the first one get the change later, and the statement is not checked again then. If the model refuses the change for one of them when its turn comes, the simulation stops: a script must not take away what a staggered change needs, such as the queue under a delay pattern, from an element that the change has yet to reach.
+For a network action, the model checks the whole statement again when it comes due, before any of it is applied: no element of the statement is changed when it refuses. A link that has lost its queue since the statement was loaded refuses a delay pattern that way. For an action on several elements of the grid, the elements changed before the one that failed stay changed, and the reason says how many. A ramp that cannot apply a step stops there, with the steps before it applied.
+
+A \texttt{when} trigger whose action cannot be applied ends the same way. A \texttt{when\_rearming} trigger loses that firing and no other: it arms again when its condition falls back, and gives the reason of the lost firing until a later one is applied.
+
+With \texttt{stagger}, the elements after the first one get the change later, when the statement is already completed. An element that the model refuses the change for when its turn comes is passed over: the orchestrator logs the element and the reason, the elements after it still get the change, and the simulation goes on.
 
 \section{ANTLR Implementation}
 
