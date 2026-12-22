@@ -1047,14 +1047,16 @@ at its own time. Above 20 000 messages per second, a volume of messages is the l
 pattern `ddos` gives (section 7.2).
 
 **Bound of the model.** The rates of the `forged_messages` of the whole model that are not over, in force or to come,
-add up to 20 000 messages per second at most; the nodes of one command count together. The rates are added to the
-millionth of a message per second, exactly: a command that reaches exactly the bound is accepted, whatever came and
-went before. A command whose contingencies would go beyond is refused, with the sum, the bound, and that a larger
+add up to 20 000 messages per second at most; the nodes of one command count together. Each rate counts as its
+nearest millionth of a message per second, and these are added exactly: a command that reaches exactly the bound is
+accepted, whatever came and went before, and a rate below half a millionth counts for nothing. A command whose
+contingencies would go beyond is refused, with the sum, the bound, and that a larger
 volume is a flood (`ddos`); a refused command changes nothing. The end of a window, a `clear` (one written before it in
 the same list included) and `clear_network_contingencies` give the room back; a window that ends at the time of a
 command does not count for it. A command for a later time is checked when it is received, with the contingencies of
 the model then that are not over at its time; at its time it is checked again, and a node whose contingencies would
-go beyond the bound is left as it is, and the log says why. A scenario file is checked at load the same way, at the
+go beyond the bound is left as it is, and the log says why (the other nodes of the command get theirs, and the run
+goes on). A scenario file is checked at load the same way, at the
 time of each command, with the contingencies in force then and those of the file before it. A cyber configuration
 file whose contingencies go beyond the bound is refused at load, with the same message.
 
