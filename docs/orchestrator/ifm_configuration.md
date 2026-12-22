@@ -1047,13 +1047,16 @@ at its own time. Above 20 000 messages per second, a volume of messages is the l
 pattern `ddos` gives (section 7.2).
 
 **Bound of the model.** The rates of the `forged_messages` of the whole model that are not over, in force or to come,
-add up to 20 000 messages per second at most; the nodes of one command count together. A command whose contingencies
-would go beyond is refused, with the sum, the bound, and that a larger volume is a flood (`ddos`); a refused command
-changes nothing. The end of a window, a `clear` (one written before it in the same list included) and
-`clear_network_contingencies` give the room back. A command for a later time is checked when it is received, with the
-contingencies of the model then; at its time, a node whose contingencies would go beyond the bound is left as it is,
-and the log says why. A scenario file is checked at load the same way, at the time of each command, with the
-contingencies in force then and those of the file before it.
+add up to 20 000 messages per second at most; the nodes of one command count together. The rates are added to the
+millionth of a message per second, exactly: a command that reaches exactly the bound is accepted, whatever came and
+went before. A command whose contingencies would go beyond is refused, with the sum, the bound, and that a larger
+volume is a flood (`ddos`); a refused command changes nothing. The end of a window, a `clear` (one written before it in
+the same list included) and `clear_network_contingencies` give the room back; a window that ends at the time of a
+command does not count for it. A command for a later time is checked when it is received, with the contingencies of
+the model then that are not over at its time; at its time it is checked again, and a node whose contingencies would
+go beyond the bound is left as it is, and the log says why. A scenario file is checked at load the same way, at the
+time of each command, with the contingencies in force then and those of the file before it. A cyber configuration
+file whose contingencies go beyond the bound is refused at load, with the same message.
 
 From its node on, a forged message is a message of the model: it crosses the drop, delay and corruption functions of
 the node and of every element after it, as a message sent there would. A queue makes it wait and its buffer can
@@ -1074,10 +1077,13 @@ loses it (a check, a failure, a full buffer) do not, and those after an element 
   delivered to `destination` as a message of its topic, with its identifier, its value, its time of emission and, when
   `validity` is given, TASE.2 data with that validity (type `TM` for a measurement, `TC` for a control). The integrity
   record counts them under `forged_rejected` and `forged_delivered` (section 7.4).
-- **Queues in their steady state.** A queue given its load (`offered_messages_per_second`, section 4.1) on the path
-  is simulated message by message from the first forged message that reaches it until one second after the last,
-  then until what they left has drained, as during a flood; then it is in its steady state again. On a link with a
-  backup path, the queue of the backup is simulated in the same way.
+- **Queues in their steady state.** A queue given its load (`offered_messages_per_second`, section 4.1) that a forged
+  message enters is simulated message by message from the instant the message is sent until one second after its
+  arrival at the queue, each forged message that enters it extending this time, then until what they left has
+  drained, as during a flood; then it is in its steady state again. A message that an element holds counts from the
+  instant it leaves that element. Only a queue that the message enters leaves its steady state: not the queue of an
+  element that loses it before (a failed link), nor, on a link with a backup path, the queue of the one of the two
+  that does not carry it.
 
 **State of forged messages.** The state of the node lists the contingency under `integrity_contingencies` (section
 7.4) with `type` (`forged_messages`), `destination`, `rate`, `credibility`, `from`, `to` (absent without an end),
@@ -1097,6 +1103,9 @@ Limits:
 
 - A queue that leaves its steady state starts empty: the first genuine messages that reach it then meet no backlog of
   the load its steady state stood for.
+- A queue that a forged message reaches long after it is sent (behind a long delay or a full queue) is simulated from
+  the sending: the genuine messages that reach it before the forged message are simulated one by one as well, which
+  costs time.
 - Below about one forged message per second, a queue goes back to its steady state between two of them: each forged
   message meets an empty queue.
 - A route through a node that forwards its messages to the co-simulated network is refused: the model does not
