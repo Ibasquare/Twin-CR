@@ -1288,13 +1288,44 @@ values received that arrived changed. A
 message held by a stalled queue therefore counts as not received until it is delivered, then as late. A node that
 sent nothing in the window says so. Clicking a line opens the card of the node.
 
-The panel is read every five seconds while it is open, from the database of the session and not from the model, on
-the `/ifl-received` route of the Game Master back end (`{"sources": [...], "span": 60}`, at most 20 names, a span
-between 10 and 120 s). The back end compares the measurements sent with the measurements received, a message being
-known by its source, its destination, its identifier and its time of emission, in one query bounded to the sources
-and the window asked for. When one request does not hold the nodes on screen, the list scrolls through all of them
-and the viewer asks for those in view, again as the list moves. A second the database did not record shows as
-empty. Commands are not in this comparison.
+The panel also reads what the model says became of the non-credible messages (`get_integrity_record`, section 5.2) and
+splits two parts of each bar and of its line. What is missing is split into **rejected**, in blue (rejected by an
+integrity check, or lost in the reset of a session), and **lost** (the rest: the empty room above the bar, or the pale
+bar when nothing arrived; in red in the line). What arrived changed is split into **changed non-credible**, in magenta
+(delivered as non-credible), and **changed credible**, in violet (the rest). From its foot, a bar shows the messages
+received as sent, changed credible, changed non-credible, rejected, then lost, each part apart from the next by a gap
+of one pixel and one pixel high at least, the rejected part reaching the top of the bar when nothing was lost (on a
+bar of a few pixels the changed parts touch, and a changed part of one pixel is the non-credible one); the line names
+the parts in that order, with their shares: received, rejected and lost of the messages sent, the two changed parts of
+the messages received, each rounded on its own (`80 % received, delay up to 0.05 s, 15 % rejected at ARP_1, 5.0 %
+lost`). A part of 0 is neither drawn nor named. The line also says how many non-credible values a check flagged
+invalid, the element that rejected the most messages with the number of the others ("rejected at ARP_1 and 2 others";
+"and others" when the model counted some under `(other elements)`), and the forged messages, apart, when there are any
+(`forged: 3 delivered, 2 rejected`). The sent, received and changed counts come from the database; the rejected,
+non-credible, flagged and forged counts from the model. The two are counted independently and at slightly different
+instants, so the model's counts are held to the database's, second by second: no more rejected than missing, no more
+non-credible than changed, no more flagged than non-credible; what the model counts beyond is not shown.
+
+The record is asked for the seconds the line sums up: from the first second of the window to the last one before the
+two seconds left out, both included; the bars of those two seconds are not split. The split is shown only when the
+record answers for every one of those seconds: the record covers them from the first one (above its last second the
+model recorded nothing, and those seconds count as 0), or it covers none of them while the model is less than 120 s
+ahead of the window. A record that does not cover the first seconds of the window (the model keeps 120 s of emission
+and is that far ahead of the database) is not used. A pair that the record does not give holds nothing, unless the
+record left pairs out (`overflow` or `omitted` above 0): such a pair is shown without the split. Without a record (an
+orchestrator that does not know the command, a refusal, no answer within 2 s) the panel shows the database alone, with
+the share received in red when messages are missing and the changed values in violet. The record is read through the
+Game Master: the split exists in Game Master mode only, like the panel.
+
+The panel is read every five seconds while it is open, from the database of the session, on the `/ifl-received` route
+of the Game Master back end (`{"sources": [...], "span": 60}`, at most 20 names, a span between 10 and 120 s). The
+back end compares the measurements sent with the measurements received, a message being known by its source, its
+destination, its identifier and its time of emission, in one query bounded to the sources and the window asked for.
+When one request does not hold the nodes on screen, the list scrolls through all of them and the viewer asks for those
+in view, again as the list moves. A second the database did not record shows as empty. Commands are not in this
+comparison. The record of the model is then read on the `/ifl-integrity-record` route (`{"sources": [...], "from":
+734, "to": 746}`, at most 20 names), which sends `get_integrity_record` to the orchestrator on the Game Master topic
+and answers with its reply, or with its refusal.
 
 The diagram is laid out by the back end and drawn by the viewer so that a network of several thousand nodes stays
 usable. A node keeps its geographical position when the configuration of the back end gives one. Up to 500 nodes,
