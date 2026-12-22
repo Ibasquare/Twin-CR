@@ -56,12 +56,17 @@ bool isNetworkCommand(const nlohmann::json& payload) {
  * it acts on can have changed since (a link that has lost its queue refuses a delay pattern), so the model checks it
  * again when it comes due, the whole of it before any of it is applied: a statement on several elements is applied
  * to all of them or to none. Returns what the model answers when it refuses.
+ * The corruption functions are left out of this check, as they are when the orchestrator applies a command sent for
+ * a later time: their check asks more than their application. A window that is over is refused when a statement is
+ * loaded, and put in place, inactive, when the statement comes due.
  */
 std::optional<std::string> refusalOfNetworkCommands(ScenarioHandlerInterface& scenario_handler, const std::vector<nlohmann::json>& payloads) {
     for (auto& payload : payloads) {
         if (!isNetworkCommand(payload)) continue;
         try {
-            const nlohmann::json reply = scenario_handler.applyScenario(payload, Mode::Validate);
+            nlohmann::json checked = payload;
+            checked.erase("corruption_functions");
+            const nlohmann::json reply = scenario_handler.applyScenario(checked, Mode::Validate);
             const std::string status = reply.is_object() ? reply.value("status", std::string("OK")) : std::string("OK");
             if (status != "OK") return status;
         } catch (const std::exception& e) {

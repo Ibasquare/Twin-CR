@@ -1,0 +1,86 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "corruption_functions": [
+          {
+            "cap": 0.03,
+            "duration": 3,
+            "rate": 0.001,
+            "signals": [
+              "NETWORK_B1_U_value"
+            ],
+            "start": 1,
+            "type": "drift"
+          }
+        ],
+        "delay_function": {
+          "duration": 20,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "ARP_1",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 6.0
+    }
+  ],
+  "read_back": {
+    "link ARP_1 SCADA": {
+      "corruption_functions": [
+        {
+          "cap": 0.03,
+          "duration": 3,
+          "rate": 0.001,
+          "signals": [
+            "NETWORK_B1_U_value"
+          ],
+          "start": 1,
+          "type": "drift"
+        }
+      ],
+      "delay_function": {
+        "_nominal": {
+          "propagation_delay": 0.005
+        },
+        "_patterns": [
+          {
+            "from": 6.0,
+            "pattern": "latency",
+            "sets": [
+              "propagation_delay"
+            ],
+            "to": 26.0
+          }
+        ],
+        "link_rate_bps": 256000,
+        "max_backlog_seconds": 2.0,
+        "message_size_bytes": 60,
+        "propagation_delay": {
+          "times": [
+            6.0,
+            26.0
+          ],
+          "type": "hold",
+          "values": [
+            0.005,
+            0.305,
+            0.005
+          ]
+        },
+        "type": "queue"
+      },
+      "drop_function": null
+    }
+  },
+  "statuses": {
+    "corruption drift": "completed"
+  }
+}
