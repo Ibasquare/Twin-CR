@@ -258,11 +258,11 @@ int main() {
         element_with("Element: queue, carried by the backup", true, same_queue, true);
         element_with("Element: queue, failed, no backup", true, nullptr, true);
         {
-            // What a message without a mark costs where the model delivers it: the test of its mark (NetworkGraph::delivered)
+            // What a message without a mark costs at the end of its path: the test of its mark (NetworkGraph::pathEnded)
             NetworkGraph graph(dir / "cyber_config.json", "SCADA", std::nullopt, 1);
             MeasurementReceived m(MeasurementSent("SUBSTATION_12_BAY_1_P_value", Value(100.0), 0.0, "SCADA", graph.getPath("SUBSTATION_12", "SCADA"), "substation_12", tm), 0.0);
             bench("Delivery: the loop alone", [&](double t) { m.time_received = t; return m.time_received; });
-            bench("Delivery: the test of the mark, no mark", [&](double t) { m.time_received = t; graph.delivered(m); return m.time_received; });
+            bench("Delivery: the test of the mark, no mark", [&](double t) { m.time_received = t; graph.pathEnded(m, false); return m.time_received; });
         }
         std::filesystem::remove_all(dir);
     }
@@ -441,8 +441,9 @@ int main() {
             if (reset) {
                 // A rejection that starts a reset of every message of the neighbour for the whole run
                 MeasurementReceived first = pool[0];
-                first.mark = message_mark::kNonCredible;
+                message_mark::current() = message_mark::kNonCredible;
                 function->apply(first);
+                message_mark::current() = 0;
             }
             if (function) link.add(function);
             next = 0;
@@ -451,9 +452,9 @@ int main() {
                 const bool status = std::holds_alternative<bool>(m.value.value);
                 m.value = status ? Value(true) : Value(100.0 + 1e-3 * t);
                 m.tase2_data->validity = tase2::QUALITY_VALIDITY_GOOD;
-                m.mark = mark;
+                message_mark::current() = mark;
                 m.time_received = t;
-                return link.apply(m) ? -1.0 : m.value.to_double() + m.tase2_data->validity + m.mark;
+                return link.apply(m) ? -1.0 : m.value.to_double() + m.tase2_data->validity + message_mark::current();
             });
         };
         const nlohmann::json integrity_check = {{"type", "integrity_check"}};

@@ -69,6 +69,22 @@ std::string clickHouseBytes(const T& info) {
     return buffer.buffer;
 }
 
+// A message with the mark it has as the message in progress (MessageMark.h): pass() gives it to a function as an
+// element does, the mark in progress being its mark for the call, and keeps what the function left of it
+template <class T>
+struct Marked : T {
+    Marked(const T& message, uint8_t with_mark = 0) : T(message), mark(with_mark) {}
+    uint8_t mark = 0;
+};
+
+template <class T>
+void pass(CorruptionFunction& function, Marked<T>& message) {
+    message_mark::current() = message.mark;
+    function.apply(static_cast<T&>(message));
+    message.mark = message_mark::current();
+    message_mark::current() = 0;
+}
+
 template <class T>
 std::string saveToString(const T& object) {
     std::ostringstream os(std::ios::binary);
@@ -92,39 +108,29 @@ T loadFromString(const std::string& data) {
 
 // --- The mark -------------------------------------------------------------------------------------------------------
 
-// What leaves the model is written field by field: the same message with and without a mark writes the same bytes and
-// the same text, to the database (serialize) as to the log and the broker (the text, the fields the broker reads)
-TEST(MessageMark, TheMarkNeverLeavesTheModel) {
-    for (uint8_t m : {mark::kNonCredible, mark::kForged, mark::kFlagged, uint8_t(mark::kLost | mark::kLostInReset), uint8_t(255)}) {
-        MeasurementReceived plain = measurement("B1_U_value", Value(225.0), 10.0);
-        MeasurementReceived marked = plain;
-        marked.mark = m;
-        EXPECT_EQ(clickHouseBytes(marked), clickHouseBytes(plain));
-        EXPECT_EQ(std::string(marked), std::string(plain));
-        ControlReceived order = control("BREAKER_1", Value(1), 10.0);
-        ControlReceived marked_order = order;
-        marked_order.mark = m;
-        EXPECT_EQ(clickHouseBytes(marked_order), clickHouseBytes(order));
-        EXPECT_EQ(std::string(marked_order), std::string(order));
-        // A message forwarded to a co-simulated network is a copy: its fields, the mark not among those it sends
-        CycosimMeasurementReceived forwarded("GW", marked);
-        EXPECT_EQ(std::string(forwarded), std::string(plain));
-    }
-    // A message as it was sent has no mark
-    EXPECT_EQ(MeasurementReceived(MeasurementSent("x", Value(1.0), 0.0, "SCADA", {}, "t", std::nullopt), 0.0).mark, 0);
-    EXPECT_EQ(ControlReceived(ControlSent("x", Value(1), 0.0, "RTU", {}, "t", std::nullopt), 0.0).mark, 0);
+// The mark is kept outside the message: a delivery that the event loop schedules (Orchestrator::emitLater, makeCallback
+// in EventQueue.h) allocates the message with 8 bytes more, 224 bytes for a message of 216, which is a block size of the
+// allocator; 8 bytes more in the message take the next block size and cost several per cent of the time of the event
+// loop at national size. The sizes on this platform must stay those of the model before the mark.
+TEST(MessageMark, TheMessagesKeepTheirSizeOnThisPlatform) {
+#if defined(__x86_64__) && defined(__linux__) && defined(__GLIBCXX__)
+    EXPECT_EQ(sizeof(MeasurementReceived), 216u);
+    EXPECT_EQ(sizeof(ControlReceived), 216u);
+#else
+    GTEST_SKIP() << "sizes known for x86-64 Linux with libstdc++ only";
+#endif
 }
 
 // A message held by an element keeps its mark, also through a dump; the dump of a message without a mark is the one
 // written before the mark existed, so such a dump is read with the mark at 0
 TEST(MessageMark, AHeldMessageKeepsItsMarkAndADumpWithoutMarksIsTheOldOne) {
     MeasurementReceived m = measurement("B1_U_value", Value(225.0), 10.0);
-    m.mark = mark::kNonCredible | mark::kFlagged;
-    HeldMessage held(m, false);
+    const uint8_t marked = mark::kNonCredible | mark::kFlagged;
+    HeldMessage held(m, false, marked);
     held.hop = 3;
-    EXPECT_EQ(held.mark, m.mark);
+    EXPECT_EQ(held.mark, marked);
     const HeldMessage back = loadFromString<HeldMessage>(saveToString(held));
-    EXPECT_EQ(back.mark, m.mark);
+    EXPECT_EQ(back.mark, marked);
     EXPECT_EQ(back.hop, 3u);
     EXPECT_EQ(back.id, held.id);
 
@@ -190,6 +196,12 @@ class Network : public ::testing::Test {
             std::ofstream(dir_ / "cyber_config.json") << kNetwork.dump();
             start(0.0);
             graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+            observe();
+        }
+
+        // The mark of each marked message delivered, by its identifier and time of delivery
+        void observe() {
+            graph_->setMarkedDeliveryObserver([this](const InformationReceived& info, uint8_t m) { delivered_marks_[{info.id, info.time_received}] = m; });
         }
 
         void TearDown() override {
@@ -209,15 +221,23 @@ class Network : public ::testing::Test {
         template <class Received, class Sent>
         void carry(const Sent& sent) {
             Received received(sent, now());
-            received.mark = marks_.count(sent.id) ? marks_.at(sent.id) : 0;  // as a function before the first element would
-            if (graph_->propagate<NetworkGraph::From::kStart>(received)) return;  // the code of the information flow model
-            graph_->delivered(received);
+            // As a function before the first element would mark it; a message without a mark finds the mark at 0, as
+            // the end of the path before left it. Then the code of the information flow model
+            if (auto it = marks_.find(sent.id); it != marks_.end()) message_mark::current() = it->second;
+            const bool lost = graph_->propagate<NetworkGraph::From::kStart>(received);
+            graph_->pathEnded(received, lost);
+            if (lost) return;
             const double time = received.time_received;
             Orchestrator::get().emitLater(std::move(received), time);
         }
 
         void record(const InformationReceived& info) {
-            delivered_.push_back({info.id, info.value.to_double(), info.time_received, info.mark,
+            uint8_t m = 0;
+            if (auto it = delivered_marks_.find({info.id, info.time_received}); it != delivered_marks_.end()) {
+                m = it->second;
+                delivered_marks_.erase(it);
+            }
+            delivered_.push_back({info.id, info.value.to_double(), info.time_received, m,
                                   info.tase2_data && info.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID});
         }
 
@@ -269,6 +289,7 @@ class Network : public ::testing::Test {
             std::istringstream is(data, std::ios::binary);
             ser20::BinaryInputArchive ar(is);
             ar(*graph_);
+            observe();
         }
 
         // What was delivered since the last call, in the order of delivery
@@ -281,6 +302,7 @@ class Network : public ::testing::Test {
         std::filesystem::path dir_;
         std::unique_ptr<NetworkGraph> graph_;
         std::map<std::string, uint8_t> marks_;
+        std::map<std::pair<std::string, double>, uint8_t> delivered_marks_;
         std::vector<Delivery> delivered_;
 };
 
@@ -305,6 +327,63 @@ TEST_F(Network, AMarkedMessageHeldByAStalledQueueKeepsItsMarkWhenItIsReleased) {
     EXPECT_EQ(got[1].mark, 0);
 }
 
+// Each message starts its path without a mark, whatever became of the marked one before it: delivered, lost at an
+// element, held by one (it keeps its mark and has it again when it goes on)
+TEST_F(Network, EachMessageStartsItsPathWithoutAMark) {
+    nodeCommand("SCADA", {{"corruption_functions", {{{"type", "integrity_check"}, {"action", "count"}}}}});
+    const auto counted = [this] { return graph_->getNodeState("SCADA").at("corruption_functions").at(0).at("counted").get<int>(); };
+    // After a marked message that is delivered
+    at(1.0);
+    send("RTU_1", "A", 1.0, mark::kNonCredible);
+    EXPECT_EQ(mark::current(), 0);
+    send("RTU_1", "B", 2.0);
+    // After a marked message lost at an element
+    nodeCommand("GW", {{"corruption_functions", {{{"type", "integrity_check"}}}}});
+    at(2.0);
+    send("RTU_1", "C", 3.0, mark::kNonCredible);
+    EXPECT_EQ(mark::current(), 0);
+    send("RTU_1", "D", 4.0);
+    // After a marked message that an element holds; it is delivered marked when it goes on
+    nodeCommand("GW", {{"corruption_functions", json::array()}});
+    linkCommand("RTU_1", "GW", {{"delay_function", kQueue}});
+    at(3.0);
+    linkCommand("RTU_1", "GW", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    at(3.5);
+    send("RTU_1", "E", 5.0, mark::kNonCredible);
+    EXPECT_EQ(mark::current(), 0);
+    send("RTU_2", "F", 6.0);
+    at(4.5);
+    EXPECT_EQ(counted(), 1);  // A only so far
+    at(9.0);
+    EXPECT_EQ(mark::current(), 0);
+    std::map<std::string, uint8_t> got;
+    for (const auto& d : received()) got[d.id] = d.mark;
+    EXPECT_EQ(got, (std::map<std::string, uint8_t>{{"A", mark::kNonCredible}, {"B", 0}, {"D", 0}, {"E", mark::kNonCredible}, {"F", 0}}));
+    EXPECT_EQ(counted(), 2);  // A and E
+}
+
+// Two models used in turn on one thread: the marks of one never reach the other
+TEST_F(Network, TwoModelsUsedInTurnDoNotSeeEachOthersMark) {
+    NetworkGraph other(dir_ / "cyber_config.json", "SCADA", std::nullopt, 7);
+    std::vector<uint8_t> marked_in_other;
+    other.setMarkedDeliveryObserver([&marked_in_other](const InformationReceived&, uint8_t m) { marked_in_other.push_back(m); });
+    linkCommand("RTU_1", "GW", {{"corruption_functions", {{{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}}}}});
+    at(1.0);
+    for (int i = 0; i < 5; i++) {
+        send("RTU_1", "A" + std::to_string(i), 1.0);  // marked by the bias of this model
+        MeasurementReceived m(MeasurementSent("O" + std::to_string(i), Value(1.0), now(), "SCADA", other.getPath("RTU_1", "SCADA"), "RTU_1", tagged(TM)), now());
+        const bool lost = other.propagate<NetworkGraph::From::kStart>(m);
+        other.pathEnded(m, lost);
+        EXPECT_FALSE(lost);
+    }
+    at(2.0);
+    EXPECT_TRUE(marked_in_other.empty());
+    EXPECT_EQ(other.integrityRecord(), nullptr);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 5u);
+    for (const auto& d : got) EXPECT_EQ(d.mark, mark::kNonCredible) << d.id;
+}
+
 // --- A corruption function loses a message: "drop" of plausibility_check ---------------------------------------------
 
 namespace {
@@ -319,11 +398,11 @@ int64_t judged(const json& state) { return state.at("judged").get<int64_t>(); }
 
 TEST(PlausibilityCheckDrop, ARejectedValueIsLostAtTheElementAndAnAcceptedOneIsNot) {
     auto check = CorruptionFunctionRegistry::get().create(rangeCheck("drop"), FunctionContext{1, 0.0});
-    MeasurementReceived in_range = measurement("X", Value(50.0), 1.0);
-    check->apply(in_range);
+    Marked<MeasurementReceived> in_range = measurement("X", Value(50.0), 1.0);
+    pass(*check, in_range);
     EXPECT_EQ(in_range.mark, 0);
-    MeasurementReceived out = measurement("X", Value(150.0), 2.0);
-    check->apply(out);
+    Marked<MeasurementReceived> out = measurement("X", Value(150.0), 2.0);
+    pass(*check, out);
     EXPECT_EQ(out.mark, mark::kLost);
     EXPECT_EQ(out.value.to_double(), 150.0);  // not changed, not flagged: lost
     EXPECT_EQ(out.tase2_data->validity, tase2::QUALITY_VALIDITY_GOOD);
@@ -334,11 +413,11 @@ TEST(PlausibilityCheckDrop, ARejectedValueIsLostAtTheElementAndAnAcceptedOneIsNo
     json on_orders = rangeCheck("drop", 1.0);
     on_orders["kinds"] = {"control"};
     auto orders = CorruptionFunctionRegistry::get().create(on_orders, FunctionContext{1, 0.0});
-    ControlReceived order = control("BREAKER_1", Value(2), 1.0);
-    orders->apply(order);
+    Marked<ControlReceived> order = control("BREAKER_1", Value(2), 1.0);
+    pass(*orders, order);
     EXPECT_EQ(order.mark, mark::kLost);
-    ControlReceived good = control("BREAKER_1", Value(1), 2.0);
-    orders->apply(good);
+    Marked<ControlReceived> good = control("BREAKER_1", Value(1), 2.0);
+    pass(*orders, good);
     EXPECT_EQ(good.mark, 0);
 }
 
@@ -472,12 +551,13 @@ std::vector<Seen> run(CorruptionFunction& f) {
     std::vector<Seen> seen;
     for (auto& [is_control, m] : traffic()) {
         if (is_control) {
-            ControlReceived c(ControlSent(m.id, m.value, m.time_sent, m.destination, {}, m.topic, m.tase2_data), m.time_received);
-            f.apply(c);
+            Marked<ControlReceived> c(ControlReceived(ControlSent(m.id, m.value, m.time_sent, m.destination, {}, m.topic, m.tase2_data), m.time_received));
+            pass(f, c);
             seen.push_back({c.value.to_double(), c.tase2_data ? c.tase2_data->validity : -1, c.mark});
         } else {
-            f.apply(m);
-            seen.push_back({m.value.to_double(), m.tase2_data ? m.tase2_data->validity : -1, m.mark});
+            Marked<MeasurementReceived> v(m);
+            pass(f, v);
+            seen.push_back({v.value.to_double(), v.tase2_data ? v.tase2_data->validity : -1, v.mark});
         }
     }
     return seen;
@@ -569,20 +649,21 @@ TEST(NonCredibleWithoutPlausibility, ADumpInTheMiddleKeepsTheMarking) {
     ASSERT_TRUE(first);
     std::vector<Seen> resumed;
     auto messages = traffic();
-    const auto pass = [&resumed](CorruptionFunction& g, std::pair<bool, MeasurementReceived>& message) {
+    const auto pass_on = [&resumed](CorruptionFunction& g, std::pair<bool, MeasurementReceived>& message) {
         auto& [is_control, m] = message;
         if (is_control) {
-            ControlReceived c(ControlSent(m.id, m.value, m.time_sent, m.destination, {}, m.topic, m.tase2_data), m.time_received);
-            g.apply(c);
+            Marked<ControlReceived> c(ControlReceived(ControlSent(m.id, m.value, m.time_sent, m.destination, {}, m.topic, m.tase2_data), m.time_received));
+            pass(g, c);
             resumed.push_back({c.value.to_double(), c.tase2_data ? c.tase2_data->validity : -1, c.mark});
         } else {
-            g.apply(m);
-            resumed.push_back({m.value.to_double(), m.tase2_data ? m.tase2_data->validity : -1, m.mark});
+            Marked<MeasurementReceived> v(m);
+            pass(g, v);
+            resumed.push_back({v.value.to_double(), v.tase2_data ? v.tase2_data->validity : -1, v.mark});
         }
     };
-    for (size_t i = 0; i < messages.size() / 2; i++) pass(*first, messages[i]);
+    for (size_t i = 0; i < messages.size() / 2; i++) pass_on(*first, messages[i]);
     auto second = loadFromString<ifm::IntegrityFunction>(saveToString(*first));
-    for (size_t i = messages.size() / 2; i < messages.size(); i++) pass(second, messages[i]);
+    for (size_t i = messages.size() / 2; i < messages.size(); i++) pass_on(second, messages[i]);
     EXPECT_EQ(resumed, expected);
 }
 
@@ -597,20 +678,20 @@ TEST(NonCredibleWithoutPlausibility, PatternsTakeIt) {
     EXPECT_NE(pattern_refusal(pattern("bad_quality", {{"plausibility", {{"min", 0}}}})).find("unknown parameter 'plausibility'"), std::string::npos);
     // wrong_states: without plausibility another valid state, marked; with the valid positions, a position that does not exist
     auto wrong = make(pattern("wrong_states", {{"credibility", "non_credible"}}));
-    MeasurementReceived state = measurement("S_state", Value(true), 1.0, tagged(tase2::SignalisationType::TS));
-    wrong->apply(state);
+    Marked<MeasurementReceived> state = measurement("S_state", Value(true), 1.0, tagged(tase2::SignalisationType::TS));
+    pass(*wrong, state);
     EXPECT_EQ(state.value.to_double(), 0.0);
     EXPECT_EQ(state.mark, mark::kNonCredible);
     EXPECT_NE(pattern_refusal(pattern("wrong_states", {{"credibility", "non_credible"}, {"value", 5}})).find("'value'"), std::string::npos);
     auto invalid = make(pattern("wrong_states", {{"credibility", "non_credible"}, {"plausibility", {{"min", 0}, {"max", 2}}}}));
-    MeasurementReceived position = measurement("S_state", Value(1), 1.0, tagged(tase2::SignalisationType::TS));
-    invalid->apply(position);
+    Marked<MeasurementReceived> position = measurement("S_state", Value(1), 1.0, tagged(tase2::SignalisationType::TS));
+    pass(*invalid, position);
     EXPECT_EQ(position.value.to_double(), 3.0);
     EXPECT_EQ(position.mark, mark::kNonCredible);
     // A falsified value laid as a contingency
     auto bias = make(pattern("falsified_values", {{"bias", 1.0}, {"credibility", "non_credible"}}));
-    MeasurementReceived value = measurement("A_U_value", Value(10.0), 1.0);
-    bias->apply(value);
+    Marked<MeasurementReceived> value = measurement("A_U_value", Value(10.0), 1.0);
+    pass(*bias, value);
     EXPECT_EQ(value.value.to_double(), 11.0);
     EXPECT_EQ(value.mark, mark::kNonCredible);
 }
@@ -630,9 +711,9 @@ std::shared_ptr<CorruptionFunction> check(const json& parameters, uint64_t verte
 }
 
 // A measurement that leaves the element at 'leaves', sent at 'sent' (by default just before), along the path 'path'
-MeasurementReceived at(const std::string& id, double leaves, uint8_t with_mark = 0, std::vector<graaf::vertex_id_t> path = {0, 1, 2},
+Marked<MeasurementReceived> at(const std::string& id, double leaves, uint8_t with_mark = 0, std::vector<graaf::vertex_id_t> path = {0, 1, 2},
                        std::optional<double> sent = std::nullopt, std::optional<tase2::Tase2Extension> tase2 = tagged(TM)) {
-    MeasurementReceived m = measurement(id, Value(10.0), sent.value_or(leaves - 0.25), std::move(tase2));
+    Marked<MeasurementReceived> m = measurement(id, Value(10.0), sent.value_or(leaves - 0.25), std::move(tase2));
     m.time_received = leaves;
     m.path = std::move(path);
     m.mark = with_mark;
@@ -646,14 +727,14 @@ int64_t count(const json& state, const char* key) { return state.at(key).get<int
 TEST(IntegrityCheck, ACredibleMessagePassesEveryAction) {
     for (const char* action : {"drop", "flag", "count", "trust"}) {
         auto c = check({{"action", action}});
-        MeasurementReceived m = at("A", 1.0);
+        Marked<MeasurementReceived> m = at("A", 1.0);
         const MeasurementReceived before = m;
-        c->apply(m);
+        pass(*c, m);
         EXPECT_EQ(m.mark, 0) << action;
         EXPECT_EQ(m.value.to_double(), before.value.to_double());
         EXPECT_EQ(m.tase2_data->validity, before.tase2_data->validity);
-        ControlReceived o = control("ORDER", Value(1), 1.0);
-        c->apply(o);
+        Marked<ControlReceived> o = control("ORDER", Value(1), 1.0);
+        pass(*c, o);
         EXPECT_EQ(o.mark, 0) << action;
         const json s = c->state(2.0);
         EXPECT_EQ(count(s, "verified"), 2) << action;
@@ -664,73 +745,73 @@ TEST(IntegrityCheck, ACredibleMessagePassesEveryAction) {
 TEST(IntegrityCheck, WhatEachActionDoesWithANonCredibleMessage) {
     // drop: lost at the element
     auto drop = check({});
-    MeasurementReceived dropped = at("A", 1.0, mark::kNonCredible);
-    drop->apply(dropped);
+    Marked<MeasurementReceived> dropped = at("A", 1.0, mark::kNonCredible);
+    pass(*drop, dropped);
     EXPECT_EQ(dropped.mark, mark::kNonCredible | mark::kLost);
     EXPECT_EQ(count(drop->state(2.0), "rejected"), 1);
     // flag: delivered invalid; without quality information it is left as it came and counted under not_flagged
     auto flag = check({{"action", "flag"}});
-    MeasurementReceived flagged = at("A", 1.0, mark::kNonCredible);
-    flag->apply(flagged);
+    Marked<MeasurementReceived> flagged = at("A", 1.0, mark::kNonCredible);
+    pass(*flag, flagged);
     EXPECT_EQ(flagged.mark, mark::kNonCredible | mark::kFlagged);
     EXPECT_EQ(flagged.tase2_data->validity, tase2::QUALITY_VALIDITY_INVALID);
     EXPECT_EQ(flagged.value.to_double(), 10.0);
-    MeasurementReceived bare = at("B", 1.0, mark::kNonCredible, {0, 1, 2}, std::nullopt, std::nullopt);
-    flag->apply(bare);
+    Marked<MeasurementReceived> bare = at("B", 1.0, mark::kNonCredible, {0, 1, 2}, std::nullopt, std::nullopt);
+    pass(*flag, bare);
     EXPECT_EQ(bare.mark, mark::kNonCredible);
     EXPECT_FALSE(bare.tase2_data);
     EXPECT_EQ(count(flag->state(2.0), "flagged"), 1);
     EXPECT_EQ(count(flag->state(2.0), "not_flagged"), 1);
     // count: delivered as it came
     auto counter = check({{"action", "count"}});
-    MeasurementReceived counted = at("A", 1.0, mark::kNonCredible);
-    counter->apply(counted);
+    Marked<MeasurementReceived> counted = at("A", 1.0, mark::kNonCredible);
+    pass(*counter, counted);
     EXPECT_EQ(counted.mark, mark::kNonCredible);
     EXPECT_EQ(counted.tase2_data->validity, tase2::QUALITY_VALIDITY_GOOD);
     EXPECT_EQ(count(counter->state(2.0), "counted"), 1);
     // trust: the element does not verify, the message goes on as a credible one
     auto trust = check({{"action", "trust"}});
-    MeasurementReceived trusted = at("A", 1.0, mark::kNonCredible | mark::kFlagged);
-    trust->apply(trusted);
+    Marked<MeasurementReceived> trusted = at("A", 1.0, mark::kNonCredible | mark::kFlagged);
+    pass(*trust, trusted);
     EXPECT_EQ(trusted.mark, 0);
     EXPECT_EQ(count(trust->state(2.0), "trusted"), 1);
     // The reserved mark of an injected message is left alone
-    MeasurementReceived forged = at("F", 1.0, mark::kForged);
-    drop->apply(forged);
+    Marked<MeasurementReceived> forged = at("F", 1.0, mark::kForged);
+    pass(*drop, forged);
     EXPECT_EQ(forged.mark, mark::kForged);
 }
 
 TEST(IntegrityCheck, ItActsOnTheMessagesItCoversOnly) {
     auto c = check({{"kinds", {"control"}}, {"topics", {"HMI"}}});
-    MeasurementReceived value = at("A", 1.0, mark::kNonCredible);
-    c->apply(value);
+    Marked<MeasurementReceived> value = at("A", 1.0, mark::kNonCredible);
+    pass(*c, value);
     EXPECT_EQ(value.mark, mark::kNonCredible);  // a measurement: not covered, passes as it came
-    ControlReceived order = control("ORDER", Value(1), 1.0);
+    Marked<ControlReceived> order = control("ORDER", Value(1), 1.0);
     order.mark = mark::kNonCredible;
-    c->apply(order);
+    pass(*c, order);
     EXPECT_EQ(order.mark, mark::kNonCredible | mark::kLost);
     // The general interrogation is not covered
     auto every = check({});
-    ControlReceived gi = control("GI", Value(1), 1.0);
+    Marked<ControlReceived> gi = control("GI", Value(1), 1.0);
     gi.tase2_data = tagged(tase2::SignalisationType::CG);
     gi.mark = mark::kNonCredible;
-    every->apply(gi);
+    pass(*every, gi);
     EXPECT_EQ(gi.mark, mark::kNonCredible);
     EXPECT_EQ(count(every->state(2.0), "not_covered"), 1);
     EXPECT_EQ(count(c->state(2.0), "not_covered"), 1);
     EXPECT_EQ(count(c->state(2.0), "rejected"), 1);
     // Signals and share
     auto some = check({{"signals", {"B*"}}});
-    MeasurementReceived a = at("A1", 1.0, mark::kNonCredible), b = at("B1", 1.0, mark::kNonCredible);
-    some->apply(a);
-    some->apply(b);
+    Marked<MeasurementReceived> a = at("A1", 1.0, mark::kNonCredible), b = at("B1", 1.0, mark::kNonCredible);
+    pass(*some, a);
+    pass(*some, b);
     EXPECT_EQ(a.mark, mark::kNonCredible);
     EXPECT_EQ(b.mark, mark::kNonCredible | mark::kLost);
     auto half = check({{"share", 0.5}, {"selection_seed", 3}});
     int lost = 0;
     for (int i = 0; i < 400; i++) {
-        MeasurementReceived m = at("S" + std::to_string(i), 1.0, mark::kNonCredible);
-        half->apply(m);
+        Marked<MeasurementReceived> m = at("S" + std::to_string(i), 1.0, mark::kNonCredible);
+        pass(*half, m);
         lost += (m.mark & mark::kLost) != 0;
     }
     EXPECT_GT(lost, 150);
@@ -764,31 +845,31 @@ TEST(IntegrityCheck, AWrongDescriptionIsRefusedWithWhatToWrite) {
 TEST(IntegrityCheck, AResetLosesTheMessagesOfTheNeighbourThatLeaveWithinItsTime) {
     auto c = check({{"session_reset", 5.0}, {"kinds", {"analogue", "status"}}}, 1, false);  // on node 1
     const std::vector<graaf::vertex_id_t> from_0 = {0, 1, 2}, from_3 = {3, 1, 2};
-    MeasurementReceived early = at("E", 9.0, 0, from_0);
-    c->apply(early);
+    Marked<MeasurementReceived> early = at("E", 9.0, 0, from_0);
+    pass(*c, early);
     EXPECT_EQ(early.mark, 0);
-    MeasurementReceived rejected = at("R", 10.0, mark::kNonCredible, from_0);
-    c->apply(rejected);
+    Marked<MeasurementReceived> rejected = at("R", 10.0, mark::kNonCredible, from_0);
+    pass(*c, rejected);
     EXPECT_EQ(rejected.mark & mark::kLost, mark::kLost);
     // Sent after the rejected one but leaving before it (a stochastic delay): not lost
-    MeasurementReceived overtaking = at("O", 9.8, 0, from_0, 9.9);
-    c->apply(overtaking);
+    Marked<MeasurementReceived> overtaking = at("O", 9.8, 0, from_0, 9.9);
+    pass(*c, overtaking);
     EXPECT_EQ(overtaking.mark, 0);
     // Credible or not, from the same neighbour, within 5 s: lost in the reset; a non-credible one does not extend it
-    MeasurementReceived within = at("W", 12.0, 0, from_0);
-    c->apply(within);
+    Marked<MeasurementReceived> within = at("W", 12.0, 0, from_0);
+    pass(*c, within);
     EXPECT_EQ(within.mark, mark::kLost | mark::kLostInReset);
-    MeasurementReceived marked_within = at("M", 14.0, mark::kNonCredible, from_0);
-    c->apply(marked_within);
+    Marked<MeasurementReceived> marked_within = at("M", 14.0, mark::kNonCredible, from_0);
+    pass(*c, marked_within);
     EXPECT_EQ(marked_within.mark, mark::kNonCredible | mark::kLost | mark::kLostInReset);
     // A command is not covered: it passes
-    ControlReceived order = control("ORDER", Value(1), 12.0);
+    Marked<ControlReceived> order = control("ORDER", Value(1), 12.0);
     order.path = from_0;
-    c->apply(order);
+    pass(*c, order);
     EXPECT_EQ(order.mark, 0);
     // Another neighbour is not touched
-    MeasurementReceived other = at("X", 12.0, 0, from_3);
-    c->apply(other);
+    Marked<MeasurementReceived> other = at("X", 12.0, 0, from_3);
+    pass(*c, other);
     EXPECT_EQ(other.mark, 0);
     json s = c->state(12.0);
     ASSERT_EQ(s.at("resets").size(), 1u);
@@ -796,8 +877,8 @@ TEST(IntegrityCheck, AResetLosesTheMessagesOfTheNeighbourThatLeaveWithinItsTime)
     EXPECT_DOUBLE_EQ(s.at("resets").at(0).at("to").get<double>(), 15.0);
     EXPECT_DOUBLE_EQ(s.at("resets").at(0).at("time_left").get<double>(), 3.0);
     // At the end of the reset (15.0, not part of it) messages pass again
-    MeasurementReceived after = at("A", 15.0, 0, from_0);
-    c->apply(after);
+    Marked<MeasurementReceived> after = at("A", 15.0, 0, from_0);
+    pass(*c, after);
     EXPECT_EQ(after.mark, 0);
     s = c->state(15.0);
     EXPECT_EQ(count(s, "rejected"), 1);
@@ -808,23 +889,23 @@ TEST(IntegrityCheck, AResetLosesTheMessagesOfTheNeighbourThatLeaveWithinItsTime)
 
 TEST(IntegrityCheck, RejectionsThatMeetJoinTheirResetsAndALinkHasOneNeighbour) {
     auto c = check({{"session_reset", 2.0}}, 4, true);  // on a link from vertex 4: every message comes from it
-    MeasurementReceived first = at("R1", 10.0, mark::kNonCredible, {9, 8});
-    c->apply(first);
+    Marked<MeasurementReceived> first = at("R1", 10.0, mark::kNonCredible, {9, 8});
+    pass(*c, first);
     // A non-credible message that leaves after the end of the first reset starts another one; one that leaves within
     // it is lost in it
-    MeasurementReceived in_first = at("R2", 11.0, mark::kNonCredible, {7, 6});
-    c->apply(in_first);
+    Marked<MeasurementReceived> in_first = at("R2", 11.0, mark::kNonCredible, {7, 6});
+    pass(*c, in_first);
     EXPECT_EQ(in_first.mark & mark::kLostInReset, mark::kLostInReset);
-    MeasurementReceived second = at("R3", 12.0, mark::kNonCredible);
-    c->apply(second);
+    Marked<MeasurementReceived> second = at("R3", 12.0, mark::kNonCredible);
+    pass(*c, second);
     EXPECT_EQ(second.mark, mark::kNonCredible | mark::kLost);  // 12.0 is the end of the first reset: a rejection
     json s = c->state(12.0);
     ASSERT_EQ(s.at("resets").size(), 1u);  // [10, 12) and [12, 14) meet: one reset [10, 14)
     EXPECT_DOUBLE_EQ(s.at("resets").at(0).at("from").get<double>(), 10.0);
     EXPECT_DOUBLE_EQ(s.at("resets").at(0).at("to").get<double>(), 14.0);
     EXPECT_EQ(s.at("resets").at(0).at("neighbour"), 4);
-    MeasurementReceived later = at("L", 13.9);
-    c->apply(later);
+    Marked<MeasurementReceived> later = at("L", 13.9);
+    pass(*c, later);
     EXPECT_EQ(later.mark, mark::kLost | mark::kLostInReset);
     EXPECT_EQ(count(c->state(14.0), "rejected"), 2);
     EXPECT_EQ(count(c->state(14.0), "lost_in_reset"), 2);
@@ -834,23 +915,23 @@ TEST(IntegrityCheck, ADumpInTheMiddleOfAResetKeepsIt) {
     auto first = std::dynamic_pointer_cast<ifm::IntegrityCheckFunction>(check({{"session_reset", 5.0}, {"share", 0.7}}));
     ASSERT_TRUE(first);
     auto straight = check({{"session_reset", 5.0}, {"share", 0.7}});
-    std::vector<MeasurementReceived> messages;
+    std::vector<Marked<MeasurementReceived>> messages;
     for (int i = 0; i < 60; i++) messages.push_back(at("S" + std::to_string(i % 9), 0.5 * i, i % 11 == 4 ? mark::kNonCredible : 0));
     std::vector<uint8_t> expected, resumed;
     for (auto m : messages) {
-        straight->apply(m);
+        pass(*straight, m);
         expected.push_back(m.mark);
     }
     for (size_t i = 0; i < 25; i++) {
         auto m = messages[i];
-        first->apply(m);
+        pass(*first, m);
         resumed.push_back(m.mark);
     }
     ASSERT_FALSE(first->resets().empty());  // dumped while a reset is in progress
     auto second = loadFromString<ifm::IntegrityCheckFunction>(saveToString(*first));
     for (size_t i = 25; i < messages.size(); i++) {
         auto m = messages[i];
-        second.apply(m);
+        pass(second, m);
         resumed.push_back(m.mark);
     }
     EXPECT_EQ(resumed, expected);
@@ -904,10 +985,9 @@ TEST_F(Network, ANonCredibleMessageThatTheCheckFlagsReachesTheScadaInvalidAndMar
 
 namespace {
 
-MeasurementReceived sentAt(const std::string& topic, const std::string& destination, double sent, uint8_t with_mark) {
+MeasurementReceived sentAt(const std::string& topic, const std::string& destination, double sent) {
     MeasurementReceived m = measurement("X", Value(1.0), sent, tagged(TM), topic);
     m.destination = destination;
-    m.mark = with_mark;
     return m;
 }
 
@@ -917,18 +997,18 @@ json rows(const json& reply, size_t entry = 0) { return reply.at("sources").at(e
 
 TEST(IntegrityRecord, ItCountsPerPairAndPerSecondWhatBecameOfTheMarkedMessages) {
     IntegrityRecord record;
-    record.delivered(sentAt("substation_1", "SCADA", 112.2, 0));
+    record.delivered(sentAt("substation_1", "SCADA", 112.2), 0);
     EXPECT_TRUE(record.empty());  // a message without a mark is not recorded
-    record.lost(sentAt("substation_1", "SCADA", 112.2, mark::kNonCredible | mark::kLost), "ARP_1");
-    record.lost(sentAt("substation_1", "SCADA", 112.7, mark::kNonCredible | mark::kLost), "ARP_1");
-    record.lost(sentAt("substation_1", "SCADA", 112.9, mark::kNonCredible | mark::kLost), "GW -> SCADA");
-    record.lost(sentAt("substation_1", "SCADA", 113.0, mark::kLost | mark::kLostInReset), "ARP_1");
-    record.lost(sentAt("substation_1", "SCADA", 113.5, mark::kNonCredible | mark::kLost | mark::kLostInReset), "ARP_1");
-    record.delivered(sentAt("substation_1", "SCADA", 114.0, mark::kNonCredible));
-    record.delivered(sentAt("substation_1", "SCADA", 114.0, mark::kNonCredible | mark::kFlagged));
-    record.delivered(sentAt("substation_2", "SCADA", 114.5, mark::kNonCredible));
-    record.lost(sentAt("substation_2", "RTU", 115.0, mark::kForged | mark::kLost), "ARP_2");
-    record.delivered(sentAt("substation_2", "RTU", 115.0, mark::kForged));
+    record.lost(sentAt("substation_1", "SCADA", 112.2), mark::kNonCredible | mark::kLost, "ARP_1");
+    record.lost(sentAt("substation_1", "SCADA", 112.7), mark::kNonCredible | mark::kLost, "ARP_1");
+    record.lost(sentAt("substation_1", "SCADA", 112.9), mark::kNonCredible | mark::kLost, "GW -> SCADA");
+    record.lost(sentAt("substation_1", "SCADA", 113.0), mark::kLost | mark::kLostInReset, "ARP_1");
+    record.lost(sentAt("substation_1", "SCADA", 113.5), mark::kNonCredible | mark::kLost | mark::kLostInReset, "ARP_1");
+    record.delivered(sentAt("substation_1", "SCADA", 114.0), mark::kNonCredible);
+    record.delivered(sentAt("substation_1", "SCADA", 114.0), mark::kNonCredible | mark::kFlagged);
+    record.delivered(sentAt("substation_2", "SCADA", 114.5), mark::kNonCredible);
+    record.lost(sentAt("substation_2", "RTU", 115.0), mark::kForged | mark::kLost, "ARP_2");
+    record.delivered(sentAt("substation_2", "RTU", 115.0), mark::kForged);
     EXPECT_EQ(record.pairs(), 3u);
 
     const json all = record.reply(116.0, {}, std::nullopt, std::nullopt, 500);
@@ -960,25 +1040,25 @@ TEST(IntegrityRecord, ItCountsPerPairAndPerSecondWhatBecameOfTheMarkedMessages) 
 
 TEST(IntegrityRecord, ItKeepsTheLast120SecondsAFewElementsPerSecondAndABoundedNumberOfPairs) {
     IntegrityRecord record;
-    for (int t = 0; t < 300; t++) record.lost(sentAt("s", "SCADA", t + 0.5, mark::kNonCredible | mark::kLost), "E");
+    for (int t = 0; t < 300; t++) record.lost(sentAt("s", "SCADA", t + 0.5), mark::kNonCredible | mark::kLost, "E");
     json reply = record.reply(300.0, {}, std::nullopt, std::nullopt, 500);
     EXPECT_EQ(reply.at("from"), 180);
     EXPECT_EQ(reply.at("to"), 299);
     EXPECT_EQ(rows(reply).size(), 120u);
     EXPECT_EQ(rows(reply).at(0).at(0), 180);
     // A message older than the window is not recorded
-    record.lost(sentAt("s", "SCADA", 10.0, mark::kNonCredible | mark::kLost), "E");
+    record.lost(sentAt("s", "SCADA", 10.0), mark::kNonCredible | mark::kLost, "E");
     EXPECT_EQ(rows(record.reply(300.0, {}, 0, 400, 500)).size(), 120u);
     // Elements of one second: the first three by name, the others together
-    for (const char* e : {"A", "B", "C", "D", "E", "A"}) record.lost(sentAt("t", "SCADA", 299.0, mark::kNonCredible | mark::kLost), e);
+    for (const char* e : {"A", "B", "C", "D", "E", "A"}) record.lost(sentAt("t", "SCADA", 299.0), mark::kNonCredible | mark::kLost, e);
     reply = record.reply(300.0, {"t"}, std::nullopt, std::nullopt, 500);
     EXPECT_EQ(reply.at("sources").at(0).at("rejected_at"), json::parse(R"j({"A": 2, "B": 1, "C": 1, "(other elements)": 2})j"));
     // Pairs beyond the bound: counted under overflow
     IntegrityRecord many;
-    for (size_t i = 0; i < IntegrityRecord::kMaxPairs + 5; i++) many.delivered(sentAt("s" + std::to_string(i), "SCADA", 1.0, mark::kNonCredible));
+    for (size_t i = 0; i < IntegrityRecord::kMaxPairs + 5; i++) many.delivered(sentAt("s" + std::to_string(i), "SCADA", 1.0), mark::kNonCredible);
     EXPECT_EQ(many.pairs(), IntegrityRecord::kMaxPairs);
     EXPECT_EQ(many.overflow(), 5u);
-    many.delivered(sentAt("s0", "SCADA", 1.0, mark::kNonCredible));  // a pair kept is still counted
+    many.delivered(sentAt("s0", "SCADA", 1.0), mark::kNonCredible);  // a pair kept is still counted
     EXPECT_EQ(many.overflow(), 5u);
 }
 
@@ -1055,6 +1135,7 @@ TEST_F(Network, TheExampleOfTheIntegrityCheck) {
     ASSERT_TRUE(file.good());
     const json scenario = json::parse(file);
     graph_ = std::make_unique<NetworkGraph>(std::filesystem::path(IFM_EXAMPLES_DIR) / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+    observe();
     size_t next = 0;
     std::map<std::string, std::vector<int>> delivered_seconds;
     for (int second = 0; second <= 100; second++) {
@@ -1158,6 +1239,7 @@ TEST_F(Network, SweepOfTheIntegrityCheckAgainstTheReference) {
         delivered_.clear();
         start(0.0);
         graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        observe();
         const std::string from = c.on_queue ? "GW" : "RTU_1";
         const std::string to = c.on_queue ? "SCADA" : "GW";
         if (c.backup) linkCommand(from, to, {{"backup", {{"switchover", 0.0}, {"delay_function", {{"type", "fixed"}, {"delay", 0.2}}}}}});

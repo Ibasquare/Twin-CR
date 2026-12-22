@@ -1,0 +1,54 @@
+/*
+Copyright (c) 2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+#pragma once
+
+#include <cstdint>
+
+/**
+ * The mark of a message inside the information flow model.
+ *
+ * The model applies the whole path of a message when the message is sent (NetworkGraph::propagate()); a message that
+ * an element holds goes on from it later (NetworkGraph::carryOn()). The mark belongs to the message whose path is being
+ * applied, the message in progress: it is not a field of the message, so that the message keeps its size (each delivery
+ * that the event loop schedules allocates it). It is 0 when a message starts its path; the functions of the elements
+ * read and change it through message_mark::current(); the end of the path reads it (the integrity record) and sets it
+ * back to 0. A message that an element holds keeps its mark (HeldMessage) until it goes on. Nothing of it is written
+ * where a message leaves the model (the database, the log, the broker, a co-simulated network).
+ *
+ * The mark is per thread: a path is applied on one thread, whole. Two models used in turn on one thread do not see
+ * each other's mark, since each path starts and ends at 0.
+ */
+namespace message_mark {
+inline constexpr uint8_t kNonCredible = 1;   // a non-credible message: its protection fails where it is verified
+inline constexpr uint8_t kForged = 2;        // reserved: a message injected into the network
+inline constexpr uint8_t kFlagged = 4;       // flagged invalid by an integrity check (kept to the destination)
+inline constexpr uint8_t kLostInReset = 64;  // with kLost: lost by the reset of a session that a check ended
+inline constexpr uint8_t kLost = 128;        // a corruption function lost it at its element: it goes no further
+}  // namespace message_mark
+
+// Code built into the executable (the core, the bundled models, a test) reaches the variable at a fixed offset of the
+// thread (one load); a plugin (a shared library, position-independent but not an executable) through the dynamic linker.
+#if defined(__ELF__) && (defined(__PIE__) || !defined(__PIC__))
+#define IFM_MESSAGE_MARK_TLS_MODEL __attribute__((tls_model("local-exec")))
+#else
+#define IFM_MESSAGE_MARK_TLS_MODEL
+#endif
+
+namespace ifm {
+// The mark of the message in progress on this thread. One definition, in the core (FunctionRegistry.cpp); a model
+// loaded as a plugin reaches the same variable through the symbols the executable exports (ifm::*).
+extern constinit thread_local uint8_t message_in_progress_mark IFM_MESSAGE_MARK_TLS_MODEL;
+}  // namespace ifm
+
+namespace message_mark {
+/** The mark of the message in progress on this thread. */
+[[gnu::always_inline]] inline uint8_t& current() {
+    return ifm::message_in_progress_mark;
+}
+}  // namespace message_mark

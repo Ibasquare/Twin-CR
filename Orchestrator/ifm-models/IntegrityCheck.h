@@ -30,7 +30,7 @@ co-simulation of power systems.
  *   {"type": "integrity_check", "action": "drop", "kinds": ["control"], "session_reset": 5}
  *
  * A message is non-credible when an integrity function with "credibility": "non_credible" changed it
- * (message_mark::kNonCredible, Information.h): its protection fails where it is verified. A credible message passes
+ * (message_mark::kNonCredible, MessageMark.h): its protection fails where it is verified. A credible message passes
  * every check. The check has no time window: it acts from the moment it takes effect until it is replaced.
  *
  * What is done with a non-credible message that the check covers ("action"):

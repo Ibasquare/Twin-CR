@@ -450,21 +450,26 @@ void NetworkGraph::carryOnFrom(T& info, size_t hop, bool link) {
         spdlog::error("A message held by an element that is not on its path is lost: {}", std::string(info));
         return;
     }
-    if (link ? propagate<From::kAfterLink>(info, hop) : propagate<From::kAfterNode>(info, hop)) return;
-    delivered(info);
+    const bool lost = link ? propagate<From::kAfterLink>(info, hop) : propagate<From::kAfterNode>(info, hop);
+    pathEnded(info, lost);
+    if (lost) return;
     const double time = info.time_received;
     Orchestrator::get().emitLater(std::move(info), time);
 }
 
-void NetworkGraph::recordDelivered(const InformationReceived& info) {
+void NetworkGraph::endMarkedPath(const InformationReceived& info, bool lost) {
+    const uint8_t mark = message_mark::current();
+    message_mark::current() = 0;
+    if (lost) return;  // a loss at an element is recorded there (CommunicationElement::lostHere); a held message keeps its mark
     if (!integrity_record_) integrity_record_ = std::make_unique<IntegrityRecord>();
-    integrity_record_->delivered(info);
+    integrity_record_->delivered(info, mark);
+    if (marked_delivery_observer_) marked_delivery_observer_(info, mark);
 }
 
-void NetworkGraph::recordLost(const InformationReceived& info, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link) {
+void NetworkGraph::recordLost(const InformationReceived& info, uint8_t mark, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link) {
     if (!integrity_record_) integrity_record_ = std::make_unique<IntegrityRecord>();
     const std::string element = link ? getNode(from).getName() + " -> " + getNode(to).getName() : getNode(from).getName();
-    integrity_record_->lost(info, element);
+    integrity_record_->lost(info, mark, element);
 }
 
 size_t NetworkGraph::clearContingencies() {

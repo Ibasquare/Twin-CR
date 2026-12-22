@@ -10,6 +10,7 @@ co-simulation of power systems.
 #define IFM_INTEGRITY_RECORD_H
 
 #include "Information.h"
+#include "MessageMark.h"
 
 #include <nlohmann/json.hpp>
 #include <ser20/types/array.hpp>
@@ -55,11 +56,11 @@ class IntegrityRecord {
 
         enum Column : size_t { kRejected = 0, kFlagged, kDelivered, kLostInReset, kForgedRejected, kForgedDelivered, kColumns };
 
-        /** A marked message lost at 'element' (its name). */
-        void lost(const InformationReceived& info, const std::string& element);
+        /** A message with the mark 'mark' (MessageMark.h) lost at 'element' (its name). */
+        void lost(const InformationReceived& info, uint8_t mark, const std::string& element);
 
-        /** A marked message that reaches its destination. */
-        void delivered(const InformationReceived& info);
+        /** A message with the mark 'mark' that reaches its destination. */
+        void delivered(const InformationReceived& info, uint8_t mark);
 
         bool empty() const { return pairs_.empty() && overflow_ == 0; }
         size_t pairs() const { return pairs_.size(); }

@@ -99,7 +99,7 @@ void IntegrityCheckFunction::configure(const json& config, const FunctionContext
 
 void IntegrityCheckFunction::applyTo(InformationReceived& info, bool is_control) {
     verified_++;
-    if (!(info.mark & message_mark::kNonCredible) && resets_.empty()) return;  // a credible message, no reset in progress
+    if (!(message_mark::current() & message_mark::kNonCredible) && resets_.empty()) return;  // a credible message, no reset in progress
     verifyMarked(info, is_control);
 }
 
@@ -155,7 +155,7 @@ void IntegrityCheckFunction::verifyMarked(InformationReceived& info, bool is_con
         clock_ = std::max(clock_, info.time_sent);
         resets_.erase(std::remove_if(resets_.begin(), resets_.end(), [this](const Reset& r) { return r.to <= clock_; }), resets_.end());
     }
-    const bool non_credible = info.mark & message_mark::kNonCredible;
+    const bool non_credible = message_mark::current() & message_mark::kNonCredible;
     if (!non_credible && resets_.empty()) return;
     if (!covers(info, is_control)) {
         if (non_credible) not_covered_++;
@@ -166,7 +166,7 @@ void IntegrityCheckFunction::verifyMarked(InformationReceived& info, bool is_con
         for (const Reset& r : resets_) {
             if (r.neighbour == neighbour && t >= r.from && t < r.to) {
                 lost_in_reset_++;
-                info.mark |= message_mark::kLost | message_mark::kLostInReset;
+                message_mark::current() |= message_mark::kLost | message_mark::kLostInReset;
                 return;
             }
         }
@@ -175,7 +175,7 @@ void IntegrityCheckFunction::verifyMarked(InformationReceived& info, bool is_con
     switch (action_) {
         case Action::Drop:
             rejected_++;
-            info.mark |= message_mark::kLost;
+            message_mark::current() |= message_mark::kLost;
             if (session_reset_ > 0) {
                 clock_ = std::max(clock_, info.time_sent);
                 startReset(neighbourOf(info), t);
@@ -188,14 +188,14 @@ void IntegrityCheckFunction::verifyMarked(InformationReceived& info, bool is_con
             }
             flagged_++;
             info.tase2_data->validity = tase2::QUALITY_VALIDITY_INVALID;
-            info.mark |= message_mark::kFlagged;
+            message_mark::current() |= message_mark::kFlagged;
             return;
         case Action::Count:
             counted_++;
             return;
         case Action::Trust:
             trusted_++;
-            info.mark &= static_cast<uint8_t>(~(message_mark::kNonCredible | message_mark::kFlagged));
+            message_mark::current() &= static_cast<uint8_t>(~(message_mark::kNonCredible | message_mark::kFlagged));
             return;
     }
 }

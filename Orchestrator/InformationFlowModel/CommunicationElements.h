@@ -14,6 +14,7 @@ co-simulation of power systems.
 #include "DelayFunctions.h"
 #include "DropFunctions.h"
 #include "Information.h"
+#include "MessageMark.h"
 #include "Seeding.h"
 
 #include "SerialisationHelper.h"
@@ -40,9 +41,9 @@ class NetworkGraph;
  */
 struct HeldMessage {
     HeldMessage() = default;  // For deserialization
-    HeldMessage(const InformationReceived& info, bool control_) :
+    HeldMessage(const InformationReceived& info, bool control_, uint8_t mark_ = 0) :
         control(control_), id(info.id), value(info.value), time_sent(info.time_sent), destination(info.destination), path(info.path),
-        topic(info.topic), tase2_data(info.tase2_data), time_received(info.time_received), mark(info.mark) {}
+        topic(info.topic), tase2_data(info.tase2_data), time_received(info.time_received), mark(mark_) {}
 
     bool control = false;  // a ControlReceived, else a MeasurementReceived
     std::string id;
@@ -54,7 +55,7 @@ struct HeldMessage {
     std::optional<tase2::Tase2Extension> tase2_data;
     double time_received = 0.0;  // when it reached the element while held; when it leaves once its time is given
     uint32_t hop = 0;            // where the element is on its path (NetworkGraph::carryOn)
-    uint8_t mark = 0;            // InformationReceived::mark
+    uint8_t mark = 0;            // its mark (MessageMark.h), the mark of the message in progress when it was held
 
     // The mark is written in the highest byte of the hop (a place on a path, below 2^24): a dump of messages without
     // a mark is the one written before the mark existed, and such a dump is read with the mark at 0
@@ -266,18 +267,23 @@ class CommunicationElement {
         }
 
         /**
-         * The corruption functions, in the order of the list. One of them may lose the message at the element
-         * (message_mark::kLost): no later function sees it, and the element returns 1 (lost) as for its drop function.
-         * An element without corruption functions runs nothing of this.
+         * The corruption functions, in the order of the list (corrupt()). An element without corruption functions runs
+         * nothing more than the test of its list: the loop is out of line, so that the code of such an element is the
+         * one it had before a function could lose a message.
          */
         template <typename T>
         [[gnu::always_inline]] inline bool applyCorruptionFunctions(T& info) {
-            for (auto& corruption_function : corruption_functions_) {
-                corruption_function->apply(info);
-                if (info.mark & message_mark::kLost) [[unlikely]] return lostHere(info);
-            }
-            return 0;
+            if (corruption_functions_.empty()) return 0;
+            return corrupt(info);
         }
+
+        /**
+         * The corruption functions of the element, in the order of the list. One of them may lose the message at the
+         * element (message_mark::kLost on the mark of the message in progress): no later function sees it, and the
+         * element returns 1 (lost) as for its drop function.
+         */
+        [[gnu::noinline]] bool corrupt(MeasurementReceived& info);
+        [[gnu::noinline]] bool corrupt(ControlReceived& info);
 
         /** A message that a corruption function lost at the element. Returns 1 (lost). */
         [[gnu::noinline, gnu::cold]] bool lostHere(const InformationReceived& info);

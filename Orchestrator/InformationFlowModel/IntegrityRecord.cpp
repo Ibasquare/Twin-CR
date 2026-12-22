@@ -53,12 +53,12 @@ IntegrityRecord::Second* IntegrityRecord::row(const InformationReceived& info) {
     return &*at;
 }
 
-void IntegrityRecord::lost(const InformationReceived& info, const std::string& element) {
+void IntegrityRecord::lost(const InformationReceived& info, uint8_t mark, const std::string& element) {
     Second* s = row(info);
     if (!s) return;
-    if (info.mark & message_mark::kLostInReset) {
+    if (mark & message_mark::kLostInReset) {
         s->counts[kLostInReset]++;
-    } else if (info.mark & message_mark::kNonCredible) {
+    } else if (mark & message_mark::kNonCredible) {
         s->counts[kRejected]++;
         // The first elements of the second by name; the others together
         bool listed = false;
@@ -66,16 +66,16 @@ void IntegrityRecord::lost(const InformationReceived& info, const std::string& e
         const std::string& name = listed || s->rejected_at.size() < kElementsPerSecond ? element : std::string(kOtherElements);
         add(s->rejected_at, name, 1);
     }
-    if ((info.mark & message_mark::kForged) && !(info.mark & message_mark::kLostInReset)) s->counts[kForgedRejected]++;
+    if ((mark & message_mark::kForged) && !(mark & message_mark::kLostInReset)) s->counts[kForgedRejected]++;
 }
 
-void IntegrityRecord::delivered(const InformationReceived& info) {
-    if (!(info.mark & (message_mark::kNonCredible | message_mark::kFlagged | message_mark::kForged))) return;
+void IntegrityRecord::delivered(const InformationReceived& info, uint8_t mark) {
+    if (!(mark & (message_mark::kNonCredible | message_mark::kFlagged | message_mark::kForged))) return;
     Second* s = row(info);
     if (!s) return;
-    if (info.mark & message_mark::kNonCredible) s->counts[kDelivered]++;
-    if (info.mark & message_mark::kFlagged) s->counts[kFlagged]++;
-    if (info.mark & message_mark::kForged) s->counts[kForgedDelivered]++;
+    if (mark & message_mark::kNonCredible) s->counts[kDelivered]++;
+    if (mark & message_mark::kFlagged) s->counts[kFlagged]++;
+    if (mark & message_mark::kForged) s->counts[kForgedDelivered]++;
 }
 
 std::optional<std::pair<int64_t, int64_t>> IntegrityRecord::window() const {

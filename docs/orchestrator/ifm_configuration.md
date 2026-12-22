@@ -527,9 +527,9 @@ of the voltages of the four buses on the node `SCADA`, with the range 200 to 235
 
 **Non-credible messages and the integrity check.** A message changed by an integrity function with
 `"credibility": "non_credible"` is a non-credible message: whatever its value, its protection (a frame check sequence,
-an authentication code, a signature) fails where it is verified. The model carries this as a mark on the message,
-which never leaves the model: the message delivered, logged or forwarded is written as without it. A message that no
-such function changed is credible. `integrity_check` stands for the place where the protection is verified:
+an authentication code, a signature) fails where it is verified. The model keeps a mark for the message while it
+applies its path, and while an element holds it; the message itself carries nothing more: delivered, logged or
+forwarded, it is written as without the mark. A message that no such function changed is credible. `integrity_check` stands for the place where the protection is verified:
 
 ```json
 {"type": "integrity_check", "action": "drop", "kinds": ["control"], "session_reset": 5}

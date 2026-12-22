@@ -66,7 +66,6 @@ void InformationFlowModel::handleMeasurementSent(const MeasurementSent& info) {
     // Apply delay, drop and corruption functions on the created MeasurementReceived event (possibly modifying info.time_received and info.value)
     bool dropped = propagateInformation<MeasurementReceived>(info_received);
     if (!dropped) {
-        network_graph_->delivered(info_received);  // a marked message goes to the integrity record
         // Emit the event if it is not dropped
         Orchestrator::get().emitLater(std::move(info_received), info_received.time_received);
     }
@@ -78,7 +77,6 @@ void InformationFlowModel::handleControlSent(const ControlSent& info) {
     // Apply delay, drop and corruption functions on the created ControlReceived event (possibly modifying info.time_received and info.value)
     bool dropped = propagateInformation<ControlReceived>(info_received);
     if (!dropped) {
-        network_graph_->delivered(info_received);  // a marked message goes to the integrity record
         // Emit the event if it is not dropped
         Orchestrator::get().emitLater(std::move(info_received), info_received.time_received);
     }
@@ -106,7 +104,16 @@ bool InformationFlowModel::propagateInformation(T& info) {
         throw std::runtime_error("Information routing should contain at least 1 elements: " + std::string(info));
     }
     // The elements of its path from the start; a message that an element held goes on through the same code
-    return NetworkGraph::propagate<NetworkGraph::From::kStart>(network_graph_, info);
+    bool dropped;
+    try {
+        dropped = NetworkGraph::propagate<NetworkGraph::From::kStart>(network_graph_, info);
+    } catch (...) {
+        message_mark::current() = 0;  // the next message starts without a mark
+        throw;
+    }
+    // The end of its path, under the lock: a marked message goes to the integrity record
+    network_graph_->pathEnded(info, dropped);
+    return dropped;
 }
 
 void InformationFlowModel::loadPlugins() {

@@ -13,6 +13,7 @@ co-simulation of power systems.
 #include "CommunicationLinks.h"
 #include "CommunicationNodes.h"
 #include "IntegrityRecord.h"
+#include "MessageMark.h"
 
 #include <graaflib/graph.h>
 #include <graaflib/types.h>
@@ -20,6 +21,7 @@ co-simulation of power systems.
 #include <spdlog/spdlog.h>
 
 #include <cassert>
+#include <functional>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -154,15 +156,23 @@ class NetworkGraph {
         void carryOn(ControlReceived& info, size_t hop, bool link);
 
         /**
-         * A message that reaches its destination: one with a mark (message_mark, Information.h) goes to the integrity
-         * record; one without costs the test of its mark.
+         * The end of the path of the message in progress (MessageMark.h): delivered at its destination, or lost or held
+         * on the way ('lost'). A marked message that is delivered goes to the integrity record; the mark is set back to
+         * 0 for the next message. A message without a mark costs the test of its mark. Called under the lock that
+         * applies the path.
          */
-        [[gnu::always_inline]] inline void delivered(const InformationReceived& info) {
-            if (info.mark) [[unlikely]] recordDelivered(info);
+        [[gnu::always_inline]] inline void pathEnded(const InformationReceived& info, bool lost) {
+            if (message_mark::current()) [[unlikely]] endMarkedPath(info, lost);
         }
 
         /** A marked message lost at the element from 'from' to 'to' (a node: from == to, 'link' false). */
-        void recordLost(const InformationReceived& info, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link);
+        void recordLost(const InformationReceived& info, uint8_t mark, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link);
+
+        /**
+         * Called with each marked message that is delivered, and its mark, after the record (for tests and tools that
+         * follow messages one by one; not dumped). Empty: nothing is called.
+         */
+        void setMarkedDeliveryObserver(std::function<void(const InformationReceived&, uint8_t)> observer) { marked_delivery_observer_ = std::move(observer); }
 
         /** The integrity record (IntegrityRecord.h); null until a marked message is recorded. */
         const IntegrityRecord* integrityRecord() const { return integrity_record_.get(); }
@@ -328,7 +338,8 @@ class NetworkGraph {
             ar(*integrity_record_);
         }
 
-        [[gnu::cold, gnu::noinline]] void recordDelivered(const InformationReceived& info);
+        [[gnu::cold, gnu::noinline]] void endMarkedPath(const InformationReceived& info, bool lost);
+        std::function<void(const InformationReceived&, uint8_t)> marked_delivery_observer_;
 
         void addCommunicationNodeToGraph(std::string name, std::string type);
         void addCommunicationLinkToGraph(std::string source, std::string destination, std::string channel_type);

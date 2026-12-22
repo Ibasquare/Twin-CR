@@ -13,6 +13,7 @@ co-simulation of power systems.
 
 #include "CommandReply.h"
 #include "FunctionRegistry.h"
+#include "MessageMark.h"
 #include "NetworkGenerator.h"
 #include "ScenarioHandlerHarness.h"
 #include "TestDoubles.h"
@@ -1894,6 +1895,64 @@ TEST(IntegrityRecordCommand, TheRecordOfEachPairPerSecond) {
     EXPECT_EQ(all.at("reply").at("to"), 9);
     EXPECT_EQ(all.at("reply").at("sources")[0].at("seconds").size(), 9u);
     EXPECT_EQ(all.at("reply").at("sources")[0].at("rejected_at"), json::parse(R"({"ARP_1": 9})"));
+}
+
+// The record is written where the model ends the path of a message, under the lock of the model: a non-credible
+// message that reaches its destination is counted under "delivered"
+TEST(IntegrityRecordCommand, ANonCredibleMessageThatIsDeliveredIsRecorded) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json falsified = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                             {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                             {"corruption_functions", json::array({{{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}}})}});
+    ASSERT_EQ(falsified.at("status"), "OK") << falsified.dump();
+    for (int i = 0; i < 3; i++) session.sendMeasurement("substation_1", "S1_" + std::to_string(i), 1.25 + i, "substation_1");
+    session.run(6);
+    EXPECT_EQ(session.receptions().size(), 3u);
+    const json reply = session.sendLive({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1"})}});
+    ASSERT_EQ(reply.at("status"), "OK") << reply.dump();
+    ASSERT_EQ(reply.at("reply").at("sources").size(), 1u) << reply.dump();
+    EXPECT_EQ(reply.at("reply").at("sources")[0].at("seconds"), json::parse("[[1, 0, 0, 1, 0, 0, 0], [2, 0, 0, 1, 0, 0, 0], [3, 0, 0, 1, 0, 0, 0]]"));
+}
+
+namespace {
+
+// A corruption function of the tests: it marks the message non-credible, then fails
+class FailingAfterMarking : public CorruptionFunction {
+    public:
+        void apply(MeasurementReceived&) override { fail(); }
+        void apply(ControlReceived&) override { fail(); }
+
+    private:
+        static void fail() {
+            message_mark::current() |= message_mark::kNonCredible;
+            throw std::runtime_error("a function that fails after marking");
+        }
+};
+
+const ifm::CorruptionFunctionRegistration kFailingAfterMarking(
+    "test_failing_after_marking", [](const nlohmann::json&, const ifm::FunctionContext&) { return std::make_shared<FailingAfterMarking>(); }, "tests");
+
+}  // namespace
+
+// A path that fails leaves no mark to the next message
+TEST(IntegrityRecordCommand, AMessageAfterAPathThatFailedStartsWithoutAMark) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json failing = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                           {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                           {"corruption_functions", json::array({{{"type", "test_failing_after_marking"}}})}});
+    ASSERT_EQ(failing.at("status"), "OK") << failing.dump();
+    session.run(1);
+    InformationFlowModel& model = session.model();
+    EXPECT_THROW(model.handleMeasurementSent(MeasurementSent("S1", Value(1.0), 1.0, "SCADA", model.getPath("substation_1", "SCADA"), "substation_1", std::nullopt)),
+                 std::runtime_error);
+    EXPECT_EQ(message_mark::current(), 0);
+    model.handleMeasurementSent(MeasurementSent("S3", Value(1.0), 1.0, "SCADA", model.getPath("substation_3", "SCADA"), "substation_3", std::nullopt));
+    session.run(5);
+    EXPECT_EQ(session.receptions().size(), 1u);
+    const json reply = session.sendLive({{"command", "get_integrity_record"}});
+    EXPECT_TRUE(reply.at("reply").at("sources").empty()) << reply.dump();
 }
 
 TEST(IntegrityRecordCommand, AWrongRequestIsRefusedWithWhatToWrite) {

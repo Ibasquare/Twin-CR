@@ -7,6 +7,7 @@ co-simulation of power systems.
 */
 
 #include "FunctionRegistry.h"
+#include "MessageMark.h"
 #include "../utils/JsonExtension.h"
 
 #include <spdlog/spdlog.h>
@@ -25,6 +26,10 @@ co-simulation of power systems.
 #include <stdexcept>
 
 namespace ifm {
+
+// The mark of the message in progress (MessageMark.h): defined here, in the core, which the models link against or
+// resolve against as a plugin, so that there is one per thread whatever the models are built as
+constinit thread_local uint8_t message_in_progress_mark = 0;
 
 template <class Function>
 FunctionRegistry<Function>& FunctionRegistry<Function>::get() {

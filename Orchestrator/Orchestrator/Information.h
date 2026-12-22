@@ -23,7 +23,6 @@ co-simulation of power systems.
 #include <sstream>
 #include <cstring>
 #include <cstddef>
-#include <cstdint>
 
 #include <graaflib/graph.h>
 #include <nlohmann/json.hpp>
@@ -157,25 +156,10 @@ struct ControlSent : public Information {
     }
 };
 
-/**
- * Bits of InformationReceived::mark, the mark that a message carries inside the information flow model only.
- * kNonCredible and kForged say what the message is; the others are set by a corruption function for its element.
- */
-namespace message_mark {
-inline constexpr uint8_t kNonCredible = 1;   // a non-credible message: its protection fails where it is verified
-inline constexpr uint8_t kForged = 2;        // reserved: a message injected into the network
-inline constexpr uint8_t kFlagged = 4;       // flagged invalid by an integrity check (kept to the destination)
-inline constexpr uint8_t kLostInReset = 64;  // with kLost: lost by the reset of a session that a check ended
-inline constexpr uint8_t kLost = 128;        // a corruption function lost it at its element: it goes no further
-}  // namespace message_mark
-
 struct InformationReceived : public Information {
     InformationReceived(const std::string& id, const Value& value, double time_sent, const std::string& destination, const std::vector<graaf::vertex_id_t>& path, const std::string& topic, std::optional<tase2::Tase2Extension> tase2_data, double time_received_)
         : Information(id, value, time_sent, destination, path, topic, std::move(tase2_data)), time_received(time_received_) {};
     double time_received;
-    // Mark of the message inside the information flow model (message_mark): 0 for a message as it was sent. It is never
-    // written where the message leaves the model (serialize(), the text of the message, the broker, the replay)
-    uint8_t mark = 0;
 };
 
 class Replay;

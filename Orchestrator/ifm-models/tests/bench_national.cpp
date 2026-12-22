@@ -207,7 +207,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     // As an element does after its delay function: the check, and the message is lost when it loses it
     const auto checked = [](ifm::IntegrityCheckFunction& check, InformationReceived& m) {
         check.applyTo(m, false);
-        return (m.mark & message_mark::kLost) != 0;
+        return (message_mark::current() & message_mark::kLost) != 0;
     };
 
     const double rss_before = rssMb();
@@ -223,7 +223,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
             const double sent_value = m.value.to_double();
             m.time_sent = t;
             m.time_received = t;
-            m.mark = 0;
+            if (s.check || s.non_credible) message_mark::current() = 0;  // a new message in progress
             messages++;
             if (rtu_links[static_cast<size_t>(r)]->applyWithLoss(m)) { lost++; return; }
             for (auto& function : corruption[static_cast<size_t>(r)]) function->apply(m);

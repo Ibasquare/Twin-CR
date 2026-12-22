@@ -11,6 +11,8 @@ co-simulation of power systems.
 // The tests run in order inside one process because a loaded plugin cannot be unloaded.
 
 #include "FunctionRegistry.h"
+#include "MessageMark.h"
+#include "Tase2.h"
 
 #include <gtest/gtest.h>
 
@@ -243,4 +245,26 @@ TEST(Plugin, G_QueueIsRegisteredAndReportsLosses) {
     TestInfo d(2.0);
     EXPECT_FALSE(fixed->applyWithLoss(d));
     EXPECT_DOUBLE_EQ(d.time_received, 2.1);
+}
+
+// The mark of the message in progress (MessageMark.h) is one variable of the host: the functions of the plugin read
+// and change the one the host reads, not a copy of their own
+TEST(Plugin, H_ThePluginFunctionsShareTheMarkOfTheHost) {
+    loadModelsPlugin();
+    ASSERT_EQ(CorruptionFunctionRegistry::get().provider("integrity_check"), "ifm-models");
+    const auto tm = tase2::Tase2Extension("id", tase2::SignalisationType::TM, tase2::CAUSE_SPONTANEOUS, tase2::QUALITY_VALIDITY_GOOD, false);
+    MeasurementReceived m(MeasurementSent("TM_1", Value(10.0), 1.0, "SCADA", {0, 1}, "topic", tm), 1.0);
+    // A function of the plugin marks the message: the host sees the mark
+    auto bias = CorruptionFunctionRegistry::get().create(json{{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}}, kContext);
+    message_mark::current() = 0;
+    bias->apply(m);
+    EXPECT_EQ(message_mark::current(), message_mark::kNonCredible);
+    // A function of the plugin reads the mark of the host: the check loses the message the host has marked
+    auto check = CorruptionFunctionRegistry::get().create(json{{"type", "integrity_check"}}, kContext);
+    check->apply(m);
+    EXPECT_EQ(message_mark::current(), message_mark::kNonCredible | message_mark::kLost);
+    message_mark::current() = 0;
+    check->apply(m);
+    EXPECT_EQ(message_mark::current(), 0);
+    EXPECT_EQ(check->state(1.0).at("rejected"), 1);
 }

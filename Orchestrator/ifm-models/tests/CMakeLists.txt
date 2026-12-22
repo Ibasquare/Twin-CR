@@ -31,9 +31,11 @@ gtest_discover_tests(ifm_test_delay_drop_functions TEST_PREFIX "ifm." PROPERTIES
 set(IFM_TEST_TARGETS ifm_test_stochastic_processes ifm_test_delay_drop_functions)
 
 # 2b. The queue delay function against queueing theory and composition along paths
-add_executable(ifm_test_queueing test_queueing.cpp)
+# FunctionRegistry.cpp: the mark of the message in progress (MessageMark.h), which the integrity functions use
+add_executable(ifm_test_queueing test_queueing.cpp ${IFM_DIR}/FunctionRegistry.cpp)
 target_include_directories(ifm_test_queueing PRIVATE ${ALL_INCLUDES})
-target_link_libraries(ifm_test_queueing PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only GTest::gtest_main)
+target_link_libraries(ifm_test_queueing PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog GTest::gtest_main ${CMAKE_DL_LIBS})
+target_compile_definitions(ifm_test_queueing PRIVATE IFM_INSTALL_LIBDIR="lib")
 gtest_discover_tests(ifm_test_queueing TEST_PREFIX "ifm." PROPERTIES LABELS ifm)
 list(APPEND IFM_TEST_TARGETS ifm_test_queueing)
 
@@ -71,9 +73,10 @@ target_include_directories(ifm_bench_functions PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_bench_functions PRIVATE informationflowmodel tomlplusplus::tomlplusplus nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
 
 # 5. National-scale benchmark (not a test, not built by default): make ifm_bench_national && ./ifm-models/tests/ifm_bench_national
-add_executable(ifm_bench_national EXCLUDE_FROM_ALL bench_national.cpp ${MODELS_DIR}/IntegrityCheck.cpp)
+add_executable(ifm_bench_national EXCLUDE_FROM_ALL bench_national.cpp ${MODELS_DIR}/IntegrityCheck.cpp ${IFM_DIR}/FunctionRegistry.cpp)
 target_include_directories(ifm_bench_national PRIVATE ${ALL_INCLUDES})
-target_link_libraries(ifm_bench_national PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
+target_link_libraries(ifm_bench_national PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only spdlog ${CMAKE_DL_LIBS})
+target_compile_definitions(ifm_bench_national PRIVATE IFM_INSTALL_LIBDIR="lib")
 
 # 6. Combined drop functions, contingency patterns and the network generator, with the registry and the models linked in
 add_executable(ifm_test_network_generator test_network_generator.cpp ${IFM_DIR}/FunctionRegistry.cpp ${MODELS_DIR}/Register.cpp ${MODELS_DIR}/PlausibilityCheck.cpp ${MODELS_DIR}/IntegrityCheck.cpp)

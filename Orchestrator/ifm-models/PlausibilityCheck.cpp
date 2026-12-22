@@ -109,7 +109,7 @@ void PlausibilityCheckFunction::judge(InformationReceived& info, bool is_control
     rejected_by_[!verdict.finite ? kFinite : !verdict.quality ? kQuality : !verdict.range ? kRange : kRate]++;
     if (action_ == Action::Count) return;
     if (action_ == Action::Drop) {
-        info.mark |= message_mark::kLost;  // lost at the element (CommunicationElement): no later function, no later element
+        message_mark::current() |= message_mark::kLost;  // lost at the element (CommunicationElement): no later function, no later element
         return;
     }
     // The last accepted value, unless it leaves the element after this message

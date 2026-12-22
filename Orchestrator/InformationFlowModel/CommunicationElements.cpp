@@ -152,7 +152,7 @@ void CommunicationElement::rescheduleAvailabilityProcess() {
 bool CommunicationElement::keepIfHeld(const MeasurementReceived& info) {
     if (!(*delay_function_)->wasHeld()) return 1;  // lost
     Holding& h = holding();
-    h.held.emplace_back(info, false).hop = positionIn(info.path);
+    h.held.emplace_back(info, false, message_mark::current()).hop = positionIn(info.path);  // with the mark of the message
     if ((*delay_function_)->nextRelease() < h.release_at) armRelease((*delay_function_)->nextRelease());
     return 1;
 }
@@ -160,14 +160,34 @@ bool CommunicationElement::keepIfHeld(const MeasurementReceived& info) {
 bool CommunicationElement::keepIfHeld(const ControlReceived& info) {
     if (!(*delay_function_)->wasHeld()) return 1;  // lost
     Holding& h = holding();
-    h.held.emplace_back(info, true).hop = positionIn(info.path);
+    h.held.emplace_back(info, true, message_mark::current()).hop = positionIn(info.path);  // with the mark of the message
     if ((*delay_function_)->nextRelease() < h.release_at) armRelease((*delay_function_)->nextRelease());
     return 1;
 }
 
+template <class T>
+static inline bool corruptWith(const std::vector<std::shared_ptr<CorruptionFunction>>& functions, T& info) {
+    for (auto& corruption_function : functions) {
+        corruption_function->apply(info);
+        if (message_mark::current() & message_mark::kLost) [[unlikely]] return 1;
+    }
+    return 0;
+}
+
+bool CommunicationElement::corrupt(MeasurementReceived& info) {
+    if (corruptWith(corruption_functions_, info)) [[unlikely]] return lostHere(info);
+    return 0;
+}
+
+bool CommunicationElement::corrupt(ControlReceived& info) {
+    if (corruptWith(corruption_functions_, info)) [[unlikely]] return lostHere(info);
+    return 0;
+}
+
 bool CommunicationElement::lostHere(const InformationReceived& info) {
     // A non-credible message, or one lost in a reset, goes to the integrity record of the graph
-    if (graph_ && (info.mark & (message_mark::kNonCredible | message_mark::kForged | message_mark::kLostInReset))) graph_->recordLost(info, vertex_from_, vertex_to_, link_);
+    const uint8_t mark = message_mark::current();
+    if (graph_ && (mark & (message_mark::kNonCredible | message_mark::kForged | message_mark::kLostInReset))) graph_->recordLost(info, mark, vertex_from_, vertex_to_, link_);
     return 1;
 }
 
@@ -281,14 +301,19 @@ void CommunicationElement::onRelease(uint64_t generation) {
 void CommunicationElement::carryOn(HeldMessage& m) {
     // As genericApply() and the node would have done if the delay function had given the time at once, the corruption
     // functions read at the time the message leaves the element; then the rest of its path (NetworkGraph::carryOn).
-    // The strings and the path are moved, not copied.
+    // The strings and the path are moved, not copied. The message is the message in progress again, with its mark, until
+    // its path ends; the mark in progress before is given back then, whatever happens on the way.
+    struct InProgress {
+        uint8_t before = message_mark::current();
+        ~InProgress() { message_mark::current() = before; }
+    } in_progress;
+    message_mark::current() = m.mark;
     const auto fill = [&m](InformationReceived& info) {
         info.id = std::move(m.id);
         info.destination = std::move(m.destination);
         info.path = std::move(m.path);
         info.topic = std::move(m.topic);
         info.tase2_data = std::move(m.tase2_data);
-        info.mark = m.mark;
     };
     static const std::string none;
     if (m.control) {

@@ -10,6 +10,7 @@ co-simulation of power systems.
 #define IFM_INTEGRITY_FUNCTIONS_H
 
 #include "CorruptionFunctions.h"
+#include "MessageMark.h"
 #include "Plausibility.h"
 #include "Seeding.h"
 
@@ -101,7 +102,7 @@ co-simulation of power systems.
  *                   the messages leave the function, the order a receiver gets them from this element. It is not
  *                   promised for the messages sorted by their times, when some of them arrive late.
  *   "non_credible"  every message the function changes is non-credible: it carries the mark message_mark::kNonCredible
- *                   (Information.h), which an integrity check (IntegrityCheck.h) verifies. With "plausibility", every
+ *                   (MessageMark.h), which an integrity check (IntegrityCheck.h) verifies. With "plausibility", every
  *                   value it changes also fails the check, by its deviation or its range: a value of the effect that
  *                   would pass is pushed to twice the tolerance, on the side the effect went, or else out of the
  *                   declared range. Needs a tolerance or a range. A message for which no failing value exists (a
@@ -843,7 +844,7 @@ class IntegrityFunction: public CorruptionFunction {
                 if (validity_ == tase2::QUALITY_VALIDITY_QUESTIONABLE && info.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID) return notApplicable();
                 if (info.tase2_data->validity != validity_) {
                     info.tase2_data->validity = validity_;
-                    info.mark |= mark_;
+                    message_mark::current() |= mark_;
                     corrupted_++;
                 }
                 return;
@@ -983,7 +984,7 @@ class IntegrityFunction: public CorruptionFunction {
             }
             if (value != x && !(std::isnan(value) && std::isnan(x))) {
                 info.value.update(value);
-                info.mark |= mark_;
+                message_mark::current() |= mark_;
                 corrupted_++;
             }
         }
