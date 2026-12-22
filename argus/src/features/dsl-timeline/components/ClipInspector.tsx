@@ -6,7 +6,7 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { Show, createSignal, createEffect, on } from "solid-js";
+import { For, Show, createSignal, createEffect, on } from "solid-js";
 import {
   FiX,
   FiClock,
@@ -219,6 +219,14 @@ export function ClipInspector() {
                   <div class="flex flex-col gap-0.5 text-[10px]" data-testid="clip-refusal">
                     <span class="text-(--icons)">Not applied:</span>
                     <span class="font-sans text-(--fg) break-words">{event()!.refusal}</span>
+                  </div>
+                </Show>
+                <Show when={event()!.passed_over?.length}>
+                  <div class="flex flex-col gap-0.5 text-[10px]" data-testid="clip-passed-over">
+                    <span class="text-(--icons)">Applied, except:</span>
+                    <For each={event()!.passed_over}>
+                      {(element) => <span class="font-sans text-(--fg) break-words">{element}</span>}
+                    </For>
                   </div>
                 </Show>
               </div>

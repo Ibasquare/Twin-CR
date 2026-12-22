@@ -136,7 +136,7 @@ export const TimelineProvider: ParentComponent = (props) => {
     let changed = evs.length !== previous.length;
     const next = evs.map((e, i) => {
       const id = String(e.id);
-      const key = `${e.status}|${e.tag}|${e.source}|${e.describe}|${e.kind}|${e.execution_time}|${e.interval_start}|${e.interval_end}|${e.refusal ?? ""}`;
+      const key = `${e.status}|${e.tag}|${e.source}|${e.describe}|${e.kind}|${e.execution_time}|${e.interval_start}|${e.interval_end}|${e.refusal ?? ""}|${(e.passed_over ?? []).join("|")}`;
       const cached = eventCache.get(id);
       const event = cached && cached.key === key ? cached.event : toTimelineEvent(e);
       nextCache.set(id, { key, event });
