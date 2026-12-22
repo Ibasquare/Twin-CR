@@ -467,16 +467,18 @@ TEST(ScenarioCommands, ACommandForALaterTimeCountsWhatIsNotOverByItsTime) {
     };
     EXPECT_EQ(session.send(forged({"substation_1"}, json::array({flow(20000)}), 0)).at("status"), "OK");  // [0, 5)
     session.run(1);
-    EXPECT_EQ(session.send(forged({"substation_3"}, json::array({flow(20000)}), 10)).at("status"), "OK");
+    EXPECT_EQ(session.send(forged({"substation_3", "substation_4"}, json::array({flow(10000)}), 10)).at("status"), "OK");
     const std::string refusal = session.send(forged({"substation_3"}, json::array({flow(20000)}), 4)).at("status");
     EXPECT_TRUE(contains(refusal, "would total 40000 messages per second")) << refusal;
     session.run(11);
-    EXPECT_EQ(forgedOn("substation_3"), 1u);
+    EXPECT_EQ(forgedOn("substation_3") + forgedOn("substation_4"), 2u);
     // Two nodes with 10 000 each, cleared by a command for both that gives each 10 000 again
     session.run(16);
-    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, json::array({flow(10000)}), 16)).at("status"), "OK");
-    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, json::array({{{"type", "pattern"}, {"pattern", "clear"}}, flow(10000)}), 16)).at("status"),
+    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, json::array({flow(10000)}), 0)).at("status"), "OK");
+    EXPECT_EQ(forgedOn("substation_1") + forgedOn("substation_2"), 2u);
+    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, json::array({{{"type", "pattern"}, {"pattern", "clear"}}, flow(10000)}), 0)).at("status"),
               "OK");
+    EXPECT_EQ(forgedOn("substation_1") + forgedOn("substation_2"), 2u);
 }
 
 // A window that ends at the instant of a later command of the file leaves its room, at load and when the command acts

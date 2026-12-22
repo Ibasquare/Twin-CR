@@ -529,7 +529,8 @@ TEST_F(Forged, QueuesInTheirSteadyStateAreSimulatedWhileTheMessagesCrossThem) {
     at(5.0);
     EXPECT_EQ(mode("RTU_1", "GW"), "simulated");
     EXPECT_EQ(mode("GW", "SCADA"), "simulated");
-    // The last forged message is sent at 4.98: simulated until 5.98, then until what is left has drained
+    // The last forged message is sent at 4.98 and reaches each queue about 10 ms later: simulated until about 6.0, then
+    // until what is left has drained
     traffic(5.0, 5.9);
     at(5.9);
     EXPECT_EQ(mode("RTU_1", "GW"), "simulated");
