@@ -1088,6 +1088,44 @@ json rows(const json& reply, size_t entry = 0) { return reply.at("sources").at(e
 
 }  // namespace
 
+// A pair with nothing to show in the seconds asked is neither returned nor counted as omitted, before the reply is full
+// and after: only the pairs that the reply would have shown are omitted
+TEST(IntegrityRecord, OnlyThePairsWithSomethingToShowAreCountedAsOmitted) {
+    IntegrityRecord record;
+    for (int t = 10; t <= 20; t++) {
+        record.lost(sentAt("A", "SCADA", t + 0.5), mark::kNonCredible | mark::kLost, "E");
+        record.lost(sentAt("C", "SCADA", t + 0.5), mark::kNonCredible | mark::kLost, "E");
+        record.lost(sentAt("D", "SCADA", t + 0.5), mark::kLost, "E");  // seconds without a count
+    }
+    record.lost(sentAt("B", "SCADA", 1.5), mark::kNonCredible | mark::kLost, "E");  // before the seconds asked
+    record.lost(sentAt("E", "SCADA", 12.5), mark::kNonCredible | mark::kLost, "E");
+    const auto sources = [](const json& reply) {
+        std::vector<std::string> names;
+        for (const json& entry : reply.at("sources")) names.push_back(entry.at("source").get<std::string>());
+        return names;
+    };
+    // Everything asked from second 5: A, C and E
+    const json all = record.reply(30.0, {}, 5, std::nullopt, 500);
+    EXPECT_EQ(sources(all), (std::vector<std::string>{"A", "C", "E"}));
+    EXPECT_EQ(all.at("omitted"), 0);
+    // One pair at most: A is returned, C and E are omitted, B and D are neither
+    const json one = record.reply(30.0, {}, 5, std::nullopt, 1);
+    EXPECT_EQ(sources(one), (std::vector<std::string>{"A"}));
+    EXPECT_EQ(one.at("omitted"), 2);
+    // The same with the sources named, in another order
+    const json named = record.reply(30.0, {"D", "B", "C", "A", "E"}, 5, std::nullopt, 1);
+    EXPECT_EQ(sources(named).size(), 1u);
+    EXPECT_EQ(named.at("omitted"), 2);
+    // A reply too small for the first pair: the three pairs with something to show are omitted
+    const json none = record.reply(30.0, {}, 5, std::nullopt, 500, 10);
+    EXPECT_TRUE(none.at("sources").empty());
+    EXPECT_EQ(none.at("omitted"), 3);
+    // One second: E has nothing in second 13
+    const json second = record.reply(30.0, {}, 13, 13, 1);
+    EXPECT_EQ(sources(second), (std::vector<std::string>{"A"}));
+    EXPECT_EQ(second.at("omitted"), 1);
+}
+
 TEST(IntegrityRecord, ItCountsPerPairAndPerSecondWhatBecameOfTheMarkedMessages) {
     IntegrityRecord record;
     record.delivered(sentAt("substation_1", "SCADA", 112.2), 0);
