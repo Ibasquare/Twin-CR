@@ -497,8 +497,8 @@ std::string failureInTheModel(const json& commands) {
     } catch (const std::invalid_argument& e) {
         return e.what();
     }
-    const std::vector<std::string> passed_over = session.handler().passedOverByStaggeredChanges();
-    return passed_over.empty() ? "" : passed_over.front();
+    const std::vector<PassedOverElement> passed_over = session.handler().passedOverByStaggeredChanges();
+    return passed_over.empty() ? "" : passed_over.front().text;
 }
 
 json changeOf(double t_start, const json& elements, const json& delay_function) {
@@ -593,6 +593,44 @@ TEST(ScenarioFile, AnElementThatAStoppedStaggeredChangeNeverReachesIsNotChecked)
     before["t_start"] = 5;
     EXPECT_NE(failureInTheModel(json::array({link_first, before})), "");
     EXPECT_NE(refusalAtLoad(json::array({link_first, before}).dump()), "");
+}
+
+TEST(StaggeredChange, AnElementThatRefusesTheChangeAtItsTurnIsPassedOverAndTheSessionGoesOn) {
+    // A delay pattern goes to three links, 10 s apart from 10 s on. The command is accepted: the three links have a
+    // queue. At 15 s the second link gets a fixed delay, so that it has no queue when its turn comes at 20 s and the
+    // model refuses the pattern for it. Nobody waits for an answer then: the link is passed over and the refusal is
+    // kept, the first link keeps the pattern, the third one gets it at 30 s, and the session runs to its end.
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(5);
+    json staggered = changeOf(10, {{"links", json::array({linkBetween("substation_1", "ARP_1"), linkBetween("substation_2", "ARP_1"),
+                                                         linkBetween("ARP_1", "SCADA")})}},
+                              {{"type", "pattern"}, {"pattern", "latency"}, {"extra_delay", 0.2}, {"duration", 100}});
+    staggered["stagger"] = 10;
+    ASSERT_EQ(session.sendLive(staggered).at("status"), "OK");
+    session.run(15);
+    EXPECT_TRUE(session.handler().passedOverByStaggeredChanges().empty());
+    const json fixed = {{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                        {"links", json::array({linkBetween("substation_2", "ARP_1")})},
+                        {"delay_function", {{"type", "fixed"}, {"delay", 0.1}}}};
+    ASSERT_EQ(session.sendLive(fixed).at("status"), "OK");
+
+    ASSERT_NO_THROW(session.run(60));
+
+    const std::vector<PassedOverElement> passed_over = session.handler().passedOverByStaggeredChanges();
+    ASSERT_EQ(passed_over.size(), 1u);
+    EXPECT_TRUE(passed_over[0].is_link);
+    EXPECT_EQ(passed_over[0].name, "substation_2");
+    EXPECT_EQ(passed_over[0].destination, "ARP_1");
+    EXPECT_EQ(passed_over[0].started_at, 10);
+    EXPECT_EQ(passed_over[0].time, 20);
+    EXPECT_TRUE(contains(passed_over[0].refusal, "needs an element with a \"queue\" delay function")) << passed_over[0].refusal;
+    EXPECT_TRUE(contains(passed_over[0].text, "The link from substation_2 to ARP_1 did not get the staggered change at 20 s")) << passed_over[0].text;
+    EXPECT_TRUE(session.handler().passedOverByStaggeredChanges(1).empty());
+
+    EXPECT_TRUE(contains(session.model().getLinkConfig("substation_1", "ARP_1").at("delay_function").dump(), "latency"));
+    EXPECT_TRUE(contains(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").dump(), "latency"));
+    EXPECT_EQ(session.model().getLinkConfig("substation_2", "ARP_1").at("delay_function").at("type"), "fixed");
 }
 
 TEST(ScenarioFile, AStaggeredChangeThatAClearStoppedBeforeTheRestartIsNotChecked) {

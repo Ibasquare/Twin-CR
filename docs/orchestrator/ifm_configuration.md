@@ -805,7 +805,8 @@ come, and to the others at their times.
 The command is checked on all its elements when it is received. An element after the first one can have changed by
 the time its turn comes: it has lost the queue that a delay pattern needs, for example. The model then refuses the
 functions for it, and the element is passed over: the orchestrator logs the element and the refusal, the elements
-after it still get the functions, and the simulation goes on.
+before it keep the functions, the elements after it still get them, and the simulation goes on. A DSL statement that
+sent the command reports the element and the refusal on its event.
 
 `clear_network_contingencies` stops a staggered change in progress: the elements it has not reached will not get the
 functions, whatever these are. A change is in progress once its first element got the functions; a staggered change

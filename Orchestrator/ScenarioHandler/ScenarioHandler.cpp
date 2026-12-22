@@ -722,11 +722,13 @@ void ScenarioHandler::scheduleStaggeredChange(uint64_t id) {
 void ScenarioHandler::applyStaggeredElement(uint64_t id, size_t rank) {
     scenario_file::Element element;
     std::shared_ptr<const nlohmann::json> functions;
+    double started_at = 0;
     {
         std::lock_guard<std::mutex> lock(staggered_mutex_);
         auto it = staggered_.find(id);
         if (it == staggered_.end()) return;  // stopped by clear_network_contingencies
         element = it->second.elements[rank];
+        started_at = it->second.t_start;
         functions = it->second.functions;
         it->second.applied++;
         if (rank + 1 == it->second.elements.size()) staggered_.erase(it);
@@ -738,19 +740,27 @@ void ScenarioHandler::applyStaggeredElement(uint64_t id, size_t rank) {
         // the queue that a delay pattern needs). Nobody waits for an answer at this point, so the refusal would end
         // the simulation: the element is passed over, the elements after it still get the change, and the refusal
         // is kept for whoever asks.
-        const std::string refusal = fmt::format("{} did not get the staggered change at {} s: {}",
-                                                element.is_link ? fmt::format("The link from {} to {}", element.name, element.destination)
-                                                                : fmt::format("The node {}", element.name),
-                                                Orchestrator::get().getCurrentTime(), e.what());
-        spdlog::error("{}", refusal);
+        PassedOverElement passed;
+        passed.started_at = started_at;
+        passed.time = Orchestrator::get().getCurrentTime();
+        passed.is_link = element.is_link;
+        passed.name = element.name;
+        passed.destination = element.destination;
+        passed.refusal = e.what();
+        passed.text = fmt::format("{} did not get the staggered change at {} s: {}",
+                                  element.is_link ? fmt::format("The link from {} to {}", element.name, element.destination)
+                                                  : fmt::format("The node {}", element.name),
+                                  passed.time, passed.refusal);
+        spdlog::error("{}", passed.text);
         std::lock_guard<std::mutex> lock(staggered_mutex_);
-        passed_over_.push_back(refusal);
+        passed_over_.push_back(std::move(passed));
     }
 }
 
-std::vector<std::string> ScenarioHandler::passedOverByStaggeredChanges() {
+std::vector<PassedOverElement> ScenarioHandler::passedOverByStaggeredChanges(size_t from) {
     std::lock_guard<std::mutex> lock(staggered_mutex_);
-    return passed_over_;
+    if (from >= passed_over_.size()) return {};
+    return {passed_over_.begin() + static_cast<long>(from), passed_over_.end()};
 }
 
 void ScenarioHandler::stopStaggeredChanges() {

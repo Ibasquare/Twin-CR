@@ -19,10 +19,33 @@ co-simulation of power systems.
 /**
  * Interface of the ScenarioHandler. Currently implemented by the ScenarioHandler itself and by a mock (testing/RecordingScenarioHandler.h)
  */
+/**
+ * An element that a staggered change passed over: the element got its turn after the command was answered, the model
+ * refused the change for it then, and the simulation went on without it.
+ */
+struct PassedOverElement {
+    double started_at = 0;     // when the first element of the change got it
+    double time = 0;           // when this element's turn came
+    bool is_link = false;
+    std::string name;          // the node, or the origin of the link
+    std::string destination;   // of the link
+    std::string refusal;       // what the model answered
+    std::string text;          // the whole of it, as a sentence
+};
+
 class ScenarioHandlerInterface {
     public:
         virtual ~ScenarioHandlerInterface() = default;
         virtual nlohmann::json applyScenario(const nlohmann::json& scenario, Mode mode) = 0;
+
+        /**
+         * The elements that staggered changes passed over since the start of the session, in order, from the one of
+         * rank 'from': whoever sent the change reads here what could not be answered when the command was.
+         */
+        virtual std::vector<PassedOverElement> passedOverByStaggeredChanges(size_t from = 0) {
+            (void)from;
+            return {};
+        }
 
         virtual std::vector<std::string> listNodes() = 0;
         virtual std::vector<std::string> listDestinations(const std::string& source) = 0;

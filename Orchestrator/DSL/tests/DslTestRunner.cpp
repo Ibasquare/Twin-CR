@@ -214,6 +214,9 @@ class ModelCheckedScenarioHandler : public RecordingScenarioHandler {
             return RecordingScenarioHandler::applyScenario(scenario, mode);
         }
 
+        std::vector<PassedOverElement> passedOverByStaggeredChanges(size_t from = 0) override {
+            return handler_ ? handler_->passedOverByStaggeredChanges(from) : RecordingScenarioHandler::passedOverByStaggeredChanges(from);
+        }
         std::vector<std::string> listNodes() override {
             return handler_ ? handler_->listNodes() : RecordingScenarioHandler::listNodes();
         }
@@ -411,8 +414,8 @@ int main(int argc, char** argv) {
     }
     result["applied"] = scenario_handler.applied();
     // What a staggered change could not give to an element when its turn came, and why
-    if (model_handler && !model_handler->passedOverByStaggeredChanges().empty()) {
-        result["passed_over"] = model_handler->passedOverByStaggeredChanges();
+    if (model_handler) {
+        for (auto& passed : model_handler->passedOverByStaggeredChanges()) result["passed_over"].push_back(passed.text);
     }
     if (spec.replay) {
         // Every engine of the run has ended by now, and the logger holds the log they wrote one after the other
