@@ -572,8 +572,11 @@ the dump: what a dump holds is what the scenario file did before it, and a live 
 commands that do not change the network keep another rule there: sent live with a `t_start` before the start time of
 the session, they are not applied, and their reply says so.)
 
-The DSL sets the constant `fixed` and `gauss` delays and the `fixed` and `random` drops; the other functions are set
-with this command.
+A DSL statement sends the same command: `change network characteristics` takes a function of this document as
+`<type>(<parameter>: <value>, ...)` after `delay`, `drop` or `corruption`, a pattern as `pattern <name>(...)`, the
+`backup` object as `backup(...)` and `stagger` as a time, and `clear network contingencies` sends
+`clear_network_contingencies`. The statement carries no `t_start`: it is applied when it comes due. The syntax is in
+`docs/dsl_engine/DSL_Description.tex`, section Network Actions and the three that follow it.
 
 ### 7.2. Patterns
 

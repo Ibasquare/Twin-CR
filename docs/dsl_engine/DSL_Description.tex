@@ -59,7 +59,7 @@ A script is a sequence of statements. The one named by \texttt{input\_files.dsl\
   \item \textbf{Condition-Based Events}: \texttt{when} and \texttt{when\_rearming} watch live measurements and fire when a boolean expression over them becomes true.
   \item \textbf{Dependent Events}: \texttt{after "<tag>" is completed} links an action to earlier tagged work.
   \item \textbf{Targeting}: one element, a list, or a cluster named or defined by regular expression.
-  \item \textbf{Network Actions}: \texttt{change network characteristics} on links and nodes, with \texttt{drop}, \texttt{delay} and \texttt{corruption} operators.
+  \item \textbf{Network Actions}: \texttt{change network characteristics} on links and nodes, with \texttt{drop}, \texttt{delay} and \texttt{corruption} operators that take any function or contingency pattern of the information flow model, the backup path of an element, and \texttt{clear network contingencies}.
   \item \textbf{Functions}: reusable templates with parameters bound at invocation, and \texttt{validate} to expand a call and check it without applying anything.
 \end{itemize}
 
@@ -279,9 +279,11 @@ change network characteristics
 change network characteristics
    node "<NODE>" [, node "<NODE>"]*
    [, <OPERATOR>]* ;
+
+clear network contingencies ;
 \end{lstlisting}
 
-At least one link or node clause is required, and clauses are separated by commas. Several operators can be composed in one statement.
+At least one link or node clause is required, and clauses are separated by commas. Several operators can be composed in one statement. A \texttt{link} clause is one direction of a link; the other direction is another \texttt{link} clause.
 
 \textbf{Operators}
 
@@ -324,6 +326,243 @@ after 8 seconds, change network characteristics
   link from "CC" to "substation_2", node "substation_2",
   corruption shift_measurement likelihood 0.2 by 0.02;
 \end{lstlisting}
+
+\subsection{Functions of the Information Flow Model}
+
+Beside the forms above, \texttt{delay}, \texttt{drop} and \texttt{corruption} take any function of the information flow model, written as the cyber configuration file writes it: the type of the function, then its parameters by name.
+
+\begin{lstlisting}
+delay <TYPE>(<PARAMETER>: <VALUE>, ...)
+drop <TYPE>(<PARAMETER>: <VALUE>, ...)
+corruption <TYPE>(<PARAMETER>: <VALUE>, ...)
+delay none  // Removes the delay function of the element
+drop none   // Removes its drop function
+\end{lstlisting}
+
+The statement sends the model the request that the same function sends from the cyber configuration file or from the IFL viewer of Argus. The types and their parameters are those of the model, listed in \texttt{docs/\allowbreak orchestrator/\allowbreak ifm\_configuration.md}. The language does not list them: the model checks them when the statement is loaded, and its message names what it expected.
+
+A value is one of:
+
+\begin{itemize}
+  \item a number. Followed by a time unit it is a time, and the model receives it in seconds: \texttt{2 min} is \texttt{120}.
+  \item \texttt{true} or \texttt{false}.
+  \item a text between quotes, or a single word: \texttt{credible} is \texttt{"credible"}.
+  \item \texttt{none}, for a parameter without a value.
+  \item a list between brackets: \texttt{[control, status]}.
+  \item a function, written the same way: \texttt{exponential(mean: 0.002)}. A function without a parameter keeps its parentheses, \texttt{exponential()}, since a bare word is a text.
+  \item a group of parameters between parentheses: \texttt{(min: 200, max: 235)}.
+  \item a parameter of the enclosing function: \texttt{\$strength}.
+\end{itemize}
+
+A parameter is given once. The type is the name before the parentheses and is not given again as a parameter named \texttt{type}.
+
+\begin{lstlisting}
+// A queue: the delay follows from the link rate and from the traffic
+after 1 seconds, change network characteristics
+  link from "ARP_1" to "SCADA",
+  delay queue(link_rate_bps: 128000, message_size_bytes: 300,
+              propagation_delay: 0.02, max_backlog_seconds: 2);
+
+// Only the listed parameters of the queue that the link has
+after 2 seconds, change network characteristics
+  link from "ARP_1" to "SCADA",
+  delay queue(update: true, offered_messages_per_second: 30,
+              max_backlog_seconds: none);
+
+// A random delay, and a delay that varies in time
+after 3 seconds, change network characteristics
+  link from "SCADA" to "ARP_1",
+  delay lognormal(mean: 0.05, stddev: 0.02, fifo: true);
+after 4 seconds, change network characteristics
+  link from "SCADA" to "ARP_2",
+  delay fixed(delay: ramp(start: 100, end: 160, from: 0.1, to: 2));
+
+// Losses in bursts, outages and repairs
+after 5 seconds, change network characteristics
+  link from "substation_4" to "ARP_2",
+  drop gilbert_elliott(mean_good_duration: 1 min,
+                       mean_bad_duration: 2 s, p_loss_bad: 0.5);
+after 6 seconds, change network characteristics
+  link from "ARP_2" to "SCADA",
+  drop outage_repair(up_duration: exponential(mean: 1 h),
+                     down_duration: lognormal(mean: 15 min,
+                                              stddev: 10 min));
+
+// A selection of the messages, several functions at once
+after 7 seconds, change network characteristics
+  node "ARP_1",
+  drop selective(kinds: [control], share: 0.3, per: destination);
+after 8 seconds, change network characteristics
+  node "SCADA",
+  drop combined(functions: [random(value: 0.01),
+                            selective(topics: ["substation_1"])]);
+
+// An integrity function with its own time window
+after 9 seconds, change network characteristics
+  link from "substation_1" to "ARP_1",
+  corruption drift(rate: 0.001, cap: 0.03, start: 30, duration: 120,
+                   signals: ["NETWORK_B1_U_value"]);
+
+// A plausibility check on the receiving side
+after 10 seconds, change network characteristics
+  node "SCADA",
+  corruption plausibility_check(plausibility: (min: 0, max: 420),
+                                signals: ["*_U_value"],
+                                action: count);
+\end{lstlisting}
+
+\subsection{Contingency Patterns}
+
+A contingency pattern of the model is written with \texttt{pattern} after the operator. Its \texttt{delay} is the time before it starts and its \texttt{duration} is how long it lasts, both counted from the moment the statement is applied; without a \texttt{duration} it lasts until it is cleared.
+
+\begin{lstlisting}
+delay pattern <NAME>[(<PARAMETER>: <VALUE>, ...)]
+drop pattern <NAME>[(<PARAMETER>: <VALUE>, ...)]
+corruption pattern <NAME>[(<PARAMETER>: <VALUE>, ...)]
+\end{lstlisting}
+
+\begin{itemize}
+  \raggedright
+  \item \texttt{drop pattern}: \texttt{failure} (also \texttt{node\_failure}, \texttt{router\_failure}, \texttt{major\_router\_failure}, \texttt{link\_failure}, \texttt{outage}), \texttt{flapping}, \texttt{periodic\_outage}, \texttt{packet\_loss}, \texttt{selective\_loss}, \texttt{clear}.
+  \item \texttt{delay pattern}, on an element whose delay function is a queue: \texttt{ddos} (also \texttt{flood}), \texttt{pulsed\_flood} (also \texttt{pulsed\_ddos}), \texttt{stall}, \texttt{degraded\_capacity}, \texttt{latency}, \texttt{clear}.
+  \item \texttt{corruption pattern}: \texttt{falsified\_values}, \texttt{frozen\_values}, \texttt{replayed\_values}, \texttt{sensor\_drift}, \texttt{noisy\_values}, \texttt{wrong\_states}, \texttt{bad\_quality} (also \texttt{invalid\_quality}), \texttt{clear}.
+\end{itemize}
+
+\begin{lstlisting}
+// Outages and losses
+after 1 seconds, change network characteristics
+  node "ARP_1",
+  drop pattern node_failure(duration: 20 s);
+after 2 seconds, change network characteristics
+  link from "ARP_2" to "SCADA",
+  drop pattern router_failure(delay: 5 s, duration: 2 min);
+after 3 seconds, change network characteristics
+  node "ARP_2",
+  drop pattern flapping(mean_up: 20, mean_down: 5, duration: 60 s);
+after 4 seconds, change network characteristics
+  link from "substation_1" to "ARP_1",
+  drop pattern periodic_outage(down: 2 s, period: 10 s);
+after 5 seconds, change network characteristics
+  link from "substation_2" to "ARP_1",
+  drop pattern packet_loss(rate: 0.2, mean_burst: 3);
+after 6 seconds, change network characteristics
+  node "SCADA",
+  drop pattern selective_loss(kinds: [control], duration: 5 min);
+
+// Load and capacity of a queue
+after 7 seconds, change network characteristics
+  link from "ARP_1" to "SCADA",
+  delay pattern ddos(intensity: 2, ramp: 5 s, recovery: 10 s,
+                     duration: 1 min);
+after 8 seconds, change network characteristics
+  link from "substation_3" to "ARP_2",
+  delay pattern pulsed_flood(period: 10 s, duty: 0.3, intensity: 3,
+                             duration: 60 s);
+after 9 seconds, change network characteristics
+  link from "substation_4" to "ARP_2",
+  delay pattern stall(duration: 15 s);
+after 10 seconds, change network characteristics
+  link from "substation_1" to "ARP_1",
+  delay pattern degraded_capacity(factor: 0.25, extra_delay: 0.05,
+                                  duration: 2 min);
+after 11 seconds, change network characteristics
+  link from "substation_2" to "ARP_1",
+  delay pattern latency(extra_delay: 0.3, duration: 60 s);
+
+// Integrity of what the element delivers
+after 12 seconds, change network characteristics
+  link from "substation_1" to "ARP_1",
+  corruption pattern falsified_values(
+    bias: 0.02, signals: ["NETWORK_B1_*"], credibility: credible,
+    plausibility: (abs_tolerance: 0.05, max_rate: 0.01),
+    duration: 2 min);
+after 13 seconds, change network characteristics
+  node "ARP_1",
+  corruption pattern frozen_values(signals: ["NETWORK_B2_U_value"],
+                                   duration: 1 min);
+after 14 seconds, change network characteristics
+  node "ARP_2",
+  corruption pattern replayed_values(record: 10 s, duration: 1 min);
+after 15 seconds, change network characteristics
+  link from "substation_4" to "ARP_2",
+  corruption pattern sensor_drift(rate: 0.002, cap: 0.05,
+                                  relative: true, duration: 5 min);
+after 16 seconds, change network characteristics
+  link from "ARP_1" to "SCADA",
+  corruption pattern noisy_values(stddev: 0.01, relative: true,
+                                  share: 0.5);
+after 17 seconds, change network characteristics
+  link from "ARP_2" to "SCADA",
+  corruption pattern wrong_states(
+    kinds: [analogue], signals: ["NETWORK_G1_breaker_state_value"],
+    plausibility: (min: 1, max: 2), duration: 60 s);
+after 18 seconds, change network characteristics
+  node "ARP_1",
+  corruption pattern bad_quality(validity: questionable,
+                                 duration: 60 s);
+\end{lstlisting}
+
+An outage with the traffic rerouted is the loss during the switchover and the delay of the other path, in one statement. On an element that has a backup path, a failure alone is that outage: the backup carries the traffic after its switchover.
+
+\begin{lstlisting}
+after 1 seconds, change network characteristics
+  link from "ARP_1" to "SCADA", link from "SCADA" to "ARP_1",
+  drop pattern router_failure(duration: 5 s),
+  delay pattern latency(extra_delay: 0.05, duration: 2 min);
+\end{lstlisting}
+
+\subsection{Backup Path, Stagger and Clear}
+
+\texttt{backup} gives the element a backup path or changes the one it has; its parameters are those of the \texttt{backup} object of the cyber configuration. \texttt{backup none} removes it, and an empty group removes one function of the backup.
+
+\begin{lstlisting}
+after 1 seconds, change network characteristics
+  link from "substation_3" to "ARP_2",
+  backup(switchover: 5 s,
+         delay_function: queue(link_rate_bps: 128000,
+                               message_size_bytes: 60),
+         drop_function: random(value: 0.001));
+
+\end{lstlisting}
+
+On a link that has a backup path:
+
+\begin{lstlisting}
+// No path left: the primary path and the backup path fail together
+after 2 seconds, change network characteristics
+  link from "ARP_2" to "SCADA",
+  drop pattern router_failure(duration: 2 min),
+  backup(drop_function: pattern router_failure(duration: 2 min));
+
+// Its switchover, then its drop function, then the backup itself
+after 3 seconds, change network characteristics
+  link from "ARP_2" to "SCADA", backup(switchover: 2 s);
+after 4 seconds, change network characteristics
+  link from "ARP_2" to "SCADA", backup(drop_function: ());
+after 5 seconds, change network characteristics
+  link from "ARP_2" to "SCADA", backup none;
+\end{lstlisting}
+
+\texttt{stagger} makes the change reach the elements of the statement one after the other, the nodes in the order written and then the links, with the given time between two elements.
+
+\begin{lstlisting}
+after 1 seconds, change network characteristics
+  node "ARP_1", node "ARP_2",
+  drop pattern failure(duration: 60 s),
+  stagger 20 seconds;
+\end{lstlisting}
+
+The contingencies of one element end with the pattern \texttt{clear}, which each operator has; \texttt{clear network contingencies} ends those of every node and link, and the staggered changes in progress.
+
+\begin{lstlisting}
+after 30 seconds, change network characteristics
+  link from "ARP_1" to "SCADA",
+  delay pattern clear, drop pattern clear, corruption pattern clear;
+
+after 60 seconds, clear network contingencies;
+\end{lstlisting}
+
+\textbf{Names of the model and words of the language.} A type, a pattern, a parameter or a word of the model that is also a word of the language is written between quotes, as in \texttt{"s": 1}. These are accepted without quotes: \texttt{after}, \texttt{clear}, \texttt{delay}, \texttt{fixed}, \texttt{from}, \texttt{gauss}, \texttt{likelihood}, \texttt{linear}, \texttt{mean}, \texttt{min}, \texttt{random}, \texttt{range}, \texttt{stddev}, \texttt{to}, \texttt{value}.
 
 \section{Target Specifications}
 
@@ -517,9 +756,13 @@ Missing semicolons, unknown keywords, or a reserved keyword used as an identifie
 
 Raised while a statement is being loaded: an element or attribute that is not in the game master mapping, an unknown cluster, function or tag, a ramp overlapping an existing one on the same element and input, a ramp law other than \texttt{linear}, a call argument that would be ignored, or a parameter used where its value has the wrong type. The message carries the line number and the source text of the statement that failed.
 
+A network action is checked by the information flow model itself: a node or a link that the network does not have, an unknown type, pattern or parameter, a missing parameter, a value out of its range, a delay pattern on an element without a queue. The check is made against the network as it is when the statement is loaded. A statement that needs what an earlier statement of the same script will have changed by then, such as a delay pattern on a link that an earlier statement gives a queue, is refused: it is submitted once the earlier one has been applied.
+
 \subsection{Runtime Behaviour}
 
 A regular expression that matches nothing yields an empty cluster and a statement that does nothing. A condition over an output that has not been measured yet is false rather than an error.
+
+The network can have changed between the moment a network action was loaded and the moment it comes due. When the model then refuses it, the action is not applied, the orchestrator logs the refusal with the statement, the event ends as interrupted, so what waits for its tag does not start, and the simulation goes on. A trigger whose action is refused ends the same way.
 
 \section{ANTLR Implementation}
 
@@ -532,7 +775,7 @@ The DSL is powered by ANTLR:
 
 \section{Example Scripts}
 
-Each of these is a case in \texttt{Orchestrator/DSL/tests/cases}, run by the regression suite against the Nordic example network. Other examples are included in this test suite.
+Each of these is a case in \texttt{Orchestrator/DSL/tests/cases}, run by the regression suite against the Nordic example network. Other examples are included in this test suite. A case with network actions holds its own communication network, and runs them on the information flow model.
 
 \subsection{Point Actions}
 
@@ -566,6 +809,33 @@ after [10 seconds, 14 seconds] with law linear, set load "02_1" input "P" from 1
 \begin{lstlisting}
 when load "01_1" output "P" > 200, open switch "01_1_breaker" tagged "overload_trip";
 when_rearming load "02_1" output "P" > 150, decrease load "02_1" input "P" by 5%;
+\end{lstlisting}
+
+\subsection{Network Contingencies}
+
+\begin{lstlisting}
+func flood(concentrator, strength, hold, signal, relative) {
+  after 0 seconds, change network characteristics
+    link from $concentrator to "SCADA",
+    delay pattern ddos(intensity: $strength, ramp: 2 s,
+                       duration: $hold seconds)
+    tagged "flood";
+  after "flood" is completed, change network characteristics
+    node $concentrator,
+    corruption pattern sensor_drift(
+      rate: 0.002, relative: $relative, duration: $hold seconds,
+      signals: [$signal, "NETWORK_B2_U_value"]);
+}
+
+after 2 seconds,
+  flood("ARP_1", 2.5, 30, "NETWORK_B1_U_value", true);
+after 4 seconds,
+  flood(concentrator: "ARP_2", strength: 4, hold: 12.5,
+        signal: "NETWORK_B3_U_value", relative: false);
+
+when load "01_1" output "P" > 200, change network characteristics
+  node "ARP_2",
+  drop pattern node_failure(duration: 10 s);
 \end{lstlisting}
 
 \subsection{Functions}

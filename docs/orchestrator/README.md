@@ -73,6 +73,8 @@ make dsl-tests
 
 Each case under `Orchestrator/DSL/tests/cases/` is one CTest entry. A case is a `script.dsl`, an optional `case.toml` giving the run length and any measurements to feed `when` clauses, and an `expected.json` recording every command the engine handed its ScenarioHandler and the time it did so.
 
+A case that also holds a `cyber_config.json` runs its network actions on the information flow model built from that file: the model checks each statement when it is loaded and applies it when it comes due, so the golden records what the model accepts, the text of what it refuses (`rejected` in `case.toml`), and the characteristics an element ends with (`read_back`). Without that file the network actions are recorded and nothing checks them.
+
 After an intended behaviour change, regenerate a case's golden with `dsl_test <case directory> --update` and read the diff before committing it.
 
 The tests of the information flow model functions run with `make ifm-tests` (see [ifm_stochastic_processes.md](ifm_stochastic_processes.md#4-tests-and-benchmark)); `make tests` runs all of them.
