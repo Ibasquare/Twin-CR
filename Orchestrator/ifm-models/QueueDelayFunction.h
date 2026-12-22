@@ -257,11 +257,23 @@ class QueueDelay: public DelayFunction {
          * message by message for the arrivals before 'until', as during a flood, and goes back to its steady state
          * once what they left has drained (steadyAt()). A simulated queue sees them one by one already.
          */
-        void simulateUntil(double until, double now) override {
+        Simulation simulateUntil(double until, double now) override {
             (void) now;
-            if (!p_.steady || !(until > p_.simulate_until)) return;
+            if (!p_.steady || !(until > p_.simulate_until)) return {};
+            const Simulation before{true, p_.simulate_until, draining_, served_ + dropped_};
             p_.simulate_until = until;
             draining_ = true;
+            return before;
+        }
+
+        /**
+         * A message that enters the queue is served, held (served) or lost (dropped): with neither counter changed it
+         * did not enter, and nothing else changed the queue since simulateUntil().
+         */
+        void undoUnlessEntered(const Simulation& before) override {
+            if (!before.changed || served_ + dropped_ != before.seen) return;
+            p_.simulate_until = before.until;
+            draining_ = before.draining;
         }
 
         void release(double now, std::vector<Released>& released) override {

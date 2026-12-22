@@ -84,13 +84,28 @@ class DelayFunction {
         };
         virtual void release(double now, std::vector<Released>& released) { (void) now; (void) released; }
 
+        /** What simulateUntil() changed, for undoUnlessEntered(). */
+        struct Simulation {
+            bool changed = false;  // nothing to undo otherwise
+            double until = 0.0;    // what the function had before
+            bool draining = false;
+            uint64_t seen = 0;     // the messages it had seen
+        };
+
         /**
          * Messages injected at a node (MessageInjection.h) reach the element: a function that does not see the
-         * messages one by one (a queue in its steady state) sees them one by one from 'now' until 'until' at least,
-         * and then until what they left has gone. The default does nothing. Called for each injected message that
-         * reaches the element, before the element applies it.
+         * messages one by one (a queue in its steady state) sees them one by one for the arrivals before 'until' at
+         * least, and then until what they left has gone. The default does nothing. Called for each injected message
+         * that reaches the element, before the element applies it; returns what it changed.
          */
-        virtual void simulateUntil(double until, double now) { (void) until; (void) now; }
+        virtual Simulation simulateUntil(double until, double now) { (void) until; (void) now; return {}; }
+
+        /**
+         * After the element applied the injected message that simulateUntil() was called for: if the message did not
+         * enter the function (the element lost it before, or it went through the other one of a link and its backup),
+         * what simulateUntil() changed is undone. The default does nothing.
+         */
+        virtual void undoUnlessEntered(const Simulation& before) { (void) before; }
 
         template<class Archive>
         void serialize(Archive& ar) {

@@ -540,6 +540,106 @@ TEST_F(Forged, QueuesInTheirSteadyStateAreSimulatedWhileTheMessagesCrossThem) {
     EXPECT_EQ(mode("GW", "SCADA"), "steady_state");
 }
 
+namespace {
+double meanDelay(const std::vector<Delivery>& all) {
+    double sum = 0.0;
+    for (const auto& d : all) sum += d.time_received - d.time_sent;
+    return all.empty() ? 0.0 : sum / static_cast<double>(all.size());
+}
+}  // namespace
+
+// The genuine messages of RTU_2 cross the queue B with forged messages of RTU_1 that reach it through 'a': B in its
+// steady state, and B always simulated (no load declared), which is what the steady state stands for
+TEST_F(Forged, AQueueReachedLongAfterTheSendingSeesTheMessagesAsAQueueAlwaysSimulated) {
+    for (double upstream : {0.5, 0.95, 1.05, 2.0}) {
+        double mean[2];
+        for (int steady = 0; steady < 2; steady++) {
+            json b = queue({{"max_backlog_seconds", 50.0}});
+            if (steady) b["offered_messages_per_second"] = 20;
+            build(network({{"type", "fixed"}, {"delay", upstream}}, b));
+            at(1.0);
+            inject("RTU_1", forged({{"rate", 95}, {"duration", 3.0}}));
+            traffic(1.0, 6.0);
+            at(60.0);
+            const auto r2 = from(received(), "R2_");
+            ASSERT_EQ(r2.size(), 50u);
+            mean[steady] = meanDelay(r2);
+        }
+        SCOPED_TRACE("upstream delay " + std::to_string(upstream));
+        EXPECT_GT(mean[0], 0.4);  // the forged messages load B
+        EXPECT_NEAR(mean[1], mean[0], 0.05 * mean[0]);
+    }
+}
+
+// The same after a queue that the forged messages flood: they leave it up to two seconds after they are sent
+TEST_F(Forged, AQueueAfterAFloodedQueueSeesTheMessagesAsAQueueAlwaysSimulated) {
+    double mean[2];
+    for (int steady = 0; steady < 2; steady++) {
+        json b = queue({{"max_backlog_seconds", 50.0}});
+        if (steady) b["offered_messages_per_second"] = 20;
+        build(network(queue({{"max_backlog_seconds", 5.0}}), b));
+        at(1.0);
+        inject("RTU_1", forged({{"rate", 150}, {"duration", 4.0}}));
+        traffic(1.0, 8.0);
+        at(60.0);
+        const auto r2 = from(received(), "R2_");
+        ASSERT_EQ(r2.size(), 70u);
+        mean[steady] = meanDelay(r2);
+    }
+    EXPECT_GT(mean[0], 0.4);
+    EXPECT_NEAR(mean[1], mean[0], 0.05 * mean[0]);
+}
+
+// Only the delay function that a forged message enters leaves its steady state: not that of a failed link, which
+// loses it before its queue
+TEST_F(Forged, TheQueueOfAFailedLinkKeepsItsSteadyState) {
+    std::vector<Delivery> runs[2];
+    std::string modes[2];
+    for (int injected = 0; injected < 2; injected++) {
+        const json steady = queue({{"offered_messages_per_second", 20}});
+        build(network(steady, steady));
+        at(1.0);
+        linkCommand("RTU_1", "GW", {{"drop_function", pattern("failure", {{"duration", 1.5}})}});
+        if (injected) inject("RTU_1", forged({{"rate", 50}, {"duration", 1.4}}));
+        at(2.0);
+        modes[injected] = linkState("RTU_1", "GW").at("delay_function").at("mode").get<std::string>();
+        traffic(2.5, 6.0);
+        at(30.0);
+        runs[injected] = received();
+    }
+    EXPECT_EQ(modes[0], "steady_state");
+    EXPECT_EQ(modes[1], modes[0]);
+    EXPECT_EQ(from(runs[1], "R1_").size(), 35u);
+    EXPECT_EQ(from(runs[1], "R1_"), from(runs[0], "R1_"));
+}
+
+// Nor that of the backup while the primary carries
+TEST_F(Forged, TheBackupKeepsItsSteadyStateWhileThePrimaryCarries) {
+    const json steady = queue({{"offered_messages_per_second", 20}});
+    build(network(queue(), steady));
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"backup", {{"switchover", 0}, {"delay_function", steady}}}});
+    inject("RTU_1", forged({{"rate", 50}, {"duration", 0.5}}));
+    at(1.6);
+    const json link = linkState("GW", "SCADA");
+    EXPECT_EQ(link.at("delay_function").at("mode"), "simulated");
+    EXPECT_EQ(link.at("backup").at("delay_function").at("mode"), "steady_state");
+}
+
+// Nor that of the primary while the backup carries
+TEST_F(Forged, ThePrimaryKeepsItsSteadyStateWhileTheBackupCarries) {
+    const json steady = queue({{"offered_messages_per_second", 20}});
+    build(network(queue(), steady));
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"backup", {{"switchover", 0}, {"delay_function", steady}}}});
+    linkCommand("GW", "SCADA", {{"drop_function", pattern("failure", {{"duration", 5.0}})}});
+    inject("RTU_1", forged({{"rate", 50}, {"duration", 0.5}}));
+    at(1.6);
+    const json link = linkState("GW", "SCADA");
+    EXPECT_EQ(link.at("backup").at("delay_function").at("mode"), "simulated");
+    EXPECT_EQ(link.at("delay_function").at("mode"), "steady_state");
+}
+
 // --- The end of the contingency -------------------------------------------------------------------------------------
 
 TEST_F(Forged, AClearEndsTheMessagesAtOnce) {

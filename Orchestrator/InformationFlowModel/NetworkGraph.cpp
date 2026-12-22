@@ -531,9 +531,16 @@ std::vector<graaf::vertex_id_t> NetworkGraph::injectionPath(graaf::vertex_id_t n
     return *route;
 }
 
-void NetworkGraph::reaches(CommunicationElement& element) const {
-    element.injectedMessageArrives(injecting_.now + kInjectedSimulatedFor, injecting_.now);
+template <class T>
+bool NetworkGraph::appliesInjected(CommunicationElement& element, T& info) const {
+    const CommunicationElement::InjectedArrival told = element.injectedMessageArrives(info.time_received + kInjectedSimulatedFor, injecting_.now);
+    const bool lost = element.apply(info);
+    element.injectedMessageApplied(told);
+    return lost;
 }
+
+template bool NetworkGraph::appliesInjected(CommunicationElement&, MeasurementReceived&) const;
+template bool NetworkGraph::appliesInjected(CommunicationElement&, ControlReceived&) const;
 
 template <class T>
 void NetworkGraph::injectAs(T& info, uint8_t mark, double now) {

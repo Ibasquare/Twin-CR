@@ -73,8 +73,8 @@ class NetworkGraph {
          * held (carryOn()): the node path[hop] (kAfterNode), or the link from path[hop] to path[hop + 1] (kAfterLink).
          * One body for both, so that a change of the propagation is made once; for a new message the code is that of
          * the propagation alone. With kInjected (a message injected at a node, MessageInjection.h, inject()), each
-         * element is told that the message reaches it just before it applies its functions (reaches()): only the
-         * elements it reaches see it. The other instantiations have none of it.
+         * element applies its functions through appliesInjected(): only the elements it reaches see it, and only the
+         * delay functions it enters. The other instantiations have none of it.
          */
         template <From kFrom, bool kInjected = false, class T>
         [[gnu::always_inline]] inline bool propagate(T& info, size_t hop = 0) const {
@@ -96,8 +96,7 @@ class NetworkGraph {
                 // Case: routing with a single element
                 if (info.path.size() == 1) {
                     receiver = info.path.front();
-                    if constexpr (kInjected) graph->reaches(graph->getNode(receiver));
-                    dropped = graph->getNode(receiver).apply(info);
+                    dropped = applyAt<kInjected>(graph, graph->getNode(receiver), info);
                     return dropped;
                 }
             }
@@ -111,8 +110,7 @@ class NetworkGraph {
                 if (it + 1 >= info.path.end()) {
                     // The destination is next (after a link), or is the element itself (after a node)
                     if constexpr (kFrom == From::kAfterLink) {
-                        if constexpr (kInjected) graph->reaches(graph->getNode(*it));
-                        return graph->getNode(*it).apply(info);
+                        return applyAt<kInjected>(graph, graph->getNode(*it), info);
                     }
                     return false;
                 }
@@ -130,21 +128,18 @@ class NetworkGraph {
 
                 if constexpr (kFrom == From::kAfterNode) {
                     if (!skip_node) {
-                        if constexpr (kInjected) graph->reaches(graph->getNode(sender));
-                        dropped = graph->getNode(sender).apply(info);
+                        dropped = applyAt<kInjected>(graph, graph->getNode(sender), info);
                         if (dropped)
                             return true;
                     }
                     skip_node = false;
                 } else {
-                    if constexpr (kInjected) graph->reaches(graph->getNode(sender));
-                    dropped = graph->getNode(sender).apply(info);
+                    dropped = applyAt<kInjected>(graph, graph->getNode(sender), info);
                     if (dropped)
                         return true;
                 }
 
-                if constexpr (kInjected) graph->reaches(graph->getLink(sender, receiver));
-                dropped = graph->getLink(sender, receiver).apply(info);
+                dropped = applyAt<kInjected>(graph, graph->getLink(sender, receiver), info);
                 if (dropped)
                     return true;
 
@@ -152,9 +147,21 @@ class NetworkGraph {
                 it++;
             } while (it != info.path.end());
 
-            if constexpr (kInjected) graph->reaches(graph->getNode(receiver));
-            dropped = graph->getNode(receiver).apply(info);
+            dropped = applyAt<kInjected>(graph, graph->getNode(receiver), info);
             return dropped;
+        }
+
+        /**
+         * One element of propagate(): its functions applied to the message, as element.apply(info) for a message of
+         * the model; for an injected message, through appliesInjected().
+         */
+        template <bool kInjected, class Graph, class Element, class T>
+        [[gnu::always_inline]] static inline bool applyAt(const Graph& graph, Element& element, T& info) {
+            if constexpr (kInjected) return graph->appliesInjected(element, info);
+            else {
+                (void) graph;
+                return element.apply(info);
+            }
         }
 
         /**
@@ -245,13 +252,19 @@ class NetworkGraph {
         void checkInjectedTotal(const std::vector<std::string>& nodes, const nlohmann::json& list) const;
 
         /**
-         * When an injected message reaches an element, the delay functions of the element, and of its backup, see the
-         * messages one by one for this time at least (DelayFunction::simulateUntil); the next one renews it.
+         * A delay function that an injected message enters sees the messages one by one until this time after the
+         * arrival of the message at its element at least (DelayFunction::simulateUntil); the next one renews it.
          */
         static constexpr double kInjectedSimulatedFor = 1.0;
 
-        /** An injected message reaches 'element' (propagate() with kInjected). */
-        [[gnu::noinline, gnu::cold]] void reaches(CommunicationElement& element) const;
+        /**
+         * An injected message reaches 'element' (propagate() with kInjected), at info.time_received: the element
+         * applies its functions to it (apply()), its delay functions told first (injectedMessageArrives()); the one
+         * the message did not enter (lost by the drop function before it, or the other one of a link and its backup)
+         * is left as it was (injectedMessageApplied()). Returns what apply() returns.
+         */
+        template <class T>
+        [[gnu::noinline, gnu::cold]] bool appliesInjected(CommunicationElement& element, T& info) const;
 
         /**
          * Called with each marked message that is delivered, and its mark, after the record (for tests and tools that
@@ -438,7 +451,7 @@ class NetworkGraph {
         // its nodes give their rates again)
         double injected_rate_ = 0.0;
         // The injected message in progress: the identity of its contingency (MessageInjection::identity), which its
-        // outcome is credited to, and the times its elements are told (reaches())
+        // outcome is credited to, and the instant it is sent or released at
         struct Injecting {
             uint64_t identity = 0;
             double now = 0.0;

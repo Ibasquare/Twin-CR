@@ -236,13 +236,22 @@ class CommunicationElement {
             link_ = link;
         }
 
+        /** What injectedMessageArrives() changed in the delay functions of the element. */
+        struct InjectedArrival {
+            DelayFunction::Simulation own;
+            DelayFunction::Simulation backup;
+        };
+
         /**
-         * An injected message (MessageInjection.h) reaches the element at 'now' (NetworkGraph::reaches), just before
-         * the element applies its functions to it: the delay functions of the element, its own and its backup's, see
-         * the injected messages one by one until 'until', 'now' + NetworkGraph::kInjectedSimulatedFor
-         * (DelayFunction::simulateUntil).
+         * An injected message (MessageInjection.h) reaches the element (NetworkGraph::appliesInjected), just before the
+         * element applies its functions to it: the delay functions of the element, its own and its backup's, see the
+         * messages one by one for the arrivals before 'until', its arrival + NetworkGraph::kInjectedSimulatedFor
+         * (DelayFunction::simulateUntil). 'now' is the instant it is sent or released at.
          */
-        void injectedMessageArrives(double until, double now);
+        InjectedArrival injectedMessageArrives(double until, double now);
+
+        /** Once the element applied it: the delay function it did not enter is left as it was (DelayFunction::undoUnlessEntered). */
+        void injectedMessageApplied(const InjectedArrival& told);
 
         /**
          * A message injected at this node, that an element held, whose path ends: the contingency of the node whose

@@ -683,9 +683,16 @@ double CommunicationElement::injectedRate(double after) const {
     return rate;
 }
 
-void CommunicationElement::injectedMessageArrives(double until, double now) {
-    if (delay_function_) (*delay_function_)->simulateUntil(until, now);
-    if (backup_) backup_->simulateUntil(until, now);
+CommunicationElement::InjectedArrival CommunicationElement::injectedMessageArrives(double until, double now) {
+    InjectedArrival told;
+    if (delay_function_) told.own = (*delay_function_)->simulateUntil(until, now);
+    if (backup_) told.backup = backup_->simulateUntil(until, now);
+    return told;
+}
+
+void CommunicationElement::injectedMessageApplied(const InjectedArrival& told) {
+    if (told.own.changed && delay_function_) (*delay_function_)->undoUnlessEntered(told.own);
+    if (told.backup.changed && backup_) backup_->undoUnlessEntered(told.backup);
 }
 
 void CommunicationElement::injectedMessageEnded(uint64_t injection, ifm::MessageInjection::Outcome outcome) {

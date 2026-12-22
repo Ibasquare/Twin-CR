@@ -57,8 +57,13 @@ class BackupPath {
         bool apply(InformationReceived& info, bool is_control);
 
         /** An injected message reaches the element (DelayFunction::simulateUntil): told to the backup's delay function. */
-        void simulateUntil(double until, double now) {
-            if (delay_function_) delay_function_->simulateUntil(until, now);
+        DelayFunction::Simulation simulateUntil(double until, double now) {
+            return delay_function_ ? delay_function_->simulateUntil(until, now) : DelayFunction::Simulation{};
+        }
+
+        /** After the element applied it (DelayFunction::undoUnlessEntered). */
+        void undoUnlessEntered(const DelayFunction::Simulation& before) {
+            if (delay_function_) delay_function_->undoUnlessEntered(before);
         }
 
         double switchover() const { return switchover_; }
