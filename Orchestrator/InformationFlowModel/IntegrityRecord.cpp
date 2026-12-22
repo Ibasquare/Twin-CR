@@ -101,7 +101,25 @@ nlohmann::json IntegrityRecord::reply(double now, const std::vector<std::string>
     size_t omitted = 0;
     size_t bytes = 0;     // the entries returned, written compactly, each with its separator
     bool full = false;    // a pair was omitted: so are the ones after it
+    // Whether a pair has something to show in the seconds covered
+    const auto shows = [&](const std::vector<Second>& seconds) {
+        for (const Second& s : seconds) {
+            if (s.second < covered->first || s.second > covered->second) continue;
+            for (uint32_t c : s.counts) {
+                if (c != 0) return true;
+            }
+        }
+        return false;
+    };
     const auto take = [&](const std::pair<std::string, std::string>& key, const std::vector<Second>& seconds) {
+        // A pair that is omitted is only counted: nothing of it is written (the reply is built under the lock of the model)
+        if (full || entries.size() >= max_pairs) {
+            if (shows(seconds)) {
+                full = true;
+                omitted++;
+            }
+            return;
+        }
         nlohmann::json rows = nlohmann::json::array();
         std::vector<std::pair<std::string, uint32_t>> rejected_at;
         for (const Second& s : seconds) {
@@ -117,11 +135,6 @@ nlohmann::json IntegrityRecord::reply(double now, const std::vector<std::string>
             for (const auto& [name, n] : s.rejected_at) add(rejected_at, name, n);
         }
         if (rows.empty()) return;
-        if (full || entries.size() >= max_pairs) {
-            full = true;
-            omitted++;
-            return;
-        }
         nlohmann::json at = nlohmann::json::object();
         for (const auto& [name, n] : rejected_at) at[name] = n;
         nlohmann::json entry = {{"source", key.first}, {"destination", key.second}, {"seconds", std::move(rows)}, {"rejected_at", std::move(at)}};
