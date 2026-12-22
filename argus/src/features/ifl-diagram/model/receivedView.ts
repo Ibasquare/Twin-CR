@@ -69,8 +69,9 @@ export interface IntegrityReading {
 
 /**
  * What the record says of one second of a bar, made to agree with what the database says of it: the rejected
- * messages (by a check, or in the reset of a session) are at most those missing, the non-credible ones delivered at
- * most those that arrived changed, the flagged ones at most the non-credible ones.
+ * messages (lost at an element, by an integrity check or another function there, or in the reset of a session) are at
+ * most those missing, the non-credible ones delivered at most those that arrived changed, the flagged ones at most
+ * the non-credible ones.
  */
 export interface BarIntegrity {
   rejected: number;
@@ -97,9 +98,13 @@ export interface ReceivedBar {
 
 /** The parts of the line of a row that come from the record, over the seconds the line sums up. */
 export interface RowIntegrity {
-  /** What is missing, rejected by a check or in the reset of a session; the rest of what is missing is `lost`. */
+  /**
+   * Of what the database did not show received: `rejected`, what the model lost at an element (an integrity check, or
+   * another function there) or in the reset of a session; `missing`, the rest (lost on the way, or still held).
+   * Together they are what the window misses, `max(0, sent - received)` over the seconds the line sums up.
+   */
   rejected: number;
-  lost: number;
+  missing: number;
   /** What arrived changed, delivered non-credible; the rest of what arrived changed is `credible`. */
   nonCredible: number;
   credible: number;
@@ -107,7 +112,10 @@ export interface RowIntegrity {
   flagged: number;
   forgedRejected: number;
   forgedDelivered: number;
-  /** The element that rejected the most, and how many others rejected some (null: an unknown number of others). */
+  /**
+   * The element that rejected the most, and how many others rejected some (null: an unknown number of others); null
+   * unless the line counts every message the record says was rejected at an element.
+   */
   rejectedAt: { element: string; others: number | null } | null;
 }
 
@@ -126,7 +134,7 @@ export interface ReceivedRow {
 
 /**
  * What a part of the line tells: `missing` (without a record, the share received when messages are missing; with
- * one, those lost), `rejected`, `changed` (changed and credible, or changed without a record), `nonCredible`, `forged`.
+ * one, what is neither received nor rejected), `rejected`, `changed` (changed and credible, or changed without a record), `nonCredible`, `forged`.
  */
 export type ReceivedTone = "plain" | "missing" | "changed" | "nonCredible" | "rejected" | "forged";
 
@@ -150,6 +158,8 @@ export const RECEIVED_LIMITS = {
   recordSeconds: 120,
   /** Longest wait for the record, in milliseconds: past it the panel is drawn without it. */
   recordMs: 2000,
+  /** Pause after the record could not be had (time limit, refusal, not a record), in milliseconds: it is not asked. */
+  recordPauseMs: 30000,
 };
 
 /** The name under which the model counts the elements beyond the first three that rejected messages in a second. */
@@ -197,7 +207,7 @@ function rejectedAtText(at: RowIntegrity["rejectedAt"]): string {
 /**
  * The line of a row, in the order of the parts of its bars from their foot: share received, largest delay, share of
  * the values received that arrived changed (with a record: credible, then non-credible), then with a record the
- * shares of the messages sent that were rejected and lost, and the forged messages apart.
+ * shares of the messages sent that were rejected and that are missing, and the forged messages apart.
  */
 function summaryParts(summary: ReceivedRow["summary"], integrity: RowIntegrity | null): ReceivedPart[] {
   const forged: ReceivedPart[] = [];
@@ -226,7 +236,7 @@ function summaryParts(summary: ReceivedRow["summary"], integrity: RowIntegrity |
   if (integrity.rejected > 0) {
     parts.push({ text: partText(summary.sent, integrity.rejected, "rejected") + rejectedAtText(integrity.rejectedAt), tone: "rejected" });
   }
-  if (integrity.lost > 0) parts.push({ text: partText(summary.sent, integrity.lost, "lost"), tone: "missing" });
+  if (integrity.missing > 0) parts.push({ text: partText(summary.sent, integrity.missing, "missing"), tone: "missing" });
   return [...parts, ...forged];
 }
 
@@ -248,12 +258,45 @@ export function integrityRequest(
   return { sources: [...new Set(sources)], ...window };
 }
 
+const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
+
+function isPair(entry: unknown): entry is IntegrityPair {
+  if (typeof entry !== "object" || entry === null) return false;
+  const e = entry as Record<string, unknown>;
+  const at = e.rejected_at;
+  return typeof e.source === "string" && typeof e.destination === "string" && Array.isArray(e.seconds)
+    && e.seconds.every((row) => Array.isArray(row) && row.length === 7 && Number.isInteger(row[0]) && row.slice(1).every(isCount))
+    && typeof at === "object" && at !== null && !Array.isArray(at) && Object.values(at).every(isCount);
+}
+
+/** Whether an answer is a record as the schema of the reply gives it, down to each count: anything else is no record. */
 function isRecord(answer: unknown): answer is IntegrityRecordReply {
   if (typeof answer !== "object" || answer === null) return false;
   const r = answer as Record<string, unknown>;
   const bound = (v: unknown) => v === null || Number.isInteger(v);
-  return typeof r.time === "number" && bound(r.from) && bound(r.to) && Array.isArray(r.sources)
-    && typeof r.overflow === "number" && typeof r.omitted === "number";
+  return typeof r.time === "number" && Number.isFinite(r.time) && bound(r.from) && bound(r.to)
+    && isCount(r.overflow) && isCount(r.omitted) && Array.isArray(r.sources) && r.sources.every(isPair);
+}
+
+type Asked = { status: "none" } | { status: "failed" } | { status: "read"; reading: IntegrityReading };
+
+async function askRecord(
+  ask: (body: { sources: string[]; from: number; to: number }) => Promise<IntegrityRecordReply>,
+  reply: ReceivedReply,
+  sources: string[],
+  limitMs: number,
+  settle: number,
+): Promise<Asked> {
+  const body = integrityRequest(reply, sources, settle);
+  if (!body) return { status: "none" };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), limitMs); });
+  try {
+    const answer = await Promise.race([ask(body).catch(() => null), limit]);
+    return isRecord(answer) ? { status: "read", reading: { from: body.from, to: body.to, record: answer } } : { status: "failed" };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -268,16 +311,26 @@ export async function readIntegrity(
   limitMs: number = RECEIVED_LIMITS.recordMs,
   settle: number = RECEIVED_LIMITS.settle,
 ): Promise<IntegrityReading | null> {
-  const body = integrityRequest(reply, sources, settle);
-  if (!body) return null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), limitMs); });
-  try {
-    const answer = await Promise.race([ask(body).catch(() => null), limit]);
-    return isRecord(answer) ? { from: body.from, to: body.to, record: answer } : null;
-  } finally {
-    clearTimeout(timer);
-  }
+  const asked = await askRecord(ask, reply, sources, limitMs, settle);
+  return asked.status === "read" ? asked.reading : null;
+}
+
+/**
+ * A reader of the record for the panel: as `readIntegrity`, but after a time limit, a refusal or an answer that is
+ * not a record it does not ask again for `pauseMs`, and answers null at once meanwhile, so that the readings of the
+ * database are shown without waiting and without the split while the record cannot be had.
+ */
+export function integrityReader(
+  ask: (body: { sources: string[]; from: number; to: number }) => Promise<IntegrityRecordReply>,
+  { limitMs = RECEIVED_LIMITS.recordMs, pauseMs = RECEIVED_LIMITS.recordPauseMs, settle = RECEIVED_LIMITS.settle } = {},
+): (reply: ReceivedReply, sources: string[]) => Promise<IntegrityReading | null> {
+  let pausedUntil = -Infinity;
+  return async (reply, sources) => {
+    if (Date.now() < pausedUntil) return null;
+    const asked = await askRecord(ask, reply, sources, limitMs, settle);
+    if (asked.status === "failed") pausedUntil = Date.now() + pauseMs;
+    return asked.status === "read" ? asked.reading : null;
+  };
 }
 
 /**
@@ -331,8 +384,9 @@ export function receivedRows(
     const bySecond = new Map(series.seconds.map((entry) => [entry[0], entry]));
     const bars: ReceivedBar[] = [];
     const summary = { sent: 0, received: 0, changed: 0, maxDelay: 0 };
+    let recordedRejected = 0;
     const integrity: RowIntegrity = {
-      rejected: 0, lost: 0, nonCredible: 0, credible: 0, flagged: 0, forgedRejected: 0, forgedDelivered: 0, rejectedAt: null,
+      rejected: 0, missing: 0, nonCredible: 0, credible: 0, flagged: 0, forgedRejected: 0, forgedDelivered: 0, rejectedAt: null,
     };
     for (let second = from; second < to; second++) {
       const [, sent, received, changed, maxDelay] = bySecond.get(second) ?? [second, 0, 0, 0, 0];
@@ -351,7 +405,7 @@ export function receivedRows(
         const nonCredible = Math.min(delivered, changedReceived);
         bar.integrity = { rejected: barRejected, nonCredible, flagged: Math.min(flagged, nonCredible) };
         integrity.rejected += barRejected;
-        integrity.lost += missing - barRejected;
+        recordedRejected += rejected + lostInReset;
         integrity.nonCredible += nonCredible;
         integrity.credible += changedReceived - nonCredible;
         integrity.flagged += bar.integrity.flagged;
@@ -366,7 +420,20 @@ export function receivedRows(
         summary.maxDelay = Math.max(summary.maxDelay, maxDelay);
       }
     }
-    if (split && integrity.rejected > 0) integrity.rejectedAt = mostRejectedAt(pair?.rejected_at ?? {});
+    if (split) {
+      // Over the window, received in one second may stand for messages missing in another (a message received that
+      // the table of sent messages does not hold): rejected and missing together are what the window misses
+      const windowMissing = Math.max(0, summary.sent - summary.received);
+      integrity.rejected = Math.min(integrity.rejected, windowMissing);
+      integrity.missing = windowMissing - integrity.rejected;
+      // rejected_at covers every second the record returned: its elements are named only when the line counts all
+      // of the record's rejections, none cut to agree with the database
+      const outside = (pair?.seconds ?? []).some(([second, rejected, , , lostInReset]) =>
+        (second < from || second >= to - settle) && rejected + lostInReset > 0);
+      if (integrity.rejected > 0 && integrity.rejected === recordedRejected && !outside) {
+        integrity.rejectedAt = mostRejectedAt(pair?.rejected_at ?? {});
+      }
+    }
     const parts = summaryParts(summary, split ? integrity : null);
     return {
       source: series.source,
@@ -406,10 +473,10 @@ export function barParts(bar: ReceivedBar, height: number, tall?: number): { hei
 
 /**
  * A part of the bar of a second, from the top of the bar, in whole pixels: `received` in the colour of the second,
- * `changed` (credible, or without a record), `nonCredible`, `rejected`, and `lost` drawn only when nothing arrived (in
- * a bar that shows a part received, what is lost is the empty room above the bar).
+ * `changed` (credible, or without a record), `nonCredible`, `rejected`, and `missing` (neither received nor rejected)
+ * drawn only when nothing arrived (in a bar that shows a part received, what is missing is the empty room above it).
  */
-export type BarTone = "received" | "changed" | "nonCredible" | "rejected" | "lost";
+export type BarTone = "received" | "changed" | "nonCredible" | "rejected" | "missing";
 
 export interface BarSegment {
   tone: BarTone;
@@ -420,35 +487,35 @@ export interface BarSegment {
 /**
  * The parts of the bar of a second, from its top, in whole pixels, each apart from the next by a gap of one pixel.
  * Without a record of that second, the bar of `barParts`. With one:
- * - the part rejected sits on the part received, apart by a gap; it reaches the top of the bar when nothing was lost,
+ * - the part rejected sits on the part received, apart by a gap; it reaches the top of the bar when nothing else is missing,
  *   and leaves at least one empty pixel above it otherwise. The part received then gives way to it when it has to:
- *   two pixels for the rejected part and its gap, three with a lost pixel. When nothing arrived the bar is whole:
- *   the rejected part at its foot, the lost part pale above it;
+ *   two pixels for the rejected part and its gap, three with a missing pixel. When nothing arrived the bar is whole:
+ *   the rejected part at its foot, the missing part pale above it;
  * - the changed part of `barParts` is split, non-credible at its top, credible under it, apart by a gap, one pixel
  *   each at least. A changed part of two pixels has no room for the gap, and one of one pixel is non-credible.
  */
 export function barStack(bar: ReceivedBar, height: number): BarSegment[] {
   if (bar.level === "silent") return [];
   const integrity = bar.integrity;
-  const missing = Math.max(0, bar.sent - bar.received);
-  const rejected = integrity ? Math.min(integrity.rejected, missing) : 0;
-  const lost = missing - rejected;
+  const absent = Math.max(0, bar.sent - bar.received);
+  const rejected = integrity ? Math.min(integrity.rejected, absent) : 0;
+  const missing = absent - rejected;
   const rejectedPixels = (room: number) => Math.min(Math.max(1, Math.round((rejected / bar.sent) * height)), room);
 
   if (bar.level === "none") {
-    if (rejected === 0) return [{ tone: "lost", y: 0, height }];
-    if (lost === 0) return [{ tone: "rejected", y: 0, height }];
+    if (rejected === 0) return [{ tone: "missing", y: 0, height }];
+    if (missing === 0) return [{ tone: "rejected", y: 0, height }];
     const r = rejectedPixels(height - 2);
-    return [{ tone: "lost", y: 0, height: height - r - 1 }, { tone: "rejected", y: height - r, height: r }];
+    return [{ tone: "missing", y: 0, height: height - r - 1 }, { tone: "rejected", y: height - r, height: r }];
   }
 
   const parts = barParts(bar, height);
   let tall = parts.height;
   const segments: BarSegment[] = [];
   if (rejected > 0) {
-    tall = Math.min(tall, height - (lost > 0 ? 3 : 2));
+    tall = Math.min(tall, height - (missing > 0 ? 3 : 2));
     const above = height - tall;
-    const r = lost > 0 ? rejectedPixels(above - 2) : above - 1;
+    const r = missing > 0 ? rejectedPixels(above - 2) : above - 1;
     segments.push({ tone: "rejected", y: above - 1 - r, height: r });
   }
   // The part received, as `barParts` draws it for that height
