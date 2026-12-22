@@ -255,21 +255,25 @@ class NetworkGraph {
             return mode == Mode::Validate && bound_check_time_ > now ? bound_check_time_ : now;
         }
 
-        /** While it lives, the commands checked (Mode::Validate) are those of the time 't' for the bound (boundTime()). */
+        /**
+         * While it lives, the commands that its thread checks (Mode::Validate) are those of the time 't' for the bound
+         * (boundTime()). The time is that of the thread: commands are checked on the thread that receives them, and
+         * two of them can be checked at once.
+         */
         class BoundCheckTime {
             public:
-                BoundCheckTime(NetworkGraph& graph, double t) : graph_(&graph), before_(graph.bound_check_time_) { graph.bound_check_time_ = t; }
-                BoundCheckTime(BoundCheckTime&& other) noexcept : graph_(std::exchange(other.graph_, nullptr)), before_(other.before_) {}
+                explicit BoundCheckTime(double t) : before_(bound_check_time_) { bound_check_time_ = t; }
+                BoundCheckTime(BoundCheckTime&& other) noexcept : before_(other.before_), set_(std::exchange(other.set_, false)) {}
                 ~BoundCheckTime() {
-                    if (graph_) graph_->bound_check_time_ = before_;
+                    if (set_) bound_check_time_ = before_;
                 }
                 BoundCheckTime(const BoundCheckTime&) = delete;
                 BoundCheckTime& operator=(const BoundCheckTime&) = delete;
                 BoundCheckTime& operator=(BoundCheckTime&&) = delete;
 
             private:
-                NetworkGraph* graph_;
                 double before_;
+                bool set_ = true;
         };
 
         /**
@@ -477,8 +481,8 @@ class NetworkGraph {
         // injectedUnits(): the sum of the rates the nodes keep (not dumped; a graph read from a dump is a new one, and
         // its nodes give their rates again)
         int64_t injected_units_ = 0;
-        // boundTime() for the commands checked when they are received (BoundCheckTime)
-        double bound_check_time_ = -std::numeric_limits<double>::infinity();
+        // boundTime() for the commands that this thread checks when they are received (BoundCheckTime)
+        static inline thread_local double bound_check_time_ = -std::numeric_limits<double>::infinity();
         // While the cyber configuration file is read: a contingency beyond the bound refuses the file
         bool loading_ = false;
         // The injected message in progress: the identity of its contingency (MessageInjection::identity), which its

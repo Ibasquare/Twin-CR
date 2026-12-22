@@ -148,8 +148,8 @@ class InformationFlowModel {
             return network_graph_->injectedUnitsAfter(after, except);
         }
 
-        /** The commands checked while it lives are those of the time 't' for the bound (NetworkGraph::BoundCheckTime). */
-        NetworkGraph::BoundCheckTime boundCheckedAt(double t) { return NetworkGraph::BoundCheckTime(*network_graph_, t); }
+        /** The commands this thread checks while it lives are those of the time 't' for the bound (NetworkGraph::BoundCheckTime). */
+        NetworkGraph::BoundCheckTime boundCheckedAt(double t) { return NetworkGraph::BoundCheckTime(t); }
 
         nlohmann::json getNodeState(const std::string& node_name) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);

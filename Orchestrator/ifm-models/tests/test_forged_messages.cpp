@@ -999,6 +999,59 @@ TEST_F(Forged, ACyberConfigurationBeyondTheBoundIsRefused) {
     EXPECT_EQ(contingencies("RTU_1").size() + contingencies("RTU_2").size(), 2u);
 }
 
+// A command checked for a later time, by which a window is over, counts the contingencies of the model again: a clear
+// in its list still gives back the room of its node, alone or in a command for several nodes, and a refusal gives the
+// total of that count
+TEST_F(Forged, ACommandForALaterTimeCountsItsClearsAndSaysItsTotal) {
+    const auto listRefusal = [this](const std::string& node, const json& list) {
+        try {
+            graph_->addCharacteristicsToNode(node, {{"corruption_functions", list}}, Mode::Validate);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    const auto commandRefusal = [this](const std::vector<std::string>& nodes, const json& list) {
+        try {
+            graph_->checkInjectedTotal(nodes, list);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    at(1.0);
+    inject("RTU_2", forged({{"rate", 10000}, {"duration", 4.0}}));  // [1, 5)
+    inject("RTU_1", forged({{"rate", 10000}, {"duration", 100.0}}));
+    const NetworkGraph::BoundCheckTime at5(5.0);  // the commands below are for 5.0: RTU_2 is over by then
+    // RTU_1 cleared and given the whole bound
+    EXPECT_EQ(listRefusal("RTU_1", json::array({pattern("clear"), forged({{"rate", 20000}})})), "");
+    // RTU_1 and GW cleared and given half of it each
+    const json half = json::array({pattern("clear"), forged({{"rate", 10000}})});
+    EXPECT_EQ(listRefusal("RTU_1", half), "");
+    EXPECT_EQ(listRefusal("GW", half), "");
+    EXPECT_EQ(commandRefusal({"RTU_1", "GW"}, half), "");
+    // A refusal gives what is counted at 5.0, without RTU_2: for one node, and for the nodes of a command together
+    const std::string one = listRefusal("GW", json::array({forged({{"rate", 10000.5}})}));
+    EXPECT_NE(one.find("would total 20000.5 messages per second"), std::string::npos) << one;
+    const json quarter = json::array({forged({{"rate", 5000.5}})});
+    EXPECT_EQ(listRefusal("GW", quarter), "");
+    EXPECT_EQ(listRefusal("RTU_2", quarter), "");
+    const std::string together = commandRefusal({"GW", "RTU_2"}, quarter);
+    EXPECT_NE(together.find("would total 20001 messages per second"), std::string::npos) << together;
+}
+
+// The time a command is checked for is that of the thread that checks it: a command checked on another thread
+// meanwhile is checked for its own time
+TEST_F(Forged, TheTimeOfACheckIsThatOfItsThread) {
+    at(1.0);
+    inject("RTU_2", forged({{"rate", 20000}, {"duration", 4.0}}));  // [1, 5)
+    const NetworkGraph::BoundCheckTime at5(5.0);
+    EXPECT_EQ(nodeRefusal("RTU_1", forged({{"rate", 1}})), "");
+    std::string other;
+    std::thread([&] { other = nodeRefusal("RTU_1", forged({{"rate", 1}})); }).join();
+    EXPECT_NE(other.find("would total 20001 messages per second"), std::string::npos) << other;
+}
+
 // The nodes that a forged message reaches see it as the links do: the destination, directly and once a link that held
 // the message lets it go, and a node after a node that held it
 TEST_F(Forged, TheNodesOfThePathSeeTheMessagesWhereverTheyAreReleased) {
