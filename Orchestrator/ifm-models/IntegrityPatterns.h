@@ -41,15 +41,16 @@ co-simulation of power systems.
  *   sensor_drift      a bias that grows by 'rate' per second, up to 'cap' in magnitude ("relative": true: fractions
  *                     of the magnitude of the value)
  *   noisy_values      Gaussian noise of deviation 'stddev' ("relative": true: a fraction of the magnitude of the value)
- *   wrong_states      another valid state; with "credibility": "non_credible", a position that does not exist ('value',
- *                     by default the first one after the valid positions)
+ *   wrong_states      another valid state; with "credibility": "non_credible" and the valid positions in "plausibility",
+ *                     a position that does not exist ('value', by default the first one after the valid positions)
  *   bad_quality       the validity carried with the messages: 'validity' "invalid" (the default) or "questionable";
  *                     the values are not changed. Alias: invalid_quality.
  *   clear             ends every integrity contingency of the element, at once: it takes no parameter
  *
  * Every pattern but clear takes 'delay', 'duration' and the selection keys of the integrity functions ('signals',
- * 'topics', 'kinds', 'share', 'selection_seed', 'max_signals'), and all but bad_quality and clear their 'credibility'
- * and 'plausibility'.
+ * 'topics', 'kinds', 'share', 'selection_seed', 'max_signals'), and all but clear their 'credibility' and, but
+ * bad_quality, their 'plausibility'. "credibility": "non_credible" without "plausibility" marks the messages that the
+ * contingency changes as non-credible and leaves their values as the effect gives them (IntegrityFunctions.h).
  */
 namespace ifm {
 
@@ -147,8 +148,10 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
             f = {{"type", "constant"}, {"value", numberOf(pattern, "value", p.name)}};
         }
     } else if (p.name == "frozen_values" || p.name == "replayed_values") {
-        if (credibility == "non_credible")
-            throw std::invalid_argument("Pattern '" + p.name + "' cannot be \"non_credible\": it delivers values that were true; use falsified_values, wrong_states or bad_quality");
+        if (credibility == "non_credible" && pattern.contains("plausibility"))
+            throw std::invalid_argument("Pattern '" + p.name + "' cannot be \"non_credible\" with a 'plausibility': it delivers values that were true and pass the "
+                                        "check; use falsified_values, wrong_states or bad_quality, or leave 'plausibility' out for messages that only fail the "
+                                        "verification of their protection");
         if (p.name == "frozen_values") {
             checkKeys(pattern, p.name, {});
             f = {{"type", "frozen"}};
@@ -171,16 +174,17 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
         copyKeys(pattern, f, {"relative"});
     } else if (p.name == "wrong_states") {
         checkKeys(pattern, p.name, {"value"});
-        if (credibility == "non_credible") {
+        if (credibility == "non_credible" && pattern.contains("plausibility")) {
             // A state that fails the check of a receiver is a position that does not exist
             f = {{"type", "invalid_state"}};
             copyKeys(pattern, f, {"value"});
         } else {
-            if (pattern.contains("value")) fail(p.name, "'value' is the position delivered with \"credibility\": \"non_credible\" (a position that does not exist)");
+            if (pattern.contains("value"))
+                fail(p.name, "'value' is the position delivered with \"credibility\": \"non_credible\" and the valid positions in 'plausibility' (a position that does not exist)");
             f = {{"type", "wrong_state"}};
         }
     } else if (p.name == "bad_quality" || p.name == "invalid_quality") {
-        checkKeys(pattern, p.name, {"validity"}, false);  // no credibility: the validity says it
+        checkKeys(pattern, p.name, {"validity", "credibility"}, false);  // no plausibility: the validity says it
         const nlohmann::json validity = pattern.value("validity", nlohmann::json("invalid"));
         if (validity != "invalid" && validity != "questionable") fail(p.name, "'validity' must be \"invalid\" or \"questionable\"");
         f = {{"type", "quality"}, {"validity", validity}};
@@ -193,7 +197,7 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
     }
     copyKeys(pattern, f, kSelectionKeys);
     copyKeys(pattern, f, {"plausibility"});
-    if (f.at("type") != "invalid_state") copyKeys(pattern, f, {"credibility"});
+    copyKeys(pattern, f, {"credibility"});  // a non-credible invalid_state fails the check by nature: its values are those without it
     // The window, counted from the moment the command takes effect
     std::tie(p.from, p.to) = patterns::windowOf(pattern, p.name, now);
     f["start"] = p.from;

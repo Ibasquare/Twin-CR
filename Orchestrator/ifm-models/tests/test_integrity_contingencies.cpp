@@ -358,17 +358,19 @@ TEST(IntegrityPattern, AWrongPatternIsRefusedWithWhatToWrite) {
     expectRefused(pattern("noisy_values"), "Pattern 'noisy_values': give 'stddev'");
     expectRefused(pattern("noisy_values", {{"stddev", -1}}), "Pattern 'noisy_values': 'stddev' must be non-negative");
     expectRefused(pattern("bad_quality", {{"validity", "bad"}}), "'validity' must be \"invalid\" or \"questionable\"");
-    expectRefused(pattern("bad_quality", {{"credibility", "credible"}}), "unknown parameter 'credibility'");
+    expectRefused(pattern("bad_quality", {{"credibility", "credible"}}), "is non-credible by nature: it cannot be \"credible\"");
+    expectRefused(pattern("bad_quality", {{"plausibility", {{"min", 0}}}}), "unknown parameter 'plausibility'");
 
     // Credibility
     expectRefused(pattern("falsified_values", {{"bias", 1.0}, {"credibility", "credible"}}), "Pattern 'falsified_values': 'credibility' needs a 'plausibility' check");
     expectRefused(pattern("falsified_values", {{"bias", 1.0}, {"credibility", "maybe"}}), "'credibility' must be \"credible\" or \"non_credible\"");
     expectRefused(pattern("frozen_values", {{"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 1}}}}),
-                  "Pattern 'frozen_values' cannot be \"non_credible\": it delivers values that were true");
+                  "Pattern 'frozen_values' cannot be \"non_credible\" with a 'plausibility': it delivers values that were true");
     expectRefused(pattern("replayed_values", {{"record", 5}, {"credibility", "non_credible"}, {"plausibility", {{"abs_tolerance", 1}}}}),
                   "Pattern 'replayed_values' cannot be \"non_credible\"");
     expectRefused(pattern("wrong_states", {{"value", 7}}), "'value' is the position delivered with \"credibility\": \"non_credible\"");
-    expectRefused(pattern("wrong_states", {{"credibility", "non_credible"}}), "Pattern 'wrong_states': give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
+    expectRefused(pattern("wrong_states", {{"credibility", "non_credible"}, {"plausibility", {{"min", 0}}}}),
+                  "Pattern 'wrong_states': give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
     expectRefused(pattern("wrong_states", {{"kinds", {"analogue"}}}), "Pattern 'wrong_states': with kind 'analogue' give 'signals'");
 
     // The selection keys are checked like those of a function, under the name of the pattern

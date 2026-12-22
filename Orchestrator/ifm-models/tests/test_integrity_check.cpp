@@ -16,6 +16,7 @@ co-simulation of power systems.
 #include "CommunicationLinks.h"
 #include "FunctionRegistry.h"
 #include "Information.h"
+#include "IntegrityFunctions.h"
 #include "NetworkGraph.h"
 #include "Orchestrator.h"
 #include "Tase2.h"
@@ -392,4 +393,221 @@ TEST_F(Network, AMessageThatABackupCarriesIsDroppedByTheCheckOfItsElement) {
     ASSERT_EQ(got.size(), 1u);
     EXPECT_EQ(got[0].id, "A");
     EXPECT_NEAR(got[0].time_received, 2.25, 1e-9);  // 50 ms, then 200 ms on the backup
+}
+
+// --- Integrity functions that mark what they change -------------------------------------------------------------------
+
+namespace {
+
+std::shared_ptr<CorruptionFunction> make(const json& config, uint64_t seed = 42, double now = 0.0) {
+    return CorruptionFunctionRegistry::get().create(config, FunctionContext{seed, now});
+}
+
+std::string refusal(const json& config) {
+    try {
+        FunctionContext context{42, 0.0};
+        context.validate_only = true;
+        CorruptionFunctionRegistry::get().create(config, context);
+    } catch (const std::invalid_argument& e) {
+        return e.what();
+    }
+    return "";
+}
+
+// One description of each effect, with the parameters it needs and a window from t = 5 to t = 50
+std::vector<json> everyEffect() {
+    const json window = {{"start", 5.0}, {"duration", 45.0}};
+    std::vector<json> effects = {
+        {{"type", "bias"}, {"value", 2.5}},
+        {{"type", "bias"}, {"value", 0.1}, {"relative", true}, {"kinds", {"analogue", "control"}}},
+        {{"type", "gain"}, {"factor", 1.5}, {"kinds", {"control"}}},
+        {{"type", "drift"}, {"rate", 0.3}, {"cap", 4.0}},
+        {{"type", "noise"}, {"stddev", 1.0}},
+        {{"type", "spikes"}, {"probability", 0.3}, {"magnitude", 10.0}},
+        {{"type", "constant"}, {"value", 7.0}, {"kinds", {"analogue", "status", "control"}}},
+        {{"type", "frozen"}, {"kinds", {"analogue", "status"}}},
+        {{"type", "replay"}, {"record", 5.0}},
+        {{"type", "wrong_state"}},
+        {{"type", "wrong_state"}, {"kinds", {"control"}}},
+        {{"type", "quality"}, {"validity", "questionable"}},
+        {{"type", "quality"}, {"validity", "invalid"}},
+        {{"type", "constant"}, {"value", 1.0}, {"signals", {"S*"}}},
+    };
+    for (auto& e : effects) e.update(window);
+    return effects;
+}
+
+// The messages a function sees: real measurements, states as integers and booleans, orders, with and without TASE.2
+// data, some before and after the window, some out of order
+std::vector<std::pair<bool, MeasurementReceived>> traffic() {
+    std::vector<std::pair<bool, MeasurementReceived>> messages;
+    const auto add = [&](const std::string& id, Value value, double t, std::optional<tase2::Tase2Extension> tase2) {
+        MeasurementSent sent(id, value, t, "SCADA", {}, "substation_1", std::move(tase2));
+        messages.emplace_back(false, MeasurementReceived(sent, t));
+    };
+    for (int i = 0; i < 120; i++) {
+        const double t = 0.5 * i + (i % 7 == 3 ? -1.2 : 0.0);  // now and then a message that leaves late
+        add("A_U_value", Value(100.0 + std::sin(0.1 * i)), t, tagged(TM));
+        add("S_state", Value(i % 3), t, tagged(tase2::SignalisationType::TS));
+        add("B_bool", Value(i % 2 == 0), t, std::nullopt);
+        add("R_raw", Value(50.0 + i), t, std::nullopt);
+        messages.emplace_back(true, MeasurementReceived(MeasurementSent("ORDER", Value(i % 2), t, "RTU", {}, "HMI", std::nullopt), t));
+        messages.emplace_back(true, MeasurementReceived(MeasurementSent("SETPOINT", Value(10.0 + i), t, "RTU", {}, "HMI", std::nullopt), t));
+    }
+    return messages;
+}
+
+// What a function delivers for each message of the traffic: the value, the validity, the mark
+struct Seen {
+    double value;
+    int validity;
+    uint8_t mark;
+    bool operator==(const Seen&) const = default;
+};
+
+std::vector<Seen> run(CorruptionFunction& f) {
+    std::vector<Seen> seen;
+    for (auto& [is_control, m] : traffic()) {
+        if (is_control) {
+            ControlReceived c(ControlSent(m.id, m.value, m.time_sent, m.destination, {}, m.topic, m.tase2_data), m.time_received);
+            f.apply(c);
+            seen.push_back({c.value.to_double(), c.tase2_data ? c.tase2_data->validity : -1, c.mark});
+        } else {
+            f.apply(m);
+            seen.push_back({m.value.to_double(), m.tase2_data ? m.tase2_data->validity : -1, m.mark});
+        }
+    }
+    return seen;
+}
+
+}  // namespace
+
+// "non_credible" without "plausibility": the values of the effect as without credibility, and the mark on each message
+// the function changed (its value or its validity), on none other
+TEST(NonCredibleWithoutPlausibility, TheValuesOfTheEffectAndTheMarkOnWhatItChanges) {
+    for (const json& effect : everyEffect()) {
+        json marking = effect;
+        marking["credibility"] = "non_credible";
+        ASSERT_EQ(refusal(marking), "") << marking.dump();
+        auto plain = make(effect);
+        auto marked = make(marking);
+        const auto as_configured = run(*plain);
+        const auto with_mark = run(*marked);
+        const auto untouched = run(*make({{"type", "bias"}, {"value", 0.0}, {"start", 1e9}}));  // the traffic as it came
+        ASSERT_EQ(with_mark.size(), as_configured.size());
+        size_t changed = 0;
+        for (size_t i = 0; i < with_mark.size(); i++) {
+            EXPECT_EQ(with_mark[i].value, as_configured[i].value) << effect.dump() << " message " << i;
+            EXPECT_EQ(with_mark[i].validity, as_configured[i].validity) << effect.dump() << " message " << i;
+            EXPECT_EQ(as_configured[i].mark, 0) << effect.dump();
+            const bool differs = as_configured[i].value != untouched[i].value || as_configured[i].validity != untouched[i].validity;
+            EXPECT_EQ(with_mark[i].mark, differs ? mark::kNonCredible : 0) << effect.dump() << " message " << i;
+            changed += differs;
+        }
+        EXPECT_GT(changed, 0u) << effect.dump();
+        EXPECT_EQ(marked->state(60.0), plain->state(60.0)) << effect.dump();
+    }
+}
+
+// With "plausibility" the values are those of today's non-credible falsification, and the mark is on what it changed;
+// "credible" and no credibility never mark
+TEST(NonCredibleWithPlausibility, TodaysValuesAndTheMarkOnWhatItChanges) {
+    const json plausibility = {{"min", 0.0}, {"max", 120.0}, {"abs_tolerance", 1.0}};
+    for (const json& effect : {json{{"type", "bias"}, {"value", 0.5}}, json{{"type", "noise"}, {"stddev", 3.0}}, json{{"type", "out_of_range"}},
+                               json{{"type", "constant"}, {"value", 50.0}}, json{{"type", "quality"}, {"validity", "invalid"}}}) {
+        json non_credible = effect;
+        non_credible["credibility"] = "non_credible";
+        non_credible["plausibility"] = plausibility;
+        const auto untouched = run(*make({{"type", "bias"}, {"value", 0.0}, {"start", 1e9}}));
+        const auto with_mark = run(*make(non_credible));
+        size_t changed = 0;
+        for (size_t i = 0; i < with_mark.size(); i++) {
+            const bool differs = with_mark[i].value != untouched[i].value || with_mark[i].validity != untouched[i].validity;
+            EXPECT_EQ(with_mark[i].mark, differs ? mark::kNonCredible : 0) << non_credible.dump() << " message " << i;
+            changed += differs;
+        }
+        EXPECT_GT(changed, 0u) << non_credible.dump();
+        if (effect.at("type") == "out_of_range" || effect.at("type") == "quality") continue;  // non-credible by nature only
+        json credible = non_credible;
+        credible["credibility"] = "credible";
+        for (const auto& s : run(*make(credible))) EXPECT_EQ(s.mark, 0) << credible.dump();
+    }
+    for (const json& effect : everyEffect())
+        for (const auto& s : run(*make(effect))) EXPECT_EQ(s.mark, 0) << effect.dump();
+}
+
+TEST(NonCredibleWithPlausibility, TodaysRefusalsStayWhenPlausibilityIsGiven) {
+    const json range = {{"min", 0.0}, {"max", 10.0}};
+    for (const char* type : {"frozen", "replay", "wrong_state"}) {
+        json f = {{"type", type}, {"credibility", "non_credible"}, {"plausibility", range}};
+        if (std::string(type) == "replay") f["record"] = 1.0;
+        EXPECT_NE(refusal(f).find("cannot be \"non_credible\""), std::string::npos) << f.dump() << ": " << refusal(f);
+        f.erase("plausibility");
+        EXPECT_EQ(refusal(f), "") << f.dump();
+    }
+    EXPECT_NE(refusal({{"type", "quality"}, {"validity", "questionable"}, {"credibility", "non_credible"}, {"plausibility", range}}).find("cannot be \"non_credible\""),
+              std::string::npos);
+    EXPECT_EQ(refusal({{"type", "quality"}, {"validity", "questionable"}, {"credibility", "non_credible"}}), "");
+    EXPECT_NE(refusal({{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}, {"plausibility", {{"max_rate", 1.0}}}}).find("a rate alone"),
+              std::string::npos);
+    EXPECT_NE(refusal({{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}}).find("needs a 'plausibility' check"), std::string::npos);
+    // An effect that is non-credible by nature needs its range, as before
+    const std::string invalid_state = refusal({{"type", "invalid_state"}, {"credibility", "non_credible"}});
+    EXPECT_NE(invalid_state.find("needs a 'plausibility' check"), std::string::npos) << invalid_state;
+    const std::string out_of_range = refusal({{"type", "out_of_range"}, {"credibility", "non_credible"}});
+    EXPECT_NE(out_of_range.find("needs a 'plausibility' check"), std::string::npos) << out_of_range;
+}
+
+TEST(NonCredibleWithoutPlausibility, ADumpInTheMiddleKeepsTheMarking) {
+    const json f = {{"type", "noise"}, {"stddev", 1.0}, {"credibility", "non_credible"}};
+    auto straight = make(f);
+    const auto expected = run(*straight);
+    auto first = std::dynamic_pointer_cast<ifm::IntegrityFunction>(make(f));
+    ASSERT_TRUE(first);
+    std::vector<Seen> resumed;
+    auto messages = traffic();
+    const auto pass = [&resumed](CorruptionFunction& g, std::pair<bool, MeasurementReceived>& message) {
+        auto& [is_control, m] = message;
+        if (is_control) {
+            ControlReceived c(ControlSent(m.id, m.value, m.time_sent, m.destination, {}, m.topic, m.tase2_data), m.time_received);
+            g.apply(c);
+            resumed.push_back({c.value.to_double(), c.tase2_data ? c.tase2_data->validity : -1, c.mark});
+        } else {
+            g.apply(m);
+            resumed.push_back({m.value.to_double(), m.tase2_data ? m.tase2_data->validity : -1, m.mark});
+        }
+    };
+    for (size_t i = 0; i < messages.size() / 2; i++) pass(*first, messages[i]);
+    auto second = loadFromString<ifm::IntegrityFunction>(saveToString(*first));
+    for (size_t i = messages.size() / 2; i < messages.size(); i++) pass(second, messages[i]);
+    EXPECT_EQ(resumed, expected);
+}
+
+TEST(NonCredibleWithoutPlausibility, PatternsTakeIt) {
+    const auto pattern_refusal = [](const json& p) { return refusal(p); };
+    json frozen = pattern("frozen_values", {{"credibility", "non_credible"}, {"duration", 10}});
+    EXPECT_EQ(pattern_refusal(frozen), "");
+    frozen["plausibility"] = {{"min", 0}, {"max", 10}};
+    EXPECT_NE(pattern_refusal(frozen).find("cannot be \"non_credible\""), std::string::npos) << pattern_refusal(frozen);
+    EXPECT_EQ(pattern_refusal(pattern("replayed_values", {{"credibility", "non_credible"}, {"record", 2}, {"duration", 10}})), "");
+    EXPECT_EQ(pattern_refusal(pattern("bad_quality", {{"credibility", "non_credible"}, {"validity", "questionable"}})), "");
+    EXPECT_NE(pattern_refusal(pattern("bad_quality", {{"plausibility", {{"min", 0}}}})).find("unknown parameter 'plausibility'"), std::string::npos);
+    // wrong_states: without plausibility another valid state, marked; with the valid positions, a position that does not exist
+    auto wrong = make(pattern("wrong_states", {{"credibility", "non_credible"}}));
+    MeasurementReceived state = measurement("S_state", Value(true), 1.0, tagged(tase2::SignalisationType::TS));
+    wrong->apply(state);
+    EXPECT_EQ(state.value.to_double(), 0.0);
+    EXPECT_EQ(state.mark, mark::kNonCredible);
+    EXPECT_NE(pattern_refusal(pattern("wrong_states", {{"credibility", "non_credible"}, {"value", 5}})).find("'value'"), std::string::npos);
+    auto invalid = make(pattern("wrong_states", {{"credibility", "non_credible"}, {"plausibility", {{"min", 0}, {"max", 2}}}}));
+    MeasurementReceived position = measurement("S_state", Value(1), 1.0, tagged(tase2::SignalisationType::TS));
+    invalid->apply(position);
+    EXPECT_EQ(position.value.to_double(), 3.0);
+    EXPECT_EQ(position.mark, mark::kNonCredible);
+    // A falsified value laid as a contingency
+    auto bias = make(pattern("falsified_values", {{"bias", 1.0}, {"credibility", "non_credible"}}));
+    MeasurementReceived value = measurement("A_U_value", Value(10.0), 1.0);
+    bias->apply(value);
+    EXPECT_EQ(value.value.to_double(), 11.0);
+    EXPECT_EQ(value.mark, mark::kNonCredible);
 }

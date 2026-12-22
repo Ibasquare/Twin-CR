@@ -100,14 +100,18 @@ co-simulation of power systems.
  *                   value and moves away no faster than the rate. The guarantee is therefore for the order in which
  *                   the messages leave the function, the order a receiver gets them from this element. It is not
  *                   promised for the messages sorted by their times, when some of them arrive late.
- *   "non_credible"  every value the function changes fails the check, by its deviation or its range: a value of the
- *                   effect that would pass is pushed to twice the tolerance, on the side the effect went, or else out
- *                   of the declared range. Needs a tolerance or a range. A message for which no failing value exists
- *                   (a boolean) is left as it is and counted.
+ *   "non_credible"  every message the function changes is non-credible: it carries the mark message_mark::kNonCredible
+ *                   (Information.h), which an integrity check (IntegrityCheck.h) verifies. With "plausibility", every
+ *                   value it changes also fails the check, by its deviation or its range: a value of the effect that
+ *                   would pass is pushed to twice the tolerance, on the side the effect went, or else out of the
+ *                   declared range. Needs a tolerance or a range. A message for which no failing value exists (a
+ *                   boolean) is left as it is and counted. Without "plausibility", the value is the one of the effect,
+ *                   as without credibility, for every effect.
  *   absent          the effect as configured; "plausibility" then only declares the range used by out_of_range,
  *                   wrong_state and invalid_state.
- * frozen, replay and wrong_state can be credible only; out_of_range and invalid_state are non-credible by nature, as
- * is quality "invalid" (quality "questionable" passes the check). A frozen value without "credibility" stays plausible
+ * With a "plausibility", frozen, replay, wrong_state and quality "questionable" can be credible only; out_of_range and
+ * invalid_state are non-credible by nature, as is quality "invalid" (quality "questionable" passes the check). A
+ * message the function leaves as it is is never marked. A frozen value without "credibility" stays plausible
  * until the true value has moved away from it by more than the tolerance; with "credible" it then follows the true
  * value at the edge of the tolerance.
  *
@@ -412,7 +416,8 @@ class IntegrityFunction: public CorruptionFunction {
             Bias = 0, Gain = 1, Drift = 2, Noise = 3, Spikes = 4, Constant = 5, OutOfRange = 6, Frozen = 7, Replay = 8,
             WrongState = 9, InvalidState = 10, Quality = 11
         };
-        enum class Credibility : int32_t { AsConfigured = 0, Credible = 1, NonCredible = 2 };
+        // NonCredibleMark: "non_credible" without "plausibility", the values of the effect as configured and the mark
+        enum class Credibility : int32_t { AsConfigured = 0, Credible = 1, NonCredible = 2, NonCredibleMark = 3 };
 
         static constexpr uint32_t kAnalogue = integrity::kAnalogue, kStatus = integrity::kStatus, kControl = integrity::kControl;
         static constexpr double kForever = std::numeric_limits<double>::infinity();
@@ -485,11 +490,20 @@ class IntegrityFunction: public CorruptionFunction {
                kinds_, signal_patterns_, topic_patterns_, listed_hashes_, listed_lengths_, selects_by_text_, share_threshold_, selection_seed_,
                from_, to_, credibility_, check_, needs_hash_, needs_state_, max_signals_, signals_, replay_,
                corrupted_, not_applicable_, over_capacity_, implausible_input_, not_falsifiable_, nothing_recorded_, other_kind_);
-            if constexpr (Archive::is_loading::value) index_.clear();  // rebuilt from signals_ at the next message
+            if constexpr (Archive::is_loading::value) {
+                index_.clear();  // rebuilt from signals_ at the next message
+                deriveFromCredibility();
+            }
         }
 
     private:
         using json = nlohmann::json;
+
+        /** What the credibility asks of the message path: whether the check judges the values, and the mark to set. */
+        void deriveFromCredibility() {
+            judges_ = credibility_ == Credibility::Credible || credibility_ == Credibility::NonCredible;
+            mark_ = credibility_ == Credibility::NonCredible || credibility_ == Credibility::NonCredibleMark ? message_mark::kNonCredible : 0;
+        }
 
         // --- Description -------------------------------------------------------------------------------------------------
 
@@ -688,12 +702,19 @@ class IntegrityFunction: public CorruptionFunction {
                 if (credibility != "credible" && credibility != "non_credible") fail(owner, "'credibility' must be \"credible\" or \"non_credible\"; leave it out for the effect as configured");
                 credibility_ = credibility == "credible" ? Credibility::Credible : Credibility::NonCredible;
                 const bool by_nature_non_credible = effect_ == Effect::OutOfRange || effect_ == Effect::InvalidState || (effect_ == Effect::Quality && validity_ == tase2::QUALITY_VALIDITY_INVALID);
+                if (credibility_ == Credibility::NonCredible && !config.contains("plausibility") && !by_nature_non_credible) {
+                    // Without a check to fail: the values of the effect, and the mark of a message whose protection
+                    // fails. An effect that is non-credible by nature keeps NonCredible: its dump is the one of before
+                    credibility_ = Credibility::NonCredibleMark;
+                }
                 const bool credible_only = effect_ == Effect::Frozen || effect_ == Effect::Replay || effect_ == Effect::WrongState ||
                                            (effect_ == Effect::Quality && validity_ == tase2::QUALITY_VALIDITY_QUESTIONABLE);
                 if (credibility_ == Credibility::Credible && by_nature_non_credible) fail(owner, "is non-credible by nature: it cannot be \"credible\"");
                 if (credibility_ == Credibility::NonCredible && credible_only)
-                    fail(owner, "cannot be \"non_credible\": it delivers values that were or could be true; use constant, out_of_range, invalid_state or quality \"invalid\"");
-                if (effect_ != Effect::Quality) {
+                    fail(owner, "cannot be \"non_credible\" with a 'plausibility': it delivers values that were or could be true and pass the check; use constant, "
+                                "out_of_range, invalid_state or quality \"invalid\", or leave 'plausibility' out for a message that only fails the verification of "
+                                "its protection");
+                if (effect_ != Effect::Quality && credibility_ != Credibility::NonCredibleMark) {
                     if (!check_.testsAnything()) fail(owner, "'credibility' needs a 'plausibility' check (abs_tolerance, rel_tolerance, max_rate, min, max)");
                     if (credibility_ == Credibility::NonCredible && !check_.tests_deviation && !check_.testsRange())
                         fail(owner, "\"non_credible\" needs a tolerance (abs_tolerance, rel_tolerance) or a range (min, max) in 'plausibility': a rate alone cannot always be broken");
@@ -724,6 +745,7 @@ class IntegrityFunction: public CorruptionFunction {
             if (effect_ == Effect::WrongState && std::isfinite(check_.min) != std::isfinite(check_.max))
                 fail(owner, "give both bounds of the valid positions, \"plausibility\": {\"min\": ..., \"max\": ...}, or neither (the positions are then 0 and 1)");
 
+            deriveFromCredibility();
             const bool tracks_last = credibility_ == Credibility::Credible && check_.testsRate() && effect_ != Effect::Quality;
             needs_state_ = effect_ == Effect::Frozen || effect_ == Effect::Replay || tracks_last;
             needs_hash_ = needs_state_ || share_threshold_ != std::numeric_limits<uint64_t>::max();
@@ -821,6 +843,7 @@ class IntegrityFunction: public CorruptionFunction {
                 if (validity_ == tase2::QUALITY_VALIDITY_QUESTIONABLE && info.tase2_data->validity == tase2::QUALITY_VALIDITY_INVALID) return notApplicable();
                 if (info.tase2_data->validity != validity_) {
                     info.tase2_data->validity = validity_;
+                    info.mark |= mark_;
                     corrupted_++;
                 }
                 return;
@@ -927,7 +950,7 @@ class IntegrityFunction: public CorruptionFunction {
             }
 
             double value = held(candidate, is_bool, is_int);
-            if (credibility_ != Credibility::AsConfigured) {
+            if (judges_) {
                 Observation o;
                 o.true_value = x;
                 o.is_state = is_state;
@@ -960,6 +983,7 @@ class IntegrityFunction: public CorruptionFunction {
             }
             if (value != x && !(std::isnan(value) && std::isnan(x))) {
                 info.value.update(value);
+                info.mark |= mark_;
                 corrupted_++;
             }
         }
@@ -1079,6 +1103,8 @@ class IntegrityFunction: public CorruptionFunction {
 
         Credibility credibility_ = Credibility::AsConfigured;
         Plausibility check_;
+        bool judges_ = false;  // the values are judged against check_: "credible", or "non_credible" with a plausibility (not dumped)
+        uint8_t mark_ = 0;     // set on every message the function changes: message_mark::kNonCredible when non-credible (not dumped)
 
         bool needs_hash_ = false;
         bool needs_state_ = false;

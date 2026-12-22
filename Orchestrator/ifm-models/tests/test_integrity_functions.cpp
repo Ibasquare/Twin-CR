@@ -1337,7 +1337,7 @@ TEST(Credibility, DescriptionsThatContradictThemselvesAreRefused) {
     expectRefused({{"type", "frozen"}, {"credibility", "non_credible"}, {"plausibility", check}}, "cannot be \"non_credible\"");
     expectRefused({{"type", "replay"}, {"record", 1.0}, {"credibility", "non_credible"}, {"plausibility", check}}, "cannot be \"non_credible\"");
     expectRefused({{"type", "wrong_state"}, {"credibility", "non_credible"}, {"plausibility", {{"min", 0}, {"max", 1}}}}, "cannot be \"non_credible\"");
-    expectRefused({{"type", "quality"}, {"validity", "questionable"}, {"credibility", "non_credible"}}, "cannot be \"non_credible\"");
+    expectRefused({{"type", "quality"}, {"validity", "questionable"}, {"credibility", "non_credible"}, {"plausibility", check}}, "cannot be \"non_credible\"");
     // Saying what an effect is by nature is accepted
     EXPECT_EQ(refusal({{"type", "out_of_range"}, {"credibility", "non_credible"}, {"plausibility", {{"max", 1.0}}}}), "");
     EXPECT_EQ(refusal({{"type", "quality"}, {"validity", "invalid"}, {"credibility", "non_credible"}}), "");
