@@ -944,9 +944,10 @@ element delivers for a time, over the corruption functions the element is config
 | `noisy_values` | `stddev` (mandatory), `relative` | Gaussian noise | `noise` |
 | `wrong_states` | `positions`; with `"credibility": "non_credible"` and `plausibility`: `value` | another valid state; non-credible with the valid positions in `plausibility`, a position that does not exist | `wrong_state`, `invalid_state` |
 | `bad_quality` (alias `invalid_quality`) | `validity`: `"invalid"` (default) or `"questionable"` | the validity carried with the message; the value is not changed | `quality` |
+| `forged_messages` | `destination` and `rate` (mandatory), `credibility`, `messages` | messages that nobody sent, injected at a node (below) | none: the node sends them |
 | `clear` | none | ends every integrity contingency of the element, at the moment the command takes effect | |
 
-Every pattern except `clear` takes `delay`, `duration`, the keys that select the signals (`signals`, `topics`,
+Every pattern except `clear` and `forged_messages` takes `delay`, `duration`, the keys that select the signals (`signals`, `topics`,
 `kinds`, `share`, `selection_seed`, `max_signals`) and `credibility`, and, except `bad_quality`, `plausibility`. They
 have the meaning, the defaults and the limits of the integrity function the pattern applies (section 5.2). With
 `"credibility": "non_credible"` and no `plausibility`, every pattern accepts it: the values are those of the pattern
@@ -1002,6 +1003,74 @@ function for every message, which `ifm_bench_functions` measures per pattern, an
 
 **Cyber configuration file.** A pattern is also accepted in the `corruption_functions` of the cyber configuration
 file: its `delay` and `duration` are then counted from the start of the simulation.
+
+**Forged messages.** `forged_messages` is sent to a node, the one the messages leave from; on a link it is refused.
+From that node, messages that nobody sent go to the node `destination`, on the route of the network (section 3).
+
+```json
+{"command": "change_network_characteristics", "nodes": ["substation_2"], "links": [],
+ "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 2000,
+                           "delay": 10, "duration": 30}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `destination` | mandatory: another node, with a route from the node that crosses no node of the co-simulated network |
+| `rate` | mandatory: messages per second, more than 0 and at most 20 000 |
+| `credibility` | `"non_credible"` (default) or `"credible"` |
+| `messages` | the messages sent, in turn: 1 to 1000 entries `{"id", "topic", "value"}`, with `"kind"` (`"measurement"`, the default, or `"control"`) and `"validity"` (`"good"`, `"invalid"` or `"questionable"`); absent: filler messages |
+| `delay`, `duration` | the window, as for the other patterns |
+
+The message k (k = 0, 1, ...) is sent at the time of the command + `delay` + k / `rate`, while that time is before the
+end of the window: `rate` x `duration` messages to one message, the first at the start of the window. Each one is sent
+at its own time. Above 20 000 messages per second, a volume of messages is the load of a queue, which the delay
+pattern `ddos` gives (section 7.2).
+
+From its node on, a forged message is a message of the model: it crosses the drop, delay and corruption functions of
+the node and of every element after it, as a message sent there would. A queue makes it wait and its buffer can
+lose it; it delays the messages behind it, and a buffer that it fills loses them. A failed element loses it, a
+backup path carries it, a stalled queue holds it.
+
+- **Credibility.** A non-credible forged message is a non-credible message for an `integrity_check`: a check with
+  `"drop"` loses it, and the elements after the check do not see it; with a `session_reset`, its rejection ends the
+  session of the node it comes from, and the genuine messages of that node that reach the check in the reset are lost
+  as well. A credible forged message passes the checks: it has the protection of the messages.
+- **Filler messages.** Without `messages`, each message is a filler message: the identifier and topic
+  `forged_messages_filler`, a measurement without TASE.2 data that no receiver knows. It loads the elements on its
+  path; it is never delivered, never published by a node that publishes the messages crossing it, and never in the
+  integrity record (section 7.4). Where its path ends, it is discarded.
+- **Listed messages.** With `messages`, the messages of the list are sent in turn, the first one first. Each one is
+  delivered to `destination` as a message of its topic, with its identifier, its value, its time of emission and, when
+  `validity` is given, TASE.2 data with that validity (type `TM` for a measurement, `TC` for a control). The integrity
+  record counts them under `forged_rejected` and `forged_delivered` (section 7.4).
+- **Queues in their steady state.** A queue given its load (`offered_messages_per_second`, section 4.1) on the path
+  is simulated message by message from the first forged message that crosses it until one second after the last,
+  then until what they left has drained, as during a flood; then it is in its steady state again.
+
+**State of forged messages.** The state of the node lists the contingency under `integrity_contingencies` (section
+7.4) with `type` (`forged_messages`), `destination`, `rate`, `credibility`, `from`, `to` (absent without an end),
+`messages` (the number of listed messages, 0 for filler messages) and four counters: `sent`, then, among the messages
+whose path ended while the contingency is on the node, `reached_destination`, `rejected` (by a function of an
+element, an integrity check) and `lost` (by a drop function, a full buffer, an element out of service, or in the
+reset of a session that a check ended). The model applies the whole path of a message when it is sent: a message is
+counted then, and a message that a stalled queue holds when it is released.
+
+Several `forged_messages` on one node each send their own messages; two messages due at the same time are sent in
+the order the contingencies were sent. The end of the window, a `clear` in the list of the node and
+`clear_network_contingencies` stop the messages at once; those already on their way go on. A run resumed from a dump
+taken during the window sends the same messages at the same times, with the same counters.
+
+Limits:
+
+- A message whose path ends after its contingency has ended is not counted: `sent` can then be more than the sum of
+  the three other counters.
+- Two `forged_messages` of one node that send a message with the same identifier and topic to the same destination,
+  or two that send filler messages to the same destination: what became of such a message is counted for the first
+  of them in the list.
+- A route through a node that forwards its messages to the co-simulated network is refused: the model does not
+  follow a message there.
+- A forged message has no TASE.2 type `TS`: an RTU on its path does not keep it to send it again after a general
+  interrogation.
 
 **States that travel as real numbers.** Where a network sends its states as real numbers without TASE.2 data, as the
 4-bus example does (2.0 for a closed breaker), `wrong_states` acts on them only with `"kinds": ["analogue"]`, the
@@ -1142,7 +1211,7 @@ Each row of `seconds` is `[second, rejected, flagged, delivered, lost_in_reset, 
 | `flagged` | non-credible messages delivered with their validity set to `invalid` by an `integrity_check` |
 | `delivered` | non-credible messages delivered to their destination as non-credible, the flagged ones included (a message that a check with `"trust"` let go is credible from there on and not counted) |
 | `lost_in_reset` | messages lost in the reset of a session that a check ended (`session_reset`), credible or not |
-| `forged_rejected`, `forged_delivered` | the same for injected messages, which the model does not make: 0 |
+| `forged_rejected`, `forged_delivered` | the same for the listed messages of `forged_messages` (section 7.3), credible or not: lost at an element (not in a reset), delivered. A non-credible one is counted under `rejected` or `delivered` too. Filler messages are not recorded |
 
 Only the seconds with a count other than zero are listed, in increasing order. `rejected_at` gives, for the seconds
 returned, the rejected messages per element that rejected them: a node by its name, a link as `"<from> -> <to>"`;
@@ -1289,6 +1358,8 @@ The check covers:
   stops the staggered changes in progress (the elements that such a change no longer reaches are not checked). A
   file that gives an element a queue and later a pattern loads; a pattern on an element that has no queue at that
   time is refused;
+- for `forged_messages` (section 7.3): a node, not a link, and a route from it to `destination` that crosses no node
+  of the co-simulated network;
 - the `backup` of a command (section 3.1): the block, its functions as above, and what a block needs on its element.
   The check follows whether each element has a backup, and the delay function of that backup: a block without
   `switchover` on an element that has no backup at that time is refused, and so is a delay pattern on a backup
@@ -1367,4 +1438,4 @@ Examples, in `docs/orchestrator/examples/4Bus/`:
 | `cyber_config_queueing.json`, `scenarios_queueing.json` | link queues and a flood |
 | `cyber_config_generator.json`, `scenarios_patterns.json` | a generated network and patterns |
 | `cyber_config.json`, `scenarios_integrity.json` | integrity functions on named signals: a credible drift of a voltage, a stuck breaker state, a wrong breaker state, a non-credible gain, then their removal; an integrity contingency laid over the noise of a link, then its `clear`; a `plausibility_check` of the voltages on the node `SCADA` that counts the values of the non-credible gain and not those of the credible drift |
-| `cyber_config.json`, `scenarios_integrity_check.json` | an `integrity_check` on the front-end node `ARP_1` with a reset of 5 s; a non-credible bias of the voltage of bus 1 on the link of substation 1, without `plausibility`; a credible drift of the voltage of bus 2 on the link of substation 2 |
+| `cyber_config.json`, `scenarios_integrity_check.json` | an `integrity_check` on the front-end node `ARP_1` with a reset of 5 s; a non-credible bias of the voltage of bus 1 on the link of substation 1, without `plausibility`; a credible drift of the voltage of bus 2 on the link of substation 2; from t = 70 s for 10 s, a forged non-credible voltage of bus 2 sent from substation 2 every two seconds: the check rejects the forged messages of 70 and 76 s, and each rejection resets the session of substation 2, whose genuine messages are lost from 70 to 74 s and from 76 to 80 s |

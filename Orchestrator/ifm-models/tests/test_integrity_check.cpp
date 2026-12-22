@@ -1260,7 +1260,10 @@ TEST_F(Network, ADumpWithoutMarkedMessagesHasNoRecordAndOneWithMarkedMessagesKee
 
 // docs/orchestrator/examples/4Bus/scenarios_integrity_check.json: a non-credible bias on the link of substation 1 is
 // rejected by the check of ARP_1, which resets the session of substation 1 for 5 s; the non-credible messages of the
-// reset are lost in it, and the first one after it is rejected again. The credible drift of substation 2 passes
+// reset are lost in it, and the first one after it is rejected again. The credible drift of substation 2 passes. From
+// t = 70 for 10 s, a forged non-credible voltage of bus 2 leaves substation 2 every two seconds (ForgedMessages.h): the
+// check rejects the one of 70 and the one of 76, and each rejection resets the session of substation 2, whose genuine
+// messages are lost in it (70 to 74, 76 to 80), as are the forged ones of 72, 74 and 78
 TEST_F(Network, TheExampleOfTheIntegrityCheck) {
     std::ifstream file(std::string(IFM_EXAMPLES_DIR) + "/scenarios_integrity_check.json");
     ASSERT_TRUE(file.good());
@@ -1289,13 +1292,22 @@ TEST_F(Network, TheExampleOfTheIntegrityCheck) {
     for (int s = 0; s <= 100; s++)
         if (s < 30 || s >= 60) b1.push_back(s);  // rejected at 30, 35, ..., 55, lost in the resets between, until 60.35
     EXPECT_EQ(delivered_seconds["NETWORK_B1_U_value"], b1);
-    for (int k = 2; k <= 4; k++) EXPECT_EQ(delivered_seconds["NETWORK_B" + std::to_string(k) + "_U_value"].size(), 101u) << k;
+    std::vector<int> b2;
+    for (int s = 0; s <= 100; s++)
+        if (s < 70 || s == 75 || s > 80) b2.push_back(s);
+    EXPECT_EQ(delivered_seconds["NETWORK_B2_U_value"], b2);
+    for (int k = 3; k <= 4; k++) EXPECT_EQ(delivered_seconds["NETWORK_B" + std::to_string(k) + "_U_value"].size(), 101u) << k;
     const json check = graph_->getNodeState("ARP_1").at("corruption_functions").at(0);
-    EXPECT_EQ(count(check, "rejected"), 6);
-    EXPECT_EQ(count(check, "lost_in_reset"), 24);
+    EXPECT_EQ(count(check, "rejected"), 6 + 2);
+    EXPECT_EQ(count(check, "lost_in_reset"), 24 + 3 + 10);
     const json record = graph_->integrityRecord()->reply(now(), {"substation_1"}, 55, 64, 500);
     EXPECT_EQ(rows(record), json::parse("[[55, 1, 0, 0, 0, 0, 0], [56, 0, 0, 0, 1, 0, 0], [57, 0, 0, 0, 1, 0, 0], [58, 0, 0, 0, 1, 0, 0], [59, 0, 0, 0, 1, 0, 0]]"));
     EXPECT_EQ(record.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 1})"));
+    // [second, rejected, flagged, delivered, lost_in_reset, forged_rejected, forged_delivered]
+    const json forged = graph_->integrityRecord()->reply(now(), {"substation_2"}, 70, 80, 500);
+    EXPECT_EQ(rows(forged), json::parse("[[70, 1, 0, 0, 1, 1, 0], [71, 0, 0, 0, 1, 0, 0], [72, 0, 0, 0, 2, 0, 0], [73, 0, 0, 0, 1, 0, 0], "
+                                        "[74, 0, 0, 0, 2, 0, 0], [76, 1, 0, 0, 1, 1, 0], [77, 0, 0, 0, 1, 0, 0], [78, 0, 0, 0, 2, 0, 0], "
+                                        "[79, 0, 0, 0, 1, 0, 0], [80, 0, 0, 0, 1, 0, 0]]"));
 }
 
 // Every example of the schema of the corruption functions is accepted by the model

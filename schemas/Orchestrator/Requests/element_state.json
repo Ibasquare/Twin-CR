@@ -36,6 +36,15 @@
         "type": "object"
       },
       "description": "State of each corruption function, in the order of the list of the element; present when one of them has a state. An integrity function gives its effect, kinds, window (from, to), whether it is active and its counters; a plausibility check gives its type (plausibility_check), its description as given and its counters (judged, accepted, rejected, rejected_by, not_flagged, over_max_signals, signals); an integrity check gives its type (integrity_check), its description as given, its counters (verified, rejected, flagged, not_flagged, counted, trusted, lost_in_reset, not_covered) and its resets in progress (resets: neighbour, from, to, time_left)"
+    },
+    "integrity_contingencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"pattern": {"type": "string"}},
+        "required": ["pattern"]
+      },
+      "description": "The integrity contingencies in force on the element, oldest first; present when there is one. Each one gives its pattern, then the state of its function: for an integrity function as under corruption_functions; for forged_messages its type (forged_messages), destination, rate, credibility, window (from, to; to absent without an end), the number of listed messages (messages, 0 for filler messages) and its counters: sent, then among those whose path ended while it is in force reached_destination, rejected (by a function of an element, an integrity check) and lost (by a drop function, a full buffer, an element out of service or the reset of a session that a check ended)"
     }
   },
   "required": [

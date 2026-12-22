@@ -939,6 +939,45 @@
       "examples": [{"type": "pattern", "pattern": "bad_quality", "validity": "questionable", "credibility": "non_credible", "duration": 10}]
     },
     {
+      "title": "ForgedMessagesIntegrityContingency",
+      "type": "object",
+      "description": "Messages that nobody sent, injected at the node the pattern is sent to (refused on a link): the k-th one is sent at the time of the command + delay + k / rate, while it is before the end of the window, and crosses the functions of the node and of every element of its path to the destination. Without messages, each one is a filler message that loads the elements and is discarded where its path ends; with messages, the messages of the list are sent in turn and delivered as a message of their topic is",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "forged_messages"},
+        "destination": {"type": "string", "minLength": 1, "description": "The node the messages go to: another node, with a route from the node that crosses no node of the co-simulated network"},
+        "rate": {"type": "number", "exclusiveMinimum": 0, "maximum": 20000, "description": "Messages per second; a larger volume is the load of a queue (the delay pattern ddos)"},
+        "credibility": {"description": "non_credible (the default): an integrity_check rejects them; credible: they pass it", "enum": ["credible", "non_credible"], "default": "non_credible"},
+        "messages": {
+          "type": "array",
+          "description": "The messages sent in turn; absent: filler messages",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string", "minLength": 1, "maxLength": 127, "not": {"const": "forged_messages_filler"}},
+              "topic": {"type": "string", "minLength": 1, "maxLength": 127},
+              "value": {"type": ["number", "boolean"]},
+              "kind": {"enum": ["measurement", "control"], "default": "measurement"},
+              "validity": {"description": "The TASE.2 validity of the message; absent: a message without TASE.2 data", "enum": ["good", "invalid", "questionable"]}
+            },
+            "required": ["id", "topic", "value"],
+            "additionalProperties": false
+          }
+        },
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"}
+      },
+      "required": ["type", "pattern", "destination", "rate"],
+      "additionalProperties": false,
+      "examples": [
+        {"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 2000, "duration": 30},
+        {"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 1, "credibility": "credible", "duration": 20,
+         "messages": [{"id": "NETWORK_B1_U_value", "topic": "substation_1", "value": 0.0, "validity": "good"}]}
+      ]
+    },
+    {
       "title": "ClearIntegrityContingencies",
       "type": "object",
       "description": "Ends every integrity contingency of the element; its corruption functions are left as they are",
