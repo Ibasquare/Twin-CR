@@ -17,6 +17,8 @@ co-simulation of power systems.
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <set>
 
 namespace network_function_text {
@@ -98,6 +100,7 @@ std::string objectText(const nlohmann::json& object, bool parentheses_when_empty
 std::string valueText(const nlohmann::json& value) {
     if (value.is_null()) return "none";
     if (value.is_boolean()) return value.get<bool>() ? "true" : "false";
+    if (value.is_number_unsigned()) return std::to_string(value.get<std::uint64_t>());
     if (value.is_number_integer()) return std::to_string(value.get<std::int64_t>());
     if (value.is_number()) return number(value.get<double>());
     if (value.is_string()) return quoted(value.get<std::string>());
@@ -125,6 +128,25 @@ std::string number(double value) {
 nlohmann::json numberValue(double value) {
     if (isExactWholeNumber(value)) return static_cast<std::int64_t>(value);
     return value;
+}
+
+std::optional<nlohmann::json> wholeNumber(const std::string& text) {
+    const bool negative = !text.empty() && text.front() == '-';
+    const size_t first = (negative || (!text.empty() && text.front() == '+')) ? 1 : 0;
+    if (first == text.size()) return std::nullopt;
+    for (size_t i = first; i < text.size(); i++) {
+        if (text[i] < '0' || text[i] > '9') return std::nullopt;  // a fraction, or a reference to a parameter
+    }
+    std::uint64_t magnitude = 0;
+    const auto result = std::from_chars(text.data() + first, text.data() + text.size(), magnitude);
+    if (result.ec != std::errc() || result.ptr != text.data() + text.size()) return std::nullopt;  // more than 64 bits
+    const std::uint64_t largest = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    if (negative) {
+        if (magnitude > largest) return std::nullopt;
+        return -static_cast<std::int64_t>(magnitude);
+    }
+    if (magnitude > largest) return magnitude;
+    return static_cast<std::int64_t>(magnitude);
 }
 
 std::string functionClause(const std::string& keyword, const nlohmann::json& function) {

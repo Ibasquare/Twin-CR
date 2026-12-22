@@ -9,12 +9,14 @@
         "command": "change_network_characteristics",
         "corruption_functions": [
           {
+            "bias": -9007199254740993,
             "duration": 120,
             "pattern": "falsified_values",
             "plausibility": {
               "max": 235,
               "min": -1e-06
             },
+            "selection_seed": 18446744073709551615,
             "type": "pattern",
             "value": -1.5
           },
@@ -46,6 +48,7 @@
           ],
           "pattern": "selective_loss",
           "per": "destination",
+          "selection_seed": 9007199254740993,
           "share": 0.3,
           "type": "pattern"
         },
@@ -72,7 +75,7 @@
   "cancellation": {
     "cancelled": true,
     "kind": "action",
-    "match": "at 3 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", node \"ARP_2\", delay queue(link_rate_bps: 128000, message_sizes_bytes: (TS: 60, control: 80), pause: (end: 40, \"s\": 1, start: 30.5), service_rate_factor: none), drop pattern selective_loss(delay: 2, kinds: [\"control\"], per: \"destination\", share: 0.3), corruption pattern falsified_values(duration: 120, plausibility: (max: 235, min: -0.000001), value: -1.5), corruption RandomNoiseControlCorruption(likelihood: 0.5, noise_max: 1, noise_min: 0), backup(drop_function: (), switchover: 5), stagger 90 seconds;",
+    "match": "at 3 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", node \"ARP_2\", delay queue(link_rate_bps: 128000, message_sizes_bytes: (TS: 60, control: 80), pause: (end: 40, \"s\": 1, start: 30.5), service_rate_factor: none), drop pattern selective_loss(delay: 2, kinds: [\"control\"], per: \"destination\", selection_seed: 9007199254740993, share: 0.3), corruption pattern falsified_values(bias: -9007199254740993, duration: 120, plausibility: (max: 235, min: -0.000001), selection_seed: 18446744073709551615, value: -1.5), corruption RandomNoiseControlCorruption(likelihood: 0.5, noise_max: 1, noise_min: 0), backup(drop_function: (), switchover: 5), stagger 90 seconds;",
     "status_before": "ready"
   },
   "replacement": {

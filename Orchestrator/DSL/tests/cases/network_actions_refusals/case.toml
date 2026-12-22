@@ -48,6 +48,8 @@ rejected = [
   "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern;",
   "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern failure(duration: 10 parsecs);",
   "after 1 seconds, change network characteristics node \"ARP_1\", stagger 20;",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", backup none, backup(switchover: 2 s);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", node \"ARP_2\", drop pattern failure, stagger 5 s, stagger 10 s;",
   "after 1 seconds, change network characteristics drop pattern failure;",
   "after 1 seconds, clear network contingencies node \"ARP_1\";",
   "func f(target) { after 0 seconds, change network characteristics node \"ARP_1\", drop pattern failure(duration: $missing seconds); } after 1 seconds, f(\"x\");",

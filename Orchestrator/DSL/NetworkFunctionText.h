@@ -11,6 +11,7 @@ co-simulation of power systems.
 
 #include <nlohmann/json.hpp>
 
+#include <optional>
 #include <string>
 
 /**
@@ -27,6 +28,12 @@ std::string number(double value);
 
 /** The number a statement gives to the model: an integer when it is whole, as the model requires of a count or a seed. */
 nlohmann::json numberValue(double value);
+
+/**
+ * The whole number that a text of digits writes, with its sign, digit for digit: nothing when the text is not one
+ * (a fraction, a reference) or when it does not fit in 64 bits. A double holds 53 bits, less than a seed can have.
+ */
+std::optional<nlohmann::json> wholeNumber(const std::string& text);
 
 /** 'delay queue(...)', 'drop pattern failure(...)', and '<keyword> none' for the empty function that removes one. */
 std::string functionClause(const std::string& keyword, const nlohmann::json& function);

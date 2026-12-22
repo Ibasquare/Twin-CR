@@ -610,11 +610,13 @@ std::any DSLProgramVisitor::visitNetworkAction(PowerEventDSLParser::NetworkActio
                 corruption_texts.push_back(network_function_text::functionClause("corruption", characteristics.at("corruption_functions").back()));
             }
         } else if (auto* backup = adj->backupClause()) {
+            if (characteristics.contains("backup")) throw DSLValidationException("'backup' is given twice");
             // 'none' is the null that removes the backup path
             characteristics["backup"] = backup->networkArguments() ? buildNetworkArguments(backup->networkArguments(), NetworkArgumentsOf::Group)
                                                                    : nlohmann::json(nullptr);
             backup_text = network_function_text::backupClause(characteristics.at("backup"));
         } else if (auto* stagger = adj->staggerClause()) {
+            if (characteristics.contains("stagger")) throw DSLValidationException("'stagger' is given twice");
             characteristics["stagger"] = network_function_text::numberValue(resolveTimeValueParts(stagger->numericAtom(), stagger->timeUnit()));
             stagger_text = network_function_text::staggerClause(characteristics.at("stagger"));
         }
@@ -707,6 +709,10 @@ nlohmann::json DSLProgramVisitor::buildNetworkValue(PowerEventDSLParser::Network
         return network_function_text::numberValue(std::get<double>(value));
     }
     if (ctx->signedNumericAtom()) {
+        if (!ctx->timeUnit()) {
+            // A whole number as written keeps every digit: a seed has more of them than a number with a fraction holds
+            if (auto whole = network_function_text::wholeNumber(ctx->signedNumericAtom()->getText())) return *whole;
+        }
         double value = std::any_cast<double>(visit(ctx->signedNumericAtom()));
         if (ctx->timeUnit()) value = toSeconds(value, ctx->timeUnit());
         return network_function_text::numberValue(value);
