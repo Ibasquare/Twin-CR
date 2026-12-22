@@ -814,6 +814,32 @@ void DSLEngine::applyDuePointActions(double now) {
     }
 }
 
+void DSLEngine::reportPassedOverElements() {
+    // A staggered change gives its later elements the change after the statement is completed. One that the model
+    // refuses then is passed over by the handler, which cannot answer anyone: the event that sent the change says it.
+    for (auto& passed : scenario_handler_.passedOverByStaggeredChanges(passed_over_reported_)) {
+        passed_over_reported_++;
+        // Of the actions that hold such a change of the element, the last one applied before the change started;
+        // otherwise a trigger that fired it
+        DSLEvent* sender = nullptr;
+        double sent_at = 0;
+        for (auto& [id, event] : events_) {
+            if (!event->sentStaggeredChangeOf(passed)) continue;
+            auto* action = dynamic_cast<ActionEvent*>(event.get());
+            if (!action) {
+                if (!sender) sender = event.get();
+            } else if (!sender || !dynamic_cast<ActionEvent*>(sender) || action->getExecutionTime() > sent_at) {
+                sender = action;
+                sent_at = action->getExecutionTime();
+            }
+        }
+        if (sender) {
+            sender->reportPassedOver(passed);
+            spdlog::error("DSL event {}: {} (statement: {})", sender->getId(), passed.text, sender->getDslText());
+        }
+    }
+}
+
 void DSLEngine::expandTriggeredCall(unsigned long conditional_id, const std::string& call_source, double now) {
     std::string source_name = events_.contains(conditional_id) ? events_.at(conditional_id)->getSource() : "dsl";
     try {
@@ -837,6 +863,7 @@ void DSLEngine::goToNextTimeStep() {
 
     double now = next_tick_time_;
 
+    reportPassedOverElements();
     applyDuePointActions(now);
 
     std::vector<unsigned long> completed_ramps;

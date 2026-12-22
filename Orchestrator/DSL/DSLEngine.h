@@ -217,6 +217,9 @@ class DSLEngine {
          * Run the point actions due at 'now'.
          */
         void applyDuePointActions(double now);
+
+        /** The elements that staggered changes passed over since the last tick go to the events that sent them. */
+        void reportPassedOverElements();
         /**
          * Recompute the status of a chain of enclosing calls, innermost first. Takes the parent rather than the
          * child, so it still works once the child has been erased from events_.
@@ -257,6 +260,7 @@ class DSLEngine {
         double start_time_;
         unsigned long tick_index_;
         double next_tick_time_;  // Not serialized: re-derived from start_time/time and period_ on (re)construction
+        size_t passed_over_reported_ = 0;  // Not serialized: the list of the handler starts again with the session
 
         mutable std::mutex mutex_;
 };

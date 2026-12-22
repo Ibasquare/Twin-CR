@@ -262,6 +262,7 @@
     }
   },
   "refusals": {
+    "pattern ddos": "The link from substation_4 to ARP_2 did not get the staggered change at 8 s: Pattern 'ddos' needs an element with a \"queue\" delay function",
     "pattern latency": "Pattern 'latency' needs an element with a \"queue\" delay function"
   },
   "replayed": [

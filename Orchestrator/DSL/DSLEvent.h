@@ -64,6 +64,17 @@ class DSLEvent : public std::enable_shared_from_this<DSLEvent> {
         const std::string& getRefusal() const { return refusal_; }
 
         /**
+         * Whether the event sent the staggered change that passed this element over: the commands of the event hold
+         * a change of the network with a stagger and with the element. No event does unless it holds commands.
+         */
+        virtual bool sentStaggeredChangeOf(const PassedOverElement&) const { return false; }
+        /** The element that the staggered change of the event passed over is added to what the event reports. */
+        void reportPassedOver(const PassedOverElement& passed) {
+            if (!refusal_.empty()) refusal_ += "; ";
+            refusal_ += passed.text;
+        }
+
+        /**
          * "Delete" semantics: a Ready event is removed outright by DSLEngine (not via this call);
          * an Ongoing event is marked Interrupted (retained) via this call. No-op if already interrupted/completed.
          */
@@ -114,6 +125,7 @@ class ActionEvent : public DSLEvent {
 
         double getExecutionTime() const { return execution_time_; }
         const std::vector<nlohmann::json>& getPayloads() const { return payloads_; }
+        bool sentStaggeredChangeOf(const PassedOverElement& passed) const override;
 
         /**
          * Applies every payload via ScenarioHandler::applyScenario(Mode::Execute) and marks Completed.
@@ -283,6 +295,7 @@ class ConditionalEvent : public DSLEvent {
          */
         const nlohmann::json& getConditionExpr() const { return condition_expr_; }
         const std::vector<nlohmann::json>& getActionPayloads() const { return action_payloads_; }
+        bool sentStaggeredChangeOf(const PassedOverElement& passed) const override;
         /**
          * The call triggered by the conditional, when it is a function call, else empty.
          * Eg. when load "01_1" output "P" > 200, isolate("01_1_breaker", "02_1");

@@ -768,7 +768,7 @@ For a network action, the model checks the whole statement again when it comes d
 
 A \texttt{when} trigger whose action cannot be applied ends the same way. A \texttt{when\_rearming} trigger loses that firing and no other: it arms again when its condition falls back, and gives the reason of the lost firing until a later one is applied.
 
-With \texttt{stagger}, the elements after the first one get the change later, when the statement is already completed. An element that the model refuses the change for when its turn comes is passed over: the orchestrator logs the element and the reason, the elements after it still get the change, and the simulation goes on.
+With \texttt{stagger}, the elements after the first one get the change later, when the statement is already completed. An element that the model refuses the change for when its turn comes is passed over. The elements that got the change before it keep it, since their patterns are already running, and the elements after it still get it. The event stays completed and reports the element and the reason where a refused event gives its reason; the orchestrator logs them, and the simulation goes on.
 
 \section{ANTLR Implementation}
 

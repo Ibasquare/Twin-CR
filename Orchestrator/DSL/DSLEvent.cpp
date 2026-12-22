@@ -91,7 +91,34 @@ std::optional<std::string> applyOrExplain(ScenarioHandlerInterface& scenario_han
     return std::nullopt;
 }
 
+/** Whether one of the commands is a staggered change of the network that names the element. */
+bool holdStaggeredChangeOf(const std::vector<nlohmann::json>& payloads, const PassedOverElement& passed) {
+    for (auto& payload : payloads) {
+        if (payload.value("command", std::string()) != "change_network_characteristics" || !payload.contains("stagger")) continue;
+        if (passed.is_link) {
+            if (!payload.contains("links")) continue;
+            for (auto& link : payload.at("links")) {
+                if (link.value("from", std::string()) == passed.name && link.value("to", std::string()) == passed.destination) return true;
+            }
+        } else if (payload.contains("nodes")) {
+            for (auto& node : payload.at("nodes")) {
+                if (node.is_string() && node.get<std::string>() == passed.name) return true;
+            }
+        }
+    }
+    return false;
+}
+
 }  // namespace
+
+bool ActionEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
+    // The change started when the event was applied: at its time, or at the tick that follows it
+    return status_ == DSLStatus::Completed && execution_time_ <= passed.started_at && holdStaggeredChangeOf(payloads_, passed);
+}
+
+bool ConditionalEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
+    return activation_count_ > 0 && holdStaggeredChangeOf(action_payloads_, passed);
+}
 
 void ActionEvent::execute(ScenarioHandlerInterface& scenario_handler) {
     if (status_ == DSLStatus::Interrupted) return;
