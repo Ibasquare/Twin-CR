@@ -42,7 +42,7 @@ struct HeldMessage {
     HeldMessage() = default;  // For deserialization
     HeldMessage(const InformationReceived& info, bool control_) :
         control(control_), id(info.id), value(info.value), time_sent(info.time_sent), destination(info.destination), path(info.path),
-        topic(info.topic), tase2_data(info.tase2_data), time_received(info.time_received) {}
+        topic(info.topic), tase2_data(info.tase2_data), time_received(info.time_received), mark(info.mark) {}
 
     bool control = false;  // a ControlReceived, else a MeasurementReceived
     std::string id;
@@ -54,10 +54,24 @@ struct HeldMessage {
     std::optional<tase2::Tase2Extension> tase2_data;
     double time_received = 0.0;  // when it reached the element while held; when it leaves once its time is given
     uint32_t hop = 0;            // where the element is on its path (NetworkGraph::carryOn)
+    uint8_t mark = 0;            // InformationReceived::mark
+
+    // The mark is written in the highest byte of the hop (a place on a path, below 2^24): a dump of messages without
+    // a mark is the one written before the mark existed, and such a dump is read with the mark at 0
+    static constexpr uint32_t kHopBits = 24;
 
     template<class Archive>
-    void serialize(Archive& ar) {
-        ar(control, id, value, time_sent, destination, path, topic, tase2_data, time_received, hop);
+    void save(Archive& ar) const {
+        const uint32_t hop_and_mark = (hop & ((uint32_t{1} << kHopBits) - 1)) | (static_cast<uint32_t>(mark) << kHopBits);
+        ar(control, id, value, time_sent, destination, path, topic, tase2_data, time_received, hop_and_mark);
+    }
+
+    template<class Archive>
+    void load(Archive& ar) {
+        uint32_t hop_and_mark = 0;
+        ar(control, id, value, time_sent, destination, path, topic, tase2_data, time_received, hop_and_mark);
+        hop = hop_and_mark & ((uint32_t{1} << kHopBits) - 1);
+        mark = static_cast<uint8_t>(hop_and_mark >> kHopBits);
     }
 };
 

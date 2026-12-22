@@ -282,6 +282,7 @@ void CommunicationElement::carryOn(HeldMessage& m) {
         info.path = std::move(m.path);
         info.topic = std::move(m.topic);
         info.tase2_data = std::move(m.tase2_data);
+        info.mark = m.mark;
     };
     static const std::string none;
     if (m.control) {
