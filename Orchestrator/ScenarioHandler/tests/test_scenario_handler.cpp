@@ -485,8 +485,8 @@ namespace {
 /**
  * What the model makes of a list of commands when nothing checks them first: each one is handed to the handler for
  * execution, as the commands of a file are once the file is accepted, and the session runs to 100 s. The message of
- * the command that fails at its time, or of the element that a staggered change had to pass over (the session then
- * runs to its end), or "" when all of them run.
+ * the command that the caller is refused, or of the element that a staggered change had to pass over, or of the
+ * command that was not applied at its time (the session then runs to its end), or "" when all of them run.
  */
 std::string failureInTheModel(const json& commands) {
     SessionDirectory directory;
@@ -498,7 +498,9 @@ std::string failureInTheModel(const json& commands) {
         return e.what();
     }
     const std::vector<PassedOverElement> passed_over = session.handler().passedOverByStaggeredChanges();
-    return passed_over.empty() ? "" : passed_over.front().text;
+    if (!passed_over.empty()) return passed_over.front().text;
+    const std::vector<std::string> not_applied = session.handler().changesNotApplied();
+    return not_applied.empty() ? "" : not_applied.front();
 }
 
 json changeOf(double t_start, const json& elements, const json& delay_function) {
@@ -985,6 +987,121 @@ TEST(LiveCommands, ARemovalSentForLaterWaitsForItsTime) {
     EXPECT_EQ(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").at("type"), "queue");
     session.run(25);
     EXPECT_TRUE(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").empty());
+}
+
+// --- Live commands that the model refuses by the time they are applied: nobody waits for an answer then ----------------
+
+namespace {
+
+const json kLatency = {{"type", "pattern"}, {"pattern", "latency"}, {"extra_delay", 0.2}, {"duration", 100}};
+
+json fixedDelayOn(const json& link) {
+    return {{"command", "change_network_characteristics"}, {"nodes", json::array()}, {"links", json::array({link})},
+            {"delay_function", {{"type", "fixed"}, {"delay", 0.1}}}};
+}
+
+}  // namespace
+
+TEST(LiveCommands, ACommandSentForLaterThatTheModelRefusesByThenChangesNothingAndTheSessionGoesOn) {
+    // A delay pattern is sent at 3 s for 20 s, on two links that have a queue: accepted. At 10 s the second link gets
+    // a fixed delay, so the model refuses the pattern for it at 20 s. Neither link gets the pattern, as for a command
+    // refused when it arrives, and the session runs to its end.
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(3);
+    const double received = session.now();
+    const json later = changeOf(20, {{"links", json::array({linkBetween("substation_1", "ARP_1"), linkBetween("substation_2", "ARP_1")})}}, kLatency);
+    ASSERT_EQ(session.sendLive(later).at("status"), "OK");
+    session.run(10);
+    ASSERT_EQ(session.sendLive(fixedDelayOn(linkBetween("substation_2", "ARP_1"))).at("status"), "OK");
+    session.run(15);
+    const json first_link = session.model().getLinkConfig("substation_1", "ARP_1");
+    const json second_link = session.model().getLinkConfig("substation_2", "ARP_1");
+    ASSERT_EQ(second_link.at("delay_function").at("type"), "fixed");
+
+    ASSERT_NO_THROW(session.run(60));
+
+    EXPECT_EQ(session.model().getLinkConfig("substation_1", "ARP_1"), first_link);
+    EXPECT_EQ(session.model().getLinkConfig("substation_2", "ARP_1"), second_link);
+    const std::vector<std::string> not_applied = session.handler().changesNotApplied();
+    ASSERT_EQ(not_applied.size(), 1u);
+    EXPECT_EQ(not_applied[0], "The change of the network received at " + std::to_string(static_cast<int>(received)) +
+                              " s was not applied at 20 s: the link from substation_2 to ARP_1 refuses it: "
+                              "Pattern 'latency' needs an element with a \"queue\" delay function");
+
+    // A command sent for later that the model still accepts at its time is applied as before
+    const json again = changeOf(70, {{"links", json::array({linkBetween("substation_1", "ARP_1")})}}, kLatency);
+    ASSERT_EQ(session.sendLive(again).at("status"), "OK");
+    session.run(80);
+    EXPECT_TRUE(contains(session.model().getLinkConfig("substation_1", "ARP_1").at("delay_function").dump(), "latency"));
+    EXPECT_EQ(session.handler().changesNotApplied().size(), 1u);
+}
+
+TEST(LiveCommands, ACommandThatAnotherOneOfTheSameInstantMakesWrongChangesNothingAndTheSessionGoesOn) {
+    // Two commands arrive while the simulation runs, before it takes its next step: a fixed delay on a link, then a
+    // delay pattern on that link and on another one. Each is checked when it arrives, against the link as it still
+    // is, and both are accepted. The simulation thread applies them in order: the pattern finds the link without its
+    // queue. It is not applied, on either link, and the session goes on.
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(3);
+    const json other_link = session.model().getLinkConfig("substation_1", "ARP_1");
+    ASSERT_EQ(session.sendLive(fixedDelayOn(linkBetween("substation_2", "ARP_1"))).at("status"), "OK");
+    json pattern = changeOf(0, {{"links", json::array({linkBetween("substation_1", "ARP_1"), linkBetween("substation_2", "ARP_1")})}}, kLatency);
+    pattern.erase("t_start");
+    ASSERT_EQ(session.sendLive(pattern).at("status"), "OK");
+
+    ASSERT_NO_THROW(session.run(60));
+
+    EXPECT_EQ(session.model().getLinkConfig("substation_2", "ARP_1").at("delay_function").at("type"), "fixed");
+    EXPECT_EQ(session.model().getLinkConfig("substation_1", "ARP_1"), other_link);
+    const std::vector<std::string> not_applied = session.handler().changesNotApplied();
+    ASSERT_EQ(not_applied.size(), 1u);
+    EXPECT_TRUE(contains(not_applied[0], "s: the link from substation_2 to ARP_1 refuses it: Pattern 'latency' needs")) << not_applied[0];
+}
+
+TEST(LiveCommands, TheFirstElementOfAStaggeredCommandThatAnotherOneMakesWrongIsPassedOver) {
+    // As above with a stagger: the first element of the staggered command gets its turn when the simulation thread
+    // takes the command. It is passed over, and the second link gets the pattern 10 s later.
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(3);
+    const double received = session.now();
+    ASSERT_EQ(session.sendLive(fixedDelayOn(linkBetween("substation_2", "ARP_1"))).at("status"), "OK");
+    json pattern = changeOf(0, {{"links", json::array({linkBetween("substation_2", "ARP_1"), linkBetween("substation_1", "ARP_1")})}}, kLatency);
+    pattern.erase("t_start");
+    pattern["stagger"] = 10;
+    ASSERT_EQ(session.sendLive(pattern).at("status"), "OK");
+
+    ASSERT_NO_THROW(session.run(60));
+
+    EXPECT_EQ(session.model().getLinkConfig("substation_2", "ARP_1").at("delay_function").at("type"), "fixed");
+    EXPECT_TRUE(contains(session.model().getLinkConfig("substation_1", "ARP_1").at("delay_function").dump(), "latency"));
+    const std::vector<PassedOverElement> passed_over = session.handler().passedOverByStaggeredChanges();
+    ASSERT_EQ(passed_over.size(), 1u);
+    EXPECT_EQ(passed_over[0].name, "substation_2");
+    EXPECT_EQ(passed_over[0].time, received);
+}
+
+TEST(StaggeredChange, AWindowThatIsOverAtTheTurnOfAnElementIsNotARefusal) {
+    // The model refuses a corruption function whose window is over when a command arrives, and puts it in place
+    // inactive when the command is applied later (ScenarioFile.ACheckThatDependsOnTheTimeOfApplicationStaysThere).
+    // The same holds for the later elements of a staggered change: the window is open when the command arrives and
+    // over at the turn of the second node, which gets the function, inactive, and is not passed over.
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    session.run(3);
+    const json staggered = {{"command", "change_network_characteristics"}, {"t_start", 5}, {"stagger", 20}, {"links", json::array()},
+                            {"nodes", json::array({"substation_1", "substation_2"})},
+                            {"corruption_functions", json::array({{{"type", "frozen"}, {"signals", json::array({"A"})}, {"start", 5}, {"duration", 10}}})}};
+    ASSERT_EQ(session.sendLive(staggered).at("status"), "OK");
+
+    ASSERT_NO_THROW(session.run(40));
+
+    EXPECT_TRUE(session.handler().passedOverByStaggeredChanges().empty());
+    const json state = session.model().getNodeState("substation_2");
+    ASSERT_TRUE(state.contains("corruption_functions")) << state.dump();
+    EXPECT_EQ(state.at("corruption_functions")[0].at("active"), false);
 }
 
 TEST(LiveCommands, WithBothStartTimesTheAbsoluteOneIsUsed) {

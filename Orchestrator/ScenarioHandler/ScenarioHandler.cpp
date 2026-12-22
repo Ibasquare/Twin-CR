@@ -549,16 +549,22 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                     return reply;
                 }
 
-                for (const auto& element : elements) {
-                    if (mode == Mode::Execute) {  // Schedule execution for t_start
-                        if (t_start <= Orchestrator::get().getCurrentTime()) {  // Ensures network characteristics are changed even if the orchestrator is paused
-                            changeElement(element, functions, mode);
-                        } else {
-                            Orchestrator::get().scheduleEvent(t_start, makeCallback<&ScenarioHandler::changeElement>(this, element, functions, mode));
-                        }
-                    } else {  // Mode::Validate -> Validate now
-                        changeElement(element, checked, mode);
-                    }
+                if (mode == Mode::Validate) {  // Validate now
+                    for (const auto& element : elements) changeElement(element, checked, mode);
+                    break;
+                }
+                const double now = Orchestrator::get().getCurrentTime();
+                if (t_start > now) {
+                    // Applied at its time by the simulation thread, long after the command is answered
+                    Orchestrator::get().scheduleEvent(t_start, makeCallback<&ScenarioHandler::applyAnsweredChange>(this, elements, functions, now));
+                } else if (handsOverToTheSimulationThread()) {
+                    // Applied by the simulation thread as an event at the current time. The model would hand each
+                    // element over the same way; handed over here, a refusal of the model at that point is caught.
+                    Orchestrator::get().scheduleEvent(now, makeCallback<&ScenarioHandler::applyAnsweredChange>(this, elements, functions, now));
+                } else {
+                    // The caller is the simulation thread, or the simulation is paused and processes no event: the
+                    // characteristics change now, and a refusal goes to the caller
+                    for (const auto& element : elements) changeElement(element, functions, mode);
                 }
                 break;
             }
@@ -656,6 +662,65 @@ void ScenarioHandler::changeElement(const scenario_file::Element& element, const
     else information_flow_model_.addCharacteristicsToNode(element.name, functions, mode);
 }
 
+namespace {
+
+/**
+ * What the model checks of the functions of a command just before they are applied, when nobody waits for an answer:
+ * the functions that an element can refuse because of what it has become since the command arrived (a delay pattern
+ * on a link that has lost its queue), without those that the command removes ({}).
+ * The corruption functions are left out. Their check asks more than their application: a window that is over is
+ * refused when a command arrives and put in place, inactive, when the command is applied. They also go to an element
+ * before the other functions, so one that the model refuses at that point leaves the element as it was.
+ */
+nlohmann::json functionsToCheckAgain(const nlohmann::json& functions) {
+    nlohmann::json checked = functions;
+    checked.erase("corruption_functions");
+    for (const char* function : {"delay_function", "drop_function"}) {
+        if (checked.contains(function) && checked[function].empty()) checked.erase(function);
+    }
+    return checked;
+}
+
+std::string nameOf(const scenario_file::Element& element) {
+    return element.is_link ? fmt::format("the link from {} to {}", element.name, element.destination) : fmt::format("the node {}", element.name);
+}
+
+}  // namespace
+
+void ScenarioHandler::applyAnsweredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double received_at) {
+    const scenario_file::Element* current = nullptr;
+    size_t changed = 0;
+    try {
+        // Checked on every element first: one that refuses leaves all of them as they are
+        const nlohmann::json checked = functionsToCheckAgain(functions);
+        for (const auto& element : elements) {
+            current = &element;
+            changeElement(element, checked, Mode::Validate);
+        }
+        for (const auto& element : elements) {
+            current = &element;
+            changeElement(element, functions, Mode::Execute);
+            changed++;
+        }
+    } catch (const std::exception& e) {
+        // The command was accepted when it arrived. An element has changed since (it has lost the queue that a delay
+        // pattern needs). Nobody waits for an answer at this point, so the refusal would end the simulation: the
+        // change is not applied, and the refusal is kept for whoever asks.
+        const double now = Orchestrator::get().getCurrentTime();
+        std::string text = fmt::format("The change of the network received at {} s was not applied at {} s: {} refuses it: {}",
+                                       received_at, now, current ? nameOf(*current) : "an element", e.what());
+        if (changed > 0) text += fmt::format(" ({} of its {} elements were changed before)", changed, elements.size());
+        spdlog::error("{}", text);
+        std::lock_guard<std::mutex> lock(staggered_mutex_);
+        not_applied_.push_back(std::move(text));
+    }
+}
+
+std::vector<std::string> ScenarioHandler::changesNotApplied() {
+    std::lock_guard<std::mutex> lock(staggered_mutex_);
+    return not_applied_;
+}
+
 bool ScenarioHandler::handsOverToTheSimulationThread() {
     return !Orchestrator::get().isMainThread() && !Orchestrator::get().isPaused();
 }
@@ -686,17 +751,19 @@ void ScenarioHandler::startStaggeredChange(const std::vector<scenario_file::Elem
     // another one, the clock could pass a time between its comparison and its scheduling, and the event would be
     // inserted behind it
     if (handsOverToTheSimulationThread()) {
-        Orchestrator::get().scheduleEvent(Orchestrator::get().getCurrentTime(), makeCallback<&ScenarioHandler::scheduleStaggeredChange>(this, id));
+        Orchestrator::get().scheduleEvent(Orchestrator::get().getCurrentTime(), makeCallback<&ScenarioHandler::scheduleStaggeredChange>(this, id, true));
     } else {
-        scheduleStaggeredChange(id);
+        scheduleStaggeredChange(id, false);
     }
 }
 
-void ScenarioHandler::scheduleStaggeredChange(uint64_t id) {
+void ScenarioHandler::scheduleStaggeredChange(uint64_t id, bool answered) {
     std::vector<scenario_file::Element> due;
     std::vector<double> later;
     std::shared_ptr<const nlohmann::json> functions;
     size_t first_later = 0;
+    double started_at = 0;
+    double stagger = 0;
     {
         std::lock_guard<std::mutex> lock(staggered_mutex_);
         auto it = staggered_.find(id);
@@ -709,11 +776,16 @@ void ScenarioHandler::scheduleStaggeredChange(uint64_t id) {
         due.assign(change.elements.begin() + static_cast<long>(change.applied), change.elements.begin() + static_cast<long>(first_later));
         for (size_t rank = first_later; rank < count; rank++) later.push_back(change.timeOf(rank));
         functions = change.functions;
+        started_at = change.t_start;
+        stagger = change.stagger;
         // The change is in progress before its first event can run
         change.applied = first_later;
         if (first_later == count) staggered_.erase(it);
     }
-    for (const auto& element : due) changeElement(element, *functions, Mode::Execute);
+    for (const auto& element : due) {
+        if (answered) changeOrPassOver(element, *functions, started_at, stagger);
+        else changeElement(element, *functions, Mode::Execute);
+    }
     for (size_t i = 0; i < later.size(); i++) {
         Orchestrator::get().scheduleEvent(later[i], makeCallback<&ScenarioHandler::applyStaggeredElement>(this, id, first_later + i));
     }
@@ -735,15 +807,15 @@ void ScenarioHandler::applyStaggeredElement(uint64_t id, size_t rank) {
         it->second.applied++;
         if (rank + 1 == it->second.elements.size()) staggered_.erase(it);
     }
+    changeOrPassOver(element, *functions, started_at, stagger);
+}
+
+void ScenarioHandler::changeOrPassOver(const scenario_file::Element& element, const nlohmann::json& functions, double started_at, double stagger) {
     try {
-        // Checked as a whole first, as when the command was received: the functions go to the element one after the
-        // other, so that without this check an element that refuses one of them would keep those given before it
-        nlohmann::json checked = *functions;
-        for (const char* function : {"delay_function", "drop_function"}) {
-            if (checked.contains(function) && checked[function].empty()) checked.erase(function);
-        }
-        changeElement(element, checked, Mode::Validate);
-        changeElement(element, *functions, Mode::Execute);
+        // Checked first: the functions go to the element one after the other, so that without this check an element
+        // that refuses one of them would keep those given before it
+        changeElement(element, functionsToCheckAgain(functions), Mode::Validate);
+        changeElement(element, functions, Mode::Execute);
     } catch (const std::exception& e) {
         // The command was checked on every element when it was received. This element has changed since (it has lost
         // the queue that a delay pattern needs). Nobody waits for an answer at this point, so the refusal would end

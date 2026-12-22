@@ -64,6 +64,14 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          */
         std::vector<PassedOverElement> passedOverByStaggeredChanges(size_t from = 0) override;
 
+        /**
+         * The changes of the network that were accepted when they arrived and that the model refused when they were
+         * applied, each as a sentence with the refusal: a command sent for a later time, or one that arrives while
+         * the simulation runs, is applied by the simulation thread, when nobody waits for an answer. Such a change
+         * is not applied, on any of its elements, and the simulation goes on; this list and the log hold it.
+         */
+        std::vector<std::string> changesNotApplied();
+
         std::vector<std::string> listNodes() override {
             return information_flow_model_.listNodes();
         }
@@ -128,6 +136,20 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         void changeElement(const scenario_file::Element& element, const nlohmann::json& functions, Mode mode);
 
         /**
+         * A change without a stagger that the simulation thread applies after the command was answered: at the time
+         * of the command, or at once for a command that arrived while the simulation runs. The model checks the
+         * functions again on every element, then applies them. If it refuses, no element is changed and the refusal
+         * is kept (changesNotApplied).
+         */
+        void applyAnsweredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double received_at);
+
+        /**
+         * One element of a staggered change gets the functions when nobody waits for an answer. An element that the
+         * model refuses them for gets none of them and is passed over (passedOverByStaggeredChanges).
+         */
+        void changeOrPassOver(const scenario_file::Element& element, const nlohmann::json& functions, double started_at, double stagger);
+
+        /**
          * True when the calling thread must leave a change to the simulation thread, as an event at the current time:
          * the rule of the information flow model (InformationFlowModel::mustHandOverToMainThread). A paused
          * simulation processes no event, so the caller acts then.
@@ -145,9 +167,11 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         /**
          * The elements of a registered staggered change whose time has come get the functions now, each of the others
          * gets an event at its time. Runs where the clock does not move meanwhile (see startStaggeredChange), so no
-         * event is scheduled before the clock.
+         * event is scheduled before the clock. 'answered' says that the command was answered before this runs, as an
+         * event: an element that the model refuses the functions for is then passed over, where the caller that
+         * still waits gets the refusal.
          */
-        void scheduleStaggeredChange(uint64_t id);
+        void scheduleStaggeredChange(uint64_t id, bool answered);
 
         /**
          * The element of rank 'rank' of a staggered change gets its functions, unless the change was stopped. An
@@ -188,6 +212,7 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         std::unordered_map<uint64_t, StaggeredChange> staggered_;
         uint64_t next_staggered_id_ = 0;
         std::vector<PassedOverElement> passed_over_;  // see passedOverByStaggeredChanges
+        std::vector<std::string> not_applied_;  // see changesNotApplied
 };
 
 #endif // SCENARIO_HANDLER_H

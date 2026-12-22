@@ -802,8 +802,8 @@ of rank k gets the functions at `t_start` + k × `stagger`. A `stagger` of 0 is 
 is refused. A command sent live after its `t_start` gives the functions at once to the elements whose time has
 come, and to the others at their times.
 
-The command is checked on all its elements when it is received. An element after the first one can have changed by
-the time its turn comes: it has lost the queue that a delay pattern needs, for example. The model then refuses the
+The command is checked on all its elements when it is received. An element can have changed by the time its turn
+comes: it has lost the queue that a delay pattern needs, for example. The model then refuses the
 functions for it, and the element is passed over: it gets none of the functions of the command, the orchestrator logs
 the element and the refusal, the elements before it keep the functions, the elements after it still get them, and the
 simulation goes on. A DSL statement that sent the command reports the element and the refusal on its event.
@@ -1124,6 +1124,20 @@ longitude from left to right and latitude from bottom to top.
 
 A command sent live is checked when it is received: a wrong one is refused in its reply and changes nothing, at once
 or at its `t_start`. A function that the command removes (`{}`) is removed at the time of the command.
+
+A command that was accepted is applied after its reply: at its `t_start`, or as the next step of the simulation when it
+arrives while the simulation runs. An element can have changed in between: another command has taken away the queue
+that a delay pattern needs, for example. The model then refuses the functions, and the simulation goes on without
+them. A command without a `stagger` is not applied, on any of its elements, and the orchestrator logs it with the
+element and the refusal:
+
+```
+The change of the network received at 3 s was not applied at 20 s: the link from substation_2 to ARP_1 refuses it:
+Pattern 'latency' needs an element with a "queue" delay function
+```
+
+A command with a `stagger` passes the element over (section 7.2). A corruption function whose window is over by the
+time the command is applied is not a refusal: it is put in place and stays inactive.
 
 A scenario file is checked in full when the session starts, before its first command is applied. The check refuses
 only what the session would fail on: a file that would run is never refused, and where the check cannot tell, it
