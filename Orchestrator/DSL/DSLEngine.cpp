@@ -807,7 +807,8 @@ void DSLEngine::applyDuePointActions(double now) {
         auto* action = dynamic_cast<ActionEvent*>(events_.at(id).get());
         if (!action) continue;
         action->execute(scenario_handler_);
-        replay_logger_.logLine(action->describe());
+        // The replay holds what was applied: not an action that the model refused when it came due
+        if (action->getStatus() == DSLStatus::Completed) replay_logger_.logLine(action->describe());
         propagateStatusToParents(id);
     }
 }

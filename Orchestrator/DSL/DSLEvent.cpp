@@ -42,8 +42,17 @@ void assertUntimedPayload(const nlohmann::json& payload) {
 
 void ActionEvent::execute(ScenarioHandlerInterface& scenario_handler) {
     if (status_ == DSLStatus::Interrupted) return;
-    for (auto& payload : payloads_) {
-        scenario_handler.applyScenario(payload, Mode::Execute);
+    try {
+        for (auto& payload : payloads_) {
+            scenario_handler.applyScenario(payload, Mode::Execute);
+        }
+    } catch (const std::exception& e) {
+        // The statement was checked when it was loaded, against the state of that moment. What it acts on has changed
+        // since (a link that has lost its queue refuses a delay pattern): the event ends as interrupted, so that what
+        // waits for its tag does not start, and the simulation goes on.
+        spdlog::error("DSL event {} is refused when it comes due and is not applied: {} (statement: {})", id_, e.what(), dsl_text_);
+        status_ = DSLStatus::Interrupted;
+        return;
     }
     status_ = DSLStatus::Completed;
 }
@@ -172,8 +181,15 @@ bool ConditionalEvent::evaluate(ScenarioHandlerInterface& scenario_handler, bool
     switch (rearm_state_) {
         case RearmState::Armed:
             if (condition_is_true) {
-                for (auto& payload : action_payloads_) {
-                    scenario_handler.applyScenario(payload, Mode::Execute);
+                try {
+                    for (auto& payload : action_payloads_) {
+                        scenario_handler.applyScenario(payload, Mode::Execute);
+                    }
+                } catch (const std::exception& e) {
+                    // As for an action that comes due: what the action acts on has changed since the statement was checked
+                    spdlog::error("DSL trigger {} fired but its action is refused and is not applied: {} (statement: {})", id_, e.what(), dsl_text_);
+                    status_ = DSLStatus::Interrupted;
+                    return false;
                 }
                 activation_count_++;
                 rearm_state_ = RearmState::Disarmed;

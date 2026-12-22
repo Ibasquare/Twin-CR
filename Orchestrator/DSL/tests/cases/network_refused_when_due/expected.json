@@ -1,0 +1,43 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "delay": 0.1,
+          "type": "fixed"
+        },
+        "links": [
+          {
+            "from": "ARP_1",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 5,
+          "pattern": "node_failure",
+          "type": "pattern"
+        },
+        "links": [],
+        "nodes": [
+          "ARP_2"
+        ]
+      },
+      "t": 8.0
+    }
+  ],
+  "statuses": {
+    "delay fixed": "completed",
+    "node \"ARP_1\"": "ready",
+    "node \"ARP_2\"": "completed",
+    "pattern latency": "interrupted",
+    "pattern stall": "interrupted"
+  }
+}
