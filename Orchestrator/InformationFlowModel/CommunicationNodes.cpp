@@ -64,9 +64,11 @@ bool CommunicationNode::apply(ControlReceived& info) {
 }
 
 void CommunicationNode::publishIntermediaryMeasurement(const MeasurementReceived& info) {
+    if (info.id == ifm::MessageInjection::kFillerId) return;  // a filler message (MessageInjection.h) is never published
     Broker::get().publishIntermediaryMeasurement(info, name_);
 }
 
 void CommunicationNode::publishIntermediaryControl(const ControlReceived& info) {
+    if (info.id == ifm::MessageInjection::kFillerId) return;  // a filler message (MessageInjection.h) is never published
     Broker::get().publishIntermediaryControl(info, name_);
 }

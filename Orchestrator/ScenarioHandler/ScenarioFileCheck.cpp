@@ -219,7 +219,14 @@ bool NetworkChangeCheck::change(const Element& element, const nlohmann::json& co
                 if (corruption.empty()) continue;
                 description = &corruption;
                 // Built as at the time of the command, where a window that is already over is accepted and stays inactive
-                ifm::CorruptionFunctionRegistry::get().create(corruption, ifm::FunctionContext{0, time});
+                ifm::FunctionContext context{0, time};
+                context.link = element.is_link;
+                const auto function = ifm::CorruptionFunctionRegistry::get().create(corruption, context);
+                // Messages injected at a node need a path from it (MessageInjection.h)
+                if (const auto* injection = dynamic_cast<const ifm::MessageInjection*>(function.get())) {
+                    if (element.is_link) throw std::invalid_argument("messages are injected at a node, as a contingency pattern: send it to a node");
+                    model_.checkInjection(element.name, injection->destination());
+                }
             }
         }
     } catch (const nlohmann::detail::exception& e) {

@@ -123,6 +123,15 @@ class InformationFlowModel {
             return network_graph_->getNodeConfig(node_name);
         }
 
+        /**
+         * Throws std::invalid_argument, with what to write instead, when messages injected at the node 'node' have no
+         * path to the node 'destination' (NetworkGraph::injectionPath): for the check of a scenario file.
+         */
+        void checkInjection(const std::string& node, const std::string& destination) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            network_graph_->injectionPath(node, destination);
+        }
+
         nlohmann::json getNodeState(const std::string& node_name) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getNodeState(node_name);

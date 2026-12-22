@@ -28,8 +28,10 @@ co-simulation of power systems.
  */
 namespace message_mark {
 inline constexpr uint8_t kNonCredible = 1;   // a non-credible message: its protection fails where it is verified
-inline constexpr uint8_t kForged = 2;        // reserved: a message injected into the network
+inline constexpr uint8_t kForged = 2;        // a message injected at a node (MessageInjection.h)
 inline constexpr uint8_t kFlagged = 4;       // flagged invalid by an integrity check (kept to the destination)
+inline constexpr uint8_t kFiller = 8;        // with kForged: a filler message, never delivered, recorded or published
+inline constexpr uint8_t kHeld = 16;         // with kForged: an element holds it, and its path goes on later (not kept)
 inline constexpr uint8_t kLostInReset = 64;  // with kLost: lost by the reset of a session that a check ended
 inline constexpr uint8_t kLost = 128;        // a corruption function lost it at its element: it goes no further
 }  // namespace message_mark

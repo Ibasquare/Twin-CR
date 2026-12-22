@@ -169,6 +169,38 @@ class NetworkGraph {
         void recordLost(const InformationReceived& info, uint8_t mark, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link);
 
         /**
+         * The path of the messages injected at the node 'node' (MessageInjection.h) to the node named 'destination'.
+         * Throws std::invalid_argument, with what to write instead, when there is none: an unknown destination, the
+         * node itself, no route, or a route through a node that forwards its messages to a co-simulated network.
+         */
+        std::vector<graaf::vertex_id_t> injectionPath(graaf::vertex_id_t node, const std::string& destination);
+        std::vector<graaf::vertex_id_t> injectionPath(const std::string& node, const std::string& destination) {
+            const auto it = node_name_to_id_.find(node);
+            if (it == node_name_to_id_.end()) throw std::invalid_argument(node + " not in network graph");
+            return injectionPath(it->second, destination);
+        }
+
+        /**
+         * Sends 'message' (MessageInjection::Message) at 'now' on 'path' to 'destination', with the mark 'mark' (and
+         * message_mark::kFiller for a filler message), as the message in progress (message_mark::PathScope): the
+         * elements of the path from its first node (propagate()), the end of the path (pathEnded()), and its delivery at
+         * its time_received unless an element loses or holds it or it is a filler message. Before, the elements of the
+         * path are told that an injected message crosses them (CommunicationElement::injectedMessageArrives). The fields
+         * of 'message' are moved.
+         */
+        void inject(ifm::MessageInjection::Message& message, const std::vector<graaf::vertex_id_t>& path, const std::string& destination,
+                    uint8_t mark, double now);
+
+        /** A message injected at a node, held by an element, that the element loses when it would let it go. */
+        void injectedHeldLost(const HeldMessage& message);
+
+        /**
+         * When an injected message is sent, the delay functions of the elements of its path, and of their backups, see
+         * the messages one by one for this time at least (DelayFunction::simulateUntil); the next one renews it.
+         */
+        static constexpr double kInjectedSimulatedFor = 1.0;
+
+        /**
          * Called with each marked message that is delivered, and its mark, after the record (for tests and tools that
          * follow messages one by one; not dumped). Empty: nothing is called.
          */
@@ -340,6 +372,12 @@ class NetworkGraph {
 
         [[gnu::cold, gnu::noinline]] void endMarkedPath(const InformationReceived& info, bool lost);
         std::function<void(const InformationReceived&, uint8_t)> marked_delivery_observer_;
+
+        /** What became of an injected message whose path ends: told to the contingency that sent it, on its first node. */
+        [[gnu::cold, gnu::noinline]] void injectedPathEnded(const InformationReceived& info, uint8_t mark, bool lost);
+
+        template <class T>
+        void injectAs(T& info, uint8_t mark, double now);
 
         void addCommunicationNodeToGraph(std::string name, std::string type);
         void addCommunicationLinkToGraph(std::string source, std::string destination, std::string channel_type);

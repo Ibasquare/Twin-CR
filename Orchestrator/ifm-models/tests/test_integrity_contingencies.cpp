@@ -330,7 +330,7 @@ TEST(IntegrityPattern, TheWindowOfAPatternIsAlwaysCountedFromTheCommand) {
 
 TEST(IntegrityPattern, AWrongPatternIsRefusedWithWhatToWrite) {
     expectRefused({{"type", "pattern"}}, "\"pattern\" name");
-    expectRefused(pattern("melted_values"), "falsified_values, frozen_values, replayed_values, sensor_drift, noisy_values, wrong_states, bad_quality, clear");
+    expectRefused(pattern("melted_values"), "falsified_values, frozen_values, replayed_values, sensor_drift, noisy_values, wrong_states, bad_quality, forged_messages, clear");
     // A pattern of another function is sent under its own key
     expectRefused(pattern("failure"), "send it as \"drop_function\"");
     expectRefused(pattern("packet_loss", {{"rate", 0.1}}), "send it as \"drop_function\"");

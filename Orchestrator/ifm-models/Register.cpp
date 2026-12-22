@@ -18,6 +18,7 @@ co-simulation of power systems.
  */
 
 #include "ContingencyPatterns.h"
+#include "ForgedMessages.h"
 #include "FunctionRegistry.h"
 #include "IntegrityCheck.h"
 #include "IntegrityFunctions.h"
@@ -190,6 +191,8 @@ IFM_REGISTER_INTEGRITY_FUNCTION("quality");
 // over its own corruption functions. For "clear" the element ends its contingencies and keeps nothing: the description
 // is checked here and a function without effect is returned.
 IFM_REGISTER_CORRUPTION_FUNCTION("pattern", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
+    // Messages injected at the node (ForgedMessages.h, ForgedMessages.cpp): the node sends them
+    if (config.is_object() && config.contains("pattern") && config.at("pattern") == "forged_messages") return ifm::ForgedMessages::fromJson(config, context);
     const ifm::IntegrityPattern pattern = ifm::expandIntegrityPattern(config, context.now);
     if (pattern.clear) return std::make_shared<NoCorruption>(context.seed, 0.0);
     return ifm::IntegrityFunction::fromJson(pattern.function, context.seed, context.now, context.validate_only, "Pattern '" + pattern.name + "'");

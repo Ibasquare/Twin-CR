@@ -41,8 +41,9 @@ co-simulation of power systems.
  *   flagged          non-credible messages delivered with the validity invalid by an integrity check;
  *   delivered        non-credible messages delivered to their destination, flagged ones included;
  *   lost_in_reset    messages lost in the reset of a session that an integrity check ended;
- *   forged_rejected, forged_delivered: the same for injected messages (message_mark::kForged), which the model does not
- *                    make yet.
+ *   forged_rejected, forged_delivered: the same for messages injected at a node (message_mark::kForged, the integrity
+ *                    contingency "forged_messages" with a list of messages; its filler messages are never recorded),
+ *                    whatever their credibility; a non-credible one is counted under rejected or delivered as well.
  * A message without a mark never touches the record. A pair is kept from the first message recorded for it; when
  * kMaxPairs pairs are kept, the messages of a new pair are counted under "overflow" only. The record is part of the
  * dump of the network graph.

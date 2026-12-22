@@ -405,6 +405,21 @@ TEST(ScenarioFile, AWrongFunctionIsRefusedAtLoadWithTheMessageOfItsCheck) {
     EXPECT_TRUE(contains(refusal, "is refused for node 'ARP_1': Pattern 'packet_loss'")) << refusal;
 }
 
+// Forged messages (ForgedMessages.h) need a path from their node: the check of the file follows the network
+TEST(ScenarioFile, ForgedMessagesWithoutAPathAreRefusedAtLoad) {
+    EXPECT_EQ(refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+            "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 100, "duration": 10}]})"})), "");
+    std::string refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+            "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADDA", "rate": 100}]})"}));
+    EXPECT_TRUE(contains(refusal, "is refused for node 'substation_1': the destination 'SCADDA' of the messages injected at substation_1 is not a node of the network")) << refusal;
+    refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "substation_1", "to": "ARP_1"}],
+            "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 100}]})"}));
+    EXPECT_TRUE(contains(refusal, "is refused for link 'substation_1' to 'ARP_1': Pattern 'forged_messages': the messages leave from a node")) << refusal;
+}
+
 TEST(ScenarioFile, AnElementThatDoesNotExistIsRefusedAtLoad) {
     EXPECT_EQ(refusalAtLoad(fileOf({kValidCommand,
                   R"({"t_start": 500, "command": "change_network_characteristics", "nodes": ["ARP_1", "ARP_7"], "links": [],

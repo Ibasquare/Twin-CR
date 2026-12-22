@@ -66,7 +66,7 @@ struct IntegrityPattern {
 
 namespace integrity_patterns {
 
-inline constexpr const char* kNames = "falsified_values, frozen_values, replayed_values, sensor_drift, noisy_values, wrong_states, bad_quality, clear";
+inline constexpr const char* kNames = "falsified_values, frozen_values, replayed_values, sensor_drift, noisy_values, wrong_states, bad_quality, forged_messages, clear";
 inline constexpr std::initializer_list<const char*> kSelectionKeys = {"signals", "topics", "kinds", "share", "selection_seed", "max_signals"};
 inline constexpr std::initializer_list<const char*> kCredibilityKeys = {"credibility", "plausibility"};
 

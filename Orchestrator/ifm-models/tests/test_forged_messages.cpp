@@ -1,0 +1,654 @@
+/*
+Copyright (c) 2026, RTE (https://www.rte-france.com)
+See AUTHORS.md
+SPDX-License-Identifier: MPL-2.0
+This file is part of Twin-CR, a platform for real-time cyber-physical
+co-simulation of power systems.
+*/
+
+// Tests of the integrity contingency "forged_messages" (ForgedMessages.h): messages injected at a node of a network,
+// which cross the elements of their path from that node on, under the event loop of the orchestrator. The registry,
+// the models and the core library are linked in.
+
+#include "CommunicationElements.h"
+#include "CommunicationLinks.h"
+#include "ForgedMessages.h"
+#include "FunctionRegistry.h"
+#include "Information.h"
+#include "IntegrityRecord.h"
+#include "NetworkGraph.h"
+#include "Orchestrator.h"
+#include "Tase2.h"
+
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+#include <ser20/archives/binary.hpp>
+#include <toml++/toml.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using json = nlohmann::json;
+namespace mark = message_mark;
+
+namespace {
+
+void nothing() {}
+
+json pattern(const std::string& name, json parameters = json::object()) {
+    json p = {{"type", "pattern"}, {"pattern", name}};
+    p.update(parameters);
+    return p;
+}
+
+json forged(json parameters) {
+    json p = pattern("forged_messages", {{"destination", "SCADA"}});
+    p.update(parameters);
+    return p;
+}
+
+const json kDropCheck = {{"type", "integrity_check"}, {"action", "drop"}};
+
+// 10 ms per message, a buffer of 1.005 s of work (100 messages)
+json queue(json extra = json::object()) {
+    json q = {{"type", "queue"}, {"link_rate_bps", 48000}, {"message_size_bytes", 60}, {"max_backlog_seconds", 1.005}};
+    q.update(extra);
+    return q;
+}
+
+// RTU_1 and RTU_2 send to the SCADA through the gateway GW. The link RTU_1 -> GW is a queue (A), the link
+// RTU_2 -> GW delays by 50 ms, the link GW -> SCADA is a queue (B).
+json network(json a = queue(), json b = queue()) {
+    return {
+        {"links",
+         {{{"from", "RTU_1"}, {"fromtype", "FIELD_A"}, {"to", "GW"}, {"totype", "GW"}},
+          {{"from", "RTU_2"}, {"fromtype", "FIELD_B"}, {"to", "GW"}, {"totype", "GW"}},
+          {{"from", "GW"}, {"fromtype", "GW"}, {"to", "SCADA"}, {"totype", "SCADA"}}}},
+        {"links_characteristics_by_link_type",
+         {{{"fromtype", "FIELD_A"}, {"totype", "GW"}, {"delay_function", a}},
+          {{"fromtype", "FIELD_B"}, {"totype", "GW"}, {"delay_function", {{"type", "fixed"}, {"delay", 0.05}}}},
+          {{"fromtype", "GW"}, {"totype", "SCADA"}, {"delay_function", b}}}},
+    };
+}
+
+struct Delivery {
+    std::string id;
+    std::string topic;
+    double value;
+    double time_sent;
+    double time_received;
+    uint8_t mark;
+    int validity;  // -1: no TASE.2 data
+    bool control;
+    int type = -1;  // the TASE.2 signalisation type; -1: no TASE.2 data
+
+    bool operator==(const Delivery&) const = default;
+};
+
+// The network above, its messages carried as the information flow model carries them (see test_integrity_check.cpp)
+class Forged : public ::testing::Test {
+    protected:
+        void SetUp() override {
+            const auto* test = ::testing::UnitTest::GetInstance()->current_test_info();
+            dir_ = std::filesystem::temp_directory_path() / ("ifm_forged_" + std::to_string(getpid()) + "_" + test->name());
+            std::filesystem::create_directories(dir_);
+            spdlog::set_level(spdlog::level::warn);
+            build(network());
+        }
+
+        void build(const json& config, std::optional<json> cycosim = std::nullopt) {
+            std::ofstream(dir_ / "cyber_config.json") << config.dump();
+            start(0.0);
+            graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", cycosim, 20261222);
+            observe();
+        }
+
+        void observe() {
+            graph_->setMarkedDeliveryObserver([this](const InformationReceived& info, uint8_t m) { delivered_marks_[{info.id, info.time_received}] = m; });
+        }
+
+        void TearDown() override {
+            graph_.reset();
+            std::filesystem::remove_all(dir_);
+        }
+
+        void start(double t) {
+            Orchestrator::create(dir_, toml::parse("[master]\nperiod = 1e7\nspeedup = 1e9\n"), t, 1e7, "ifm_forged_test");
+            Orchestrator::get().subscribe<MeasurementSent>([this](const MeasurementSent& sent) { carry<MeasurementReceived>(sent); });
+            Orchestrator::get().subscribe<ControlSent>([this](const ControlSent& sent) { carry<ControlReceived>(sent); });
+            Orchestrator::get().subscribe<MeasurementReceived>([this](const MeasurementReceived& m) { record(m, false); });
+            Orchestrator::get().subscribe<ControlReceived>([this](const ControlReceived& c) { record(c, true); });
+        }
+
+        template <class Received, class Sent>
+        void carry(const Sent& sent) {
+            Received received(sent, now());
+            const bool lost = graph_->propagate<NetworkGraph::From::kStart>(received);
+            graph_->pathEnded(received, lost);
+            if (lost) return;
+            const double time = received.time_received;
+            Orchestrator::get().emitLater(std::move(received), time);
+        }
+
+        void record(const InformationReceived& info, bool control) {
+            uint8_t m = 0;
+            if (auto it = delivered_marks_.find({info.id, info.time_received}); it != delivered_marks_.end()) {
+                m = it->second;
+                delivered_marks_.erase(it);
+            }
+            delivered_.push_back({info.id, info.topic, info.value.to_double(), info.time_sent, info.time_received, m,
+                                  info.tase2_data ? info.tase2_data->validity : -1, control,
+                                  info.tase2_data ? static_cast<int>(info.tase2_data->signalisation_type) : -1});
+        }
+
+        void at(double t) {
+            Orchestrator::get().scheduleEvent(t, makeCallback<&nothing>());
+            Orchestrator::get().run(t);
+            ASSERT_EQ(Orchestrator::get().getCurrentTime(), t);
+        }
+
+        double now() const { return Orchestrator::get().getCurrentTime(); }
+
+        void send(const std::string& rtu, const std::string& id, double value) {
+            Orchestrator::get().emit(MeasurementSent(id, Value(value), now(), "SCADA", graph_->getPath(rtu, "SCADA"), rtu, std::nullopt));
+        }
+
+        // RTU_1 and RTU_2 each send one measurement every 0.1 s, from 'from' to 'to' (excluded), as times go by
+        void traffic(double from, double to) {
+            for (int k = 0; from + 0.1 * k < to - 1e-9; k++) {
+                at(from + 0.1 * k);
+                send("RTU_1", "R1_" + std::to_string(k), k);
+                send("RTU_2", "R2_" + std::to_string(k), k);
+            }
+        }
+
+        void linkCommand(const std::string& from, const std::string& to, const json& characteristics) {
+            graph_->addCharacteristicsToLink(from, to, characteristics, Mode::Validate);
+            graph_->addCharacteristicsToLink(from, to, characteristics, Mode::Execute);
+        }
+
+        void nodeCommand(const std::string& name, const json& characteristics) {
+            graph_->addCharacteristicsToNode(name, characteristics, Mode::Validate);
+            graph_->addCharacteristicsToNode(name, characteristics, Mode::Execute);
+        }
+
+        void inject(const std::string& name, const json& contingency) { nodeCommand(name, {{"corruption_functions", json::array({contingency})}}); }
+
+        // The refusal of a command on a node, as the command check gives it; "" when it is accepted
+        std::string nodeRefusal(const std::string& name, const json& contingency) {
+            try {
+                graph_->addCharacteristicsToNode(name, {{"corruption_functions", json::array({contingency})}}, Mode::Validate);
+            } catch (const std::exception& e) {
+                return e.what();
+            }
+            return "";
+        }
+
+        std::string linkRefusal(const std::string& from, const std::string& to, const json& contingency) {
+            try {
+                graph_->addCharacteristicsToLink(from, to, {{"corruption_functions", json::array({contingency})}}, Mode::Validate);
+            } catch (const std::exception& e) {
+                return e.what();
+            }
+            return "";
+        }
+
+        json contingencies(const std::string& name) { return graph_->getNodeState(name).value("integrity_contingencies", json::array()); }
+        json contingency(const std::string& name, size_t i = 0) { return contingencies(name).at(i); }
+        json linkState(const std::string& from, const std::string& to) { return graph_->getLinkState(from, to); }
+        uint64_t served(const std::string& from, const std::string& to) { return linkState(from, to).at("delay_function").at("served").get<uint64_t>(); }
+
+        std::string dump() {
+            std::ostringstream os(std::ios::binary);
+            {
+                ser20::BinaryOutputArchive ar(os);
+                ar(*graph_);
+            }
+            return os.str();
+        }
+
+        void restore(const std::string& data, double t) {
+            start(t);
+            graph_ = std::make_unique<NetworkGraph>();
+            std::istringstream is(data, std::ios::binary);
+            ser20::BinaryInputArchive ar(is);
+            ar(*graph_);
+            observe();
+        }
+
+        std::vector<Delivery> received() {
+            std::vector<Delivery> all = std::move(delivered_);
+            delivered_.clear();
+            return all;
+        }
+
+        static std::vector<Delivery> from(const std::vector<Delivery>& all, const std::string& prefix) {
+            std::vector<Delivery> some;
+            for (const auto& d : all)
+                if (d.id.rfind(prefix, 0) == 0) some.push_back(d);
+            return some;
+        }
+
+        std::filesystem::path dir_;
+        std::unique_ptr<NetworkGraph> graph_;
+        std::map<std::pair<std::string, double>, uint8_t> delivered_marks_;
+        std::vector<Delivery> delivered_;
+};
+
+uint64_t counter(const json& state, const std::string& key) { return state.at(key).get<uint64_t>(); }
+
+}  // namespace
+
+// --- The description ------------------------------------------------------------------------------------------------
+
+TEST_F(Forged, TheDescriptionIsCheckedWhenTheCommandIsChecked) {
+    const auto refused = [this](const json& contingency, const std::string& part) {
+        const std::string refusal = nodeRefusal("RTU_1", contingency);
+        EXPECT_NE(refusal.find(part), std::string::npos) << contingency.dump() << " -> " << refusal;
+    };
+    EXPECT_EQ(nodeRefusal("RTU_1", forged({{"rate", 100}})), "");
+    EXPECT_EQ(nodeRefusal("RTU_1", forged({{"rate", ifm::ForgedMessages::kMaxRate}, {"credibility", "credible"}, {"delay", 1}, {"duration", 2}})), "");
+    refused(pattern("forged_messages", {{"rate", 100}}), "give 'destination'");
+    refused(forged({{"destination", "NOWHERE"}, {"rate", 100}}), "NOWHERE");
+    refused(forged({{"destination", "RTU_1"}, {"rate", 100}}), "itself");
+    refused(forged({{"destination", 3}, {"rate", 100}}), "'destination' must be the name of a node");
+    refused(forged(json::object()), "give 'rate'");
+    refused(forged({{"rate", 0}}), "'rate' must be");
+    refused(forged({{"rate", -1}}), "'rate' must be");
+    refused(forged({{"rate", ifm::ForgedMessages::kMaxRate + 1}}), "ddos");
+    refused(forged({{"rate", "fast"}}), "'rate' must be");
+    refused(forged({{"rate", 100}, {"credibility", "maybe"}}), "'credibility'");
+    refused(forged({{"rate", 100}, {"plausibility", {{"rel_tolerance", 0.1}}}}), "unknown parameter 'plausibility'");
+    refused(forged({{"rate", 100}, {"signals", {"A"}}}), "unknown parameter 'signals'");
+    refused(forged({{"rate", 100}, {"duration", 0}}), "'duration' must be positive");
+    refused(forged({{"rate", 100}, {"messages", json::array()}}), "'messages'");
+    refused(forged({{"rate", 100}, {"messages", "A"}}), "'messages'");
+    refused(forged({{"rate", 100}, {"messages", {{{"topic", "t"}, {"value", 1}}}}}), "'id'");
+    refused(forged({{"rate", 100}, {"messages", {{{"id", "A"}, {"value", 1}}}}}), "'topic'");
+    refused(forged({{"rate", 100}, {"messages", {{{"id", "A"}, {"topic", "t"}}}}}), "'value'");
+    refused(forged({{"rate", 100}, {"messages", {{{"id", "A"}, {"topic", "t"}, {"value", "high"}}}}}), "'value'");
+    refused(forged({{"rate", 100}, {"messages", {{{"id", "A"}, {"topic", "t"}, {"value", 1}, {"kind", "state"}}}}}), "'kind'");
+    refused(forged({{"rate", 100}, {"messages", {{{"id", "A"}, {"topic", "t"}, {"value", 1}, {"validity", "bad"}}}}}), "'validity'");
+    refused(forged({{"rate", 100}, {"messages", {{{"id", "A"}, {"topic", "t"}, {"value", 1}, {"colour", "red"}}}}}), "unknown key 'colour'");
+    refused(forged({{"rate", 100}, {"messages", {{{"id", std::string(128, 'x')}, {"topic", "t"}, {"value", 1}}}}}), "127");
+    refused(forged({{"rate", 100}, {"messages", {{{"id", ifm::ForgedMessages::kFillerId}, {"topic", "t"}, {"value", 1}}}}}), "filler");
+    refused(forged({{"rate", 100}, {"messages", json::array({{{"id", "A"}, {"topic", "t"}, {"value", 1}}})}, {"duration", -1}}), "'duration' must be positive");
+    json many = json::array();
+    for (size_t i = 0; i <= ifm::ForgedMessages::kMaxListed; i++) many.push_back({{"id", "A"}, {"topic", "t"}, {"value", 1}});
+    refused(forged({{"rate", 100}, {"messages", many}}), "1 to 1000 messages");
+    many.erase(many.begin());
+    EXPECT_EQ(nodeRefusal("RTU_1", forged({{"rate", 100}, {"messages", many}})), "");
+    // On a link: the messages leave from a node
+    const std::string on_link = linkRefusal("RTU_1", "GW", forged({{"rate", 100}}));
+    EXPECT_NE(on_link.find("node"), std::string::npos) << on_link;
+    // The refused command changes nothing
+    EXPECT_TRUE(contingencies("RTU_1").empty());
+}
+
+// A node that forwards its messages to a co-simulated network is outside the model: a path through it is refused
+TEST_F(Forged, APathThroughACoSimulatedNodeIsRefused) {
+    build(network(), json{{"cycosim_nodes", {"GW"}}});
+    const std::string refusal = nodeRefusal("RTU_1", forged({{"rate", 100}}));
+    EXPECT_NE(refusal.find("GW"), std::string::npos) << refusal;
+    EXPECT_NE(refusal.find("co-simulated"), std::string::npos) << refusal;
+}
+
+// --- How many messages, and when ------------------------------------------------------------------------------------
+
+// The k-th message is sent at from + k / rate while it is before the end of the window: rate x duration messages
+TEST_F(Forged, RateTimesDurationMessagesAreSentAtFromPlusKOverRate) {
+    struct Case {
+        double rate, delay, duration;
+        uint64_t expected;
+    };
+    for (const Case c : {Case{1, 0.25, 3.5, 4}, Case{7.5, 0.1, 2, 15}, Case{2000, 0, 0.5, 1000}}) {
+        SCOPED_TRACE(c.rate);
+        build(network(queue({{"max_backlog_seconds", 100.0}}), queue({{"max_backlog_seconds", 100.0}})));
+        // A check that counts what crosses the node where the messages start
+        nodeCommand("RTU_1", {{"corruption_functions", json::array({{{"type", "integrity_check"}, {"action", "count"}}})}});
+        at(10.0);
+        inject("RTU_1", forged({{"rate", c.rate}, {"delay", c.delay}, {"duration", c.duration}, {"credibility", "credible"},
+                                {"messages", {{{"id", "F"}, {"topic", "substation_1"}, {"value", 1.5}}}}}));
+        at(10.0 + c.delay + c.duration + 30.0);
+        const auto got = received();
+        ASSERT_EQ(got.size(), c.expected);
+        const double from = 10.0 + c.delay;
+        for (size_t k = 0; k < got.size(); k++) {
+            EXPECT_EQ(got[k].time_sent, from + static_cast<double>(k) / c.rate) << k;  // exact: the same expression
+            EXPECT_EQ(got[k].id, "F");
+            EXPECT_EQ(got[k].mark, mark::kForged);
+        }
+        const json check = graph_->getNodeState("RTU_1").at("corruption_functions").at(0);
+        EXPECT_EQ(counter(check, "verified"), c.expected);
+        EXPECT_TRUE(contingencies("RTU_1").empty());  // over: removed at its end
+    }
+}
+
+// --- Non-credible messages and a check ------------------------------------------------------------------------------
+
+// Non-credible filler messages from RTU_1, rejected by the check of GW: the queue before the check carries them, the
+// elements after it see nothing of them, bit for bit, and the messages of RTU_2 are those of a run without them
+TEST_F(Forged, NonCredibleMessagesLoadTheElementsBeforeTheCheckAndNothingAfterIt) {
+    std::vector<Delivery> runs[2];
+    uint64_t served_a[2], served_b[2];
+    for (int injected = 0; injected < 2; injected++) {
+        build(network());
+        nodeCommand("GW", {{"corruption_functions", json::array({kDropCheck})}});
+        at(1.0);
+        if (injected) inject("RTU_1", forged({{"rate", 50}, {"delay", 1.0}, {"duration", 2.0}}));
+        traffic(1.0, 6.0);
+        at(20.0);
+        if (injected) {
+            const json state = contingencies("RTU_1");
+            EXPECT_TRUE(state.empty());  // over
+        }
+        runs[injected] = received();
+        served_a[injected] = served("RTU_1", "GW");
+        served_b[injected] = served("GW", "SCADA");
+        EXPECT_EQ(graph_->integrityRecord(), nullptr);  // filler messages are never recorded
+    }
+    EXPECT_EQ(served_a[1], served_a[0] + 100);
+    EXPECT_EQ(served_b[1], served_b[0]);
+    EXPECT_EQ(from(runs[1], "R2_"), from(runs[0], "R2_"));
+    EXPECT_EQ(from(runs[1], "R2_").size(), 50u);
+    EXPECT_EQ(from(runs[1], "R1_").size(), 50u);  // all delivered, some later: they wait behind the forged ones in A
+    double late = 0;
+    for (size_t k = 0; k < 50; k++) late += from(runs[1], "R1_")[k].time_received - from(runs[0], "R1_")[k].time_received;
+    EXPECT_GT(late, 0.0);
+    EXPECT_EQ(runs[1].size(), 100u);                // no filler message delivered
+    for (const auto& d : runs[1]) EXPECT_EQ(d.mark, 0) << d.id;
+}
+
+// The counters of the contingency while it is on the node: the filler messages rejected by the check
+TEST_F(Forged, TheStateCountsTheMessagesSentAndWhatBecameOfThem) {
+    nodeCommand("GW", {{"corruption_functions", json::array({kDropCheck})}});
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 50}, {"duration", 10.0}}));
+    at(3.0);
+    const json s = contingency("RTU_1");
+    EXPECT_EQ(s.at("pattern"), "forged_messages");
+    EXPECT_EQ(s.at("type"), "forged_messages");
+    EXPECT_EQ(s.at("destination"), "SCADA");
+    EXPECT_EQ(s.at("credibility"), "non_credible");
+    EXPECT_DOUBLE_EQ(s.at("rate").get<double>(), 50.0);
+    EXPECT_DOUBLE_EQ(s.at("from").get<double>(), 1.0);
+    EXPECT_DOUBLE_EQ(s.at("to").get<double>(), 11.0);
+    EXPECT_EQ(s.at("messages"), 0);
+    EXPECT_EQ(counter(s, "sent"), 101u);  // 1.0, 1.02, ..., 3.0
+    // The model applies the whole path of a message when it is sent: the check has rejected them all
+    EXPECT_EQ(counter(s, "rejected"), 101u);
+    EXPECT_EQ(counter(s, "reached_destination"), 0u);
+    EXPECT_EQ(counter(s, "lost"), 0u);
+    at(3.5);
+    EXPECT_EQ(counter(contingency("RTU_1"), "rejected"), 126u);
+    const json check = graph_->getNodeState("GW").at("corruption_functions").at(0);
+    EXPECT_EQ(counter(check, "rejected"), 126u);
+}
+
+// Without a check the filler messages reach the destination and are discarded there: the elements after GW carry them
+TEST_F(Forged, WithoutACheckFillerMessagesReachTheDestinationAndAreDiscarded) {
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 50}, {"duration", 2.0}}));
+    at(2.0);
+    const json s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "reached_destination"), 51u);  // 1.0, 1.02, ..., 2.0
+    at(10.0);
+    EXPECT_TRUE(received().empty());
+    EXPECT_EQ(served("RTU_1", "GW"), 100u);
+    EXPECT_EQ(served("GW", "SCADA"), 100u);
+    EXPECT_EQ(graph_->integrityRecord(), nullptr);
+}
+
+// The messages of the list are delivered as a message of their topic is, value and validity as written, with the
+// mark of forged messages, and counted in the integrity record
+TEST_F(Forged, ListedMessagesAreDeliveredWithTheirValueAndRecorded) {
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 4}, {"duration", 1.0},
+                            {"messages",
+                             {{{"id", "B1_U"}, {"topic", "substation_1"}, {"value", 230.5}, {"validity", "questionable"}},
+                              {{"id", "B1_breaker"}, {"topic", "substation_1"}, {"value", true}},
+                              {{"id", "OPEN_1"}, {"topic", "HMI"}, {"value", 1}, {"kind", "control"}, {"validity", "good"}}}}}));
+    at(5.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 4u);
+    EXPECT_EQ(got[0], (Delivery{"B1_U", "substation_1", 230.5, 1.0, got[0].time_received, mark::kForged | mark::kNonCredible,
+                                tase2::QUALITY_VALIDITY_QUESTIONABLE, false, static_cast<int>(tase2::SignalisationType::TM)}));
+    EXPECT_EQ(got[1].id, "B1_breaker");
+    EXPECT_EQ(got[1].value, 1.0);
+    EXPECT_EQ(got[1].validity, -1);
+    EXPECT_EQ(got[2].id, "OPEN_1");
+    EXPECT_TRUE(got[2].control);
+    EXPECT_EQ(got[2].validity, tase2::QUALITY_VALIDITY_GOOD);
+    EXPECT_EQ(got[2].type, static_cast<int>(tase2::SignalisationType::TC));
+    EXPECT_EQ(got[3].id, "B1_U");  // in turn
+    EXPECT_DOUBLE_EQ(got[3].time_sent, 1.75);
+    const json record = graph_->integrityRecord()->reply(now(), {}, std::nullopt, std::nullopt, 100);
+    // Columns: second, rejected, flagged, delivered, lost_in_reset, forged_rejected, forged_delivered
+    EXPECT_NE(record.dump().find("substation_1"), std::string::npos) << record.dump();
+    uint64_t forged_delivered = 0, delivered = 0;
+    for (const auto& source : record.at("sources"))
+        for (const auto& row : source.at("seconds")) {
+            forged_delivered += row.at(6).get<uint64_t>();
+            delivered += row.at(3).get<uint64_t>();
+        }
+    EXPECT_EQ(forged_delivered, 4u) << record.dump();
+    EXPECT_EQ(delivered, 4u) << record.dump();  // non-credible as well
+    EXPECT_TRUE(contingencies("RTU_1").empty());  // over
+}
+
+// A credible forged message passes a check: the check verifies the protection, which it has
+TEST_F(Forged, CredibleMessagesPassTheCheck) {
+    nodeCommand("GW", {{"corruption_functions", json::array({kDropCheck})}});
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 1.0}, {"credibility", "credible"},
+                            {"messages", {{{"id", "B1_U"}, {"topic", "substation_1"}, {"value", 1.0}}}}}));
+    at(1.95);
+    EXPECT_EQ(counter(contingency("RTU_1"), "reached_destination"), 10u);
+    EXPECT_EQ(counter(contingency("RTU_1"), "rejected"), 0u);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 10u);
+    for (const auto& d : got) EXPECT_EQ(d.mark, mark::kForged);
+    // [second, rejected, flagged, delivered, lost_in_reset, forged_rejected, forged_delivered]: forged, not non-credible
+    const json record = graph_->integrityRecord()->reply(now(), {"substation_1"}, std::nullopt, std::nullopt, 100);
+    EXPECT_EQ(record.at("sources").at(0).at("seconds"), json::parse("[[1, 0, 0, 0, 0, 0, 10]]"));
+}
+
+// A small buffer before the check: the forged messages fill it, valid messages that cross it are lost there; after the
+// check nothing changes
+TEST_F(Forged, BeforeTheCheckValidMessagesAreLostInAFullBufferAfterItNothingChanges) {
+    std::vector<Delivery> runs[2];
+    for (int injected = 0; injected < 2; injected++) {
+        build(network(queue({{"max_backlog_seconds", 0.1}})));
+        nodeCommand("GW", {{"corruption_functions", json::array({kDropCheck})}});
+        at(1.0);
+        if (injected) inject("RTU_1", forged({{"rate", 2000}, {"delay", 1.0}, {"duration", 1.0}}));
+        traffic(1.0, 4.0);
+        at(10.0);
+        runs[injected] = received();
+    }
+    EXPECT_EQ(from(runs[1], "R2_"), from(runs[0], "R2_"));
+    EXPECT_EQ(from(runs[0], "R1_").size(), 30u);
+    EXPECT_LT(from(runs[1], "R1_").size(), 30u);  // lost in the buffer of A during the window
+    EXPECT_GE(from(runs[1], "R1_").size(), 20u);  // those sent outside the window
+}
+
+TEST_F(Forged, TheMessagesLostInAFullBufferAreCountedLost) {
+    build(network(queue({{"max_backlog_seconds", 0.1}})));
+    nodeCommand("GW", {{"corruption_functions", json::array({kDropCheck})}});
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 2000}, {"duration", 1.0}}));
+    at(1.999);
+    const json s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "sent"), 1999u);  // 1.0, 1.0005, ..., 1.999
+    EXPECT_GT(counter(s, "lost"), 1800u);  // the queue A serves 100 messages per second
+    EXPECT_GT(counter(s, "rejected"), 100u);
+    EXPECT_EQ(counter(s, "lost") + counter(s, "rejected"), 1999u);
+}
+
+// --- Queues in their steady state -----------------------------------------------------------------------------------
+
+// A queue in its steady state on the path is simulated message by message while forged messages cross it, then goes
+// back to its steady state once what they left has drained
+TEST_F(Forged, QueuesInTheirSteadyStateAreSimulatedWhileTheMessagesCrossThem) {
+    const json steady = queue({{"offered_messages_per_second", 20}});
+    build(network(steady, steady));
+    const auto mode = [this](const std::string& from, const std::string& to) { return linkState(from, to).at("delay_function").at("mode").get<std::string>(); };
+    traffic(1.0, 3.0);
+    at(3.0);
+    EXPECT_EQ(mode("RTU_1", "GW"), "steady_state");
+    EXPECT_EQ(mode("GW", "SCADA"), "steady_state");
+    inject("RTU_1", forged({{"rate", 50}, {"duration", 2.0}}));
+    traffic(3.0, 5.0);
+    at(5.0);
+    EXPECT_EQ(mode("RTU_1", "GW"), "simulated");
+    EXPECT_EQ(mode("GW", "SCADA"), "simulated");
+    // The last forged message is sent at 4.98: simulated until 5.98, then until what is left has drained
+    traffic(5.0, 5.9);
+    at(5.9);
+    EXPECT_EQ(mode("RTU_1", "GW"), "simulated");
+    EXPECT_EQ(mode("GW", "SCADA"), "simulated");
+    traffic(6.0, 7.0);
+    at(7.0);
+    EXPECT_EQ(mode("RTU_1", "GW"), "steady_state");
+    EXPECT_EQ(mode("GW", "SCADA"), "steady_state");
+}
+
+// --- The end of the contingency -------------------------------------------------------------------------------------
+
+TEST_F(Forged, AClearEndsTheMessagesAtOnce) {
+    for (int by_command = 0; by_command < 2; by_command++) {
+        SCOPED_TRACE(by_command);
+        build(network());
+        at(1.0);
+        inject("RTU_1", forged({{"rate", 10}, {"duration", 10.0}, {"credibility", "credible"},
+                                {"messages", {{{"id", "F"}, {"topic", "substation_1"}, {"value", 1.0}}}}}));
+        at(3.005);  // the message of 3.0 is on its way (10 ms in A, 10 ms in B)
+        EXPECT_TRUE(received().size() < 21u);
+        if (by_command) graph_->clearContingencies();
+        else inject("RTU_1", pattern("clear"));
+        EXPECT_TRUE(contingencies("RTU_1").empty());
+        at(20.0);
+        auto got = received();
+        EXPECT_EQ(got.size(), 1u);  // the message of 3.0, which went on
+        build(network());  // again, keeping all
+        at(1.0);
+        inject("RTU_1", forged({{"rate", 10}, {"duration", 10.0}, {"credibility", "credible"},
+                                {"messages", {{{"id", "F"}, {"topic", "substation_1"}, {"value", 1.0}}}}}));
+        at(3.005);
+        if (by_command) graph_->clearContingencies();
+        else inject("RTU_1", pattern("clear"));
+        at(20.0);
+        got = received();
+        ASSERT_EQ(got.size(), 21u);  // 1.0, 1.1, ..., 3.0
+        EXPECT_EQ(got.back().time_sent, 1.0 + 20.0 / 10.0);
+    }
+}
+
+// A dump during the window, read back: the same messages are sent, at the same times, with the same counters
+TEST_F(Forged, ADumpDuringTheWindowKeepsSendingTheSameMessages) {
+    std::vector<Delivery> runs[2];
+    json states[2];
+    for (int dumped = 0; dumped < 2; dumped++) {
+        build(network(queue({{"offered_messages_per_second", 20}}), queue({{"max_backlog_seconds", 0.2}, {"offered_messages_per_second", 20}})));
+        nodeCommand("GW", {{"corruption_functions", json::array({{{"type", "integrity_check"}, {"action", "count"}}})}});
+        at(1.0);
+        inject("RTU_1", forged({{"rate", 40}, {"duration", 3.0},
+                                {"messages", {{{"id", "F1"}, {"topic", "substation_1"}, {"value", 1.0}},
+                                              {{"id", "F2"}, {"topic", "substation_1"}, {"value", 2.0}}}}}));
+        inject("RTU_2", forged({{"rate", 70}, {"duration", 3.0}}));  // with the others, more than the queue B serves
+        traffic(1.0, 2.5);
+        at(2.5);
+        received();  // what is on its way at the dump is delivered by the event loop that the dump leaves behind
+        if (dumped) restore(dump(), 2.5);
+        traffic(2.5, 3.5);
+        at(3.5);
+        states[dumped] = {contingency("RTU_1"), contingency("RTU_2")};
+        at(10.0);
+        for (auto& d : received())
+            if (d.time_sent > 2.5) runs[dumped].push_back(d);
+    }
+    EXPECT_EQ(runs[1], runs[0]);
+    EXPECT_GT(from(runs[0], "F").size(), 10u);
+    EXPECT_EQ(states[1], states[0]);
+    EXPECT_GT(counter(states[0][0], "lost"), 0u);  // in the full buffer of B
+}
+
+// --- Two contingencies, a failed element, a backup, a held message ---------------------------------------------------
+
+TEST_F(Forged, TwoContingenciesOnOneNodeSendTheirOwnMessages) {
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 2}, {"duration", 2.0}, {"credibility", "credible"}, {"messages", {{{"id", "A"}, {"topic", "t"}, {"value", 1.0}}}}}));
+    inject("RTU_1", forged({{"rate", 3}, {"duration", 2.0}, {"credibility", "credible"}, {"messages", {{{"id", "B"}, {"topic", "t"}, {"value", 2.0}}}}}));
+    at(2.9);
+    ASSERT_EQ(contingencies("RTU_1").size(), 2u);
+    EXPECT_EQ(counter(contingency("RTU_1", 0), "reached_destination"), 4u);
+    EXPECT_EQ(counter(contingency("RTU_1", 1), "reached_destination"), 6u);
+    const auto got = received();
+    EXPECT_EQ(from(got, "A").size(), 4u);
+    EXPECT_EQ(from(got, "B").size(), 6u);
+    // At 1.0 and 2.0 both send: in the order of the list
+    EXPECT_EQ(got[0].id, "A");
+    EXPECT_EQ(got[1].id, "B");
+}
+
+TEST_F(Forged, MessagesOnAPathThroughAFailedElementAreLost) {
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"drop_function", pattern("failure", {{"duration", 5.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 2.0}}));
+    at(2.95);
+    EXPECT_EQ(counter(contingency("RTU_1"), "lost"), 20u);
+    EXPECT_EQ(counter(contingency("RTU_1"), "reached_destination"), 0u);
+}
+
+TEST_F(Forged, MessagesOnAPathWithABackupGoThroughTheBackup) {
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"backup", {{"switchover", 0}, {"delay_function", {{"type", "fixed"}, {"delay", 0.5}}}}}});
+    linkCommand("GW", "SCADA", {{"drop_function", pattern("failure", {{"duration", 5.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 2.0}, {"credibility", "credible"}, {"messages", {{{"id", "F"}, {"topic", "t"}, {"value", 1.0}}}}}));
+    at(2.95);
+    // The model applies the whole path of a message when it is sent: counted then
+    EXPECT_EQ(counter(contingency("RTU_1"), "reached_destination"), 20u);
+    at(4.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 20u);
+    EXPECT_NEAR(got[0].time_received - got[0].time_sent, 0.01 + 0.5, 1e-9);  // A, then the backup
+}
+
+// A message held by a stalled queue is not counted while it is held, and once when its path ends
+TEST_F(Forged, AHeldMessageIsCountedOnceWhenItsPathEnds) {
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 4.0}, {"credibility", "credible"}, {"messages", {{{"id", "F"}, {"topic", "t"}, {"value", 1.0}}}}}));
+    at(2.55);
+    json s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "sent"), 16u);  // 1.0, 1.1, ..., 2.5
+    EXPECT_EQ(counter(s, "reached_destination") + counter(s, "lost") + counter(s, "rejected"), 0u);
+    EXPECT_EQ(linkState("GW", "SCADA").value("held_messages", 0), 16);
+    // Released at 3.0, through a dump while held
+    restore(dump(), 2.55);
+    at(4.55);
+    s = contingency("RTU_1");
+    EXPECT_EQ(counter(s, "sent"), 36u);
+    EXPECT_EQ(counter(s, "lost") + counter(s, "rejected"), 0u);
+    EXPECT_EQ(counter(s, "reached_destination"), 36u);
+    EXPECT_EQ(received().size(), 36u);
+}
+
+// A node that publishes the messages that cross it (intermediary information) never publishes a filler message, held
+// on the way or not. The broker is not started in this test: a message published would stop it.
+TEST_F(Forged, AFillerMessageIsNeverPublishedByANodeOnItsPath) {
+    graph_->getNode(graph_->getPath("GW", "GW").front()).setPublishIntermediaryInfo(true);
+    at(1.0);
+    linkCommand("RTU_1", "GW", {{"delay_function", pattern("stall", {{"duration", 1.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 3.0}}));
+    at(5.0);
+    EXPECT_TRUE(received().empty());
+    EXPECT_EQ(served("GW", "SCADA"), 30u);  // through GW: those held by the stall, then the others
+}

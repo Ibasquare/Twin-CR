@@ -56,6 +56,11 @@ class BackupPath {
         /** The backup's drop function, then its delay function. True if the message is lost. */
         bool apply(InformationReceived& info, bool is_control);
 
+        /** An injected message reaches the element (DelayFunction::simulateUntil): told to the backup's delay function. */
+        void simulateUntil(double until, double now) {
+            if (delay_function_) delay_function_->simulateUntil(until, now);
+        }
+
         double switchover() const { return switchover_; }
         void setSwitchover(double switchover) { switchover_ = switchover; }
 

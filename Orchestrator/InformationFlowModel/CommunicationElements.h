@@ -14,6 +14,7 @@ co-simulation of power systems.
 #include "DelayFunctions.h"
 #include "DropFunctions.h"
 #include "Information.h"
+#include "MessageInjection.h"
 #include "MessageMark.h"
 #include "Seeding.h"
 
@@ -230,6 +231,20 @@ class CommunicationElement {
             link_ = link;
         }
 
+        /**
+         * An injected message (MessageInjection.h) is about to cross the element, at 'until' minus the time it is
+         * kept for (NetworkGraph::kInjectedSimulatedFor): the delay functions of the element, its own and its
+         * backup's, see the injected messages one by one until 'until' (DelayFunction::simulateUntil).
+         */
+        void injectedMessageArrives(double until, double now);
+
+        /**
+         * A message injected at this node whose path ends: the contingency of the node that sent it, if it is still
+         * on the node, is told what became of it (MessageInjection::ended).
+         */
+        void injectedMessageEnded(const std::string& id, const std::string& topic, const std::string& destination, bool filler,
+                                  ifm::MessageInjection::Outcome outcome);
+
         /** Messages the element holds. */
         size_t heldMessages() const { return holding_ ? holding_->held.size() + holding_->leaving.size() : 0; }
         /** Room kept for held messages (tests): none once nothing is held. */
@@ -377,6 +392,19 @@ class CommunicationElement {
         /** Orchestrator callback: remove the contingencies that are over and re-arm. */
         void onContingencyEnd(uint64_t generation);
 
+        /**
+         * The contingencies of the node that inject messages (MessageInjection.h), with the path of their messages,
+         * found again after each change of the list of corruption functions; then the callback of the next message
+         * is armed. Not part of the dump: found again after a restore (rescheduleAvailabilityProcess()).
+         */
+        void injectionsChanged();
+
+        /** Arm the orchestrator callback for the next injected message (if any); the one armed before is void. */
+        void armInjection();
+
+        /** Orchestrator callback: the injected messages whose time has come are sent, in the order of the list; re-arm. */
+        void onInjection(uint64_t generation);
+
         std::vector<std::shared_ptr<MonitoredPath>> observers_;
         bool available_ = true;
         uint64_t availability_generation_ = 0;  // Invalidates callbacks scheduled for a previous drop function
@@ -396,6 +424,17 @@ class CommunicationElement {
         // The backup path, if any: after the members read on the message path, which keep their place
         std::unique_ptr<BackupPath> backup_;
         uint64_t backup_generation_ = 0;              // Invalidates the callback armed for the backup (not dumped)
+        // The contingencies that inject messages at the node (injectionsChanged()): made when the node first has one;
+        // not dumped, found again after a restore
+        struct Injections {
+            struct Flow {
+                ifm::MessageInjection* injection;           // owned by corruption_functions_
+                std::vector<graaf::vertex_id_t> path;       // of its messages
+            };
+            std::vector<Flow> flows;                        // in the order of the list
+            uint64_t generation = 0;                        // Invalidates the callback armed for the next message
+        };
+        std::unique_ptr<Injections> injections_;
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);

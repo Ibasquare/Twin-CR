@@ -84,6 +84,14 @@ class DelayFunction {
         };
         virtual void release(double now, std::vector<Released>& released) { (void) now; (void) released; }
 
+        /**
+         * Messages injected at a node (MessageInjection.h) reach the element: a function that does not see the
+         * messages one by one (a queue in its steady state) sees them one by one from 'now' until 'until' at least,
+         * and then until what they left has gone. The default does nothing. Called for each injected message that
+         * reaches the element, before the element applies it.
+         */
+        virtual void simulateUntil(double until, double now) { (void) until; (void) now; }
+
         template<class Archive>
         void serialize(Archive& ar) {
             ar();

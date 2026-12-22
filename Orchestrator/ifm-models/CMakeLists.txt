@@ -20,6 +20,7 @@ set(IFM_MODELS_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/Register.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/PlausibilityCheck.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/IntegrityCheck.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ForgedMessages.cpp
 )
 set(IFM_MODELS_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}
