@@ -235,12 +235,12 @@ bool NetworkChangeCheck::change(const Element& element, const nlohmann::json& co
                     model_.checkInjection(element.name, injection->destination());
                     // The bound of the model on the total rate, at the time of the command: the contingencies in force
                     // that have not ended by then (none after a clear of the network), those of the file before it, its own
-                    double total = cleared_ ? 0.0 : model_.injectedRateAfter(time, cleared_nodes_);
+                    int64_t total = cleared_ ? 0 : model_.injectedUnitsAfter(time, cleared_nodes_);
                     for (const Injection& i : injections_)
-                        if (i.ends > time) total += i.rate;
-                    total += injection->rate();
-                    if (total > ifm::MessageInjection::kMaxTotalRate) throw std::invalid_argument(ifm::MessageInjection::totalRefusal(total));
-                    injections_.push_back({element.name, injection->endsAt(), injection->rate()});
+                        if (i.ends > time) total += i.units;
+                    total += injection->rateUnits();
+                    if (total > ifm::MessageInjection::kMaxTotalUnits) throw std::invalid_argument(ifm::MessageInjection::totalRefusal(total));
+                    injections_.push_back({element.name, injection->endsAt(), injection->rateUnits()});
                 }
             }
         }

@@ -116,7 +116,7 @@ class NetworkChangeCheck {
         struct Injection {
             std::string node;
             double ends;
-            double rate;
+            int64_t units;  // its rate (MessageInjection::unitsOf)
         };
         std::vector<Injection> injections_;
         std::vector<std::string> cleared_nodes_;  // the nodes whose contingencies in force a "clear" of the file ends

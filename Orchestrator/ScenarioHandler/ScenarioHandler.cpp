@@ -533,7 +533,10 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                 // removes ({}). There is nothing to check in a removal, and the model removes a function it is handed
                 // empty whatever the mode, which would take the function away before the time of the command.
                 nlohmann::json checked;
+                // Checked when it is received: the bound of the forged messages counts what is not over by its time
+                std::optional<NetworkGraph::BoundCheckTime> bound_time;
                 if (mode == Mode::Validate) {
+                    bound_time.emplace(information_flow_model_.boundCheckedAt(t_start));
                     checked = functions;
                     for (const char* function : {"delay_function", "drop_function"}) {
                         if (checked.contains(function) && checked[function].empty()) checked.erase(function);

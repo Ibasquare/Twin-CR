@@ -28,6 +28,7 @@ co-simulation of power systems.
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 
 struct PairHash {
@@ -227,23 +228,49 @@ class NetworkGraph {
         uint64_t injectionInProgress() const { return injecting_.identity; }
 
         /**
-         * The messages per second of the contingencies of the model that inject messages and are not over, in force
-         * or to come; without those of 'except' (a node whose contingencies a command clears) if it is given. Kept up
-         * to date as the nodes change (injectedRateChanged), without a walk over the nodes at each command: the rates
-         * added and taken away can leave a rounding error of the order of 1e-12 messages per second.
+         * The messages per second of the contingencies of the model that inject messages and that their end has not
+         * removed yet, in force or to come; without those of 'except' (a node whose contingencies a command clears) if
+         * it is given. In the units of MessageInjection::unitsOf(), an exact sum. Kept up to date as the nodes change
+         * (injectedUnitsChanged), without a walk over the nodes at each command.
          */
-        double injectedRate(const CommunicationElement* except = nullptr) const {
-            return injected_rate_ - (except ? except->injectedRateKept() : 0.0);
+        int64_t injectedUnits(const CommunicationElement* except = nullptr) const {
+            return injected_units_ - (except ? except->injectedUnitsKept() : 0);
         }
 
-        /** A node whose contingencies inject 'delta' more messages per second (CommunicationElement::injectionsChanged). */
-        void injectedRateChanged(double delta) { injected_rate_ += delta; }
+        /** A node whose contingencies inject 'delta' more (CommunicationElement::injectionsChanged). */
+        void injectedUnitsChanged(int64_t delta) { injected_units_ += delta; }
 
         /**
-         * The same for a scenario file (CommunicationElement::injectedRate): those whose window ends after 'after', on
-         * the nodes not named in 'except'.
+         * The same, by a walk over the nodes, for the contingencies whose window ends after 'after' only
+         * (CommunicationElement::injectedUnits): without those of 'except', or of the nodes named in 'except'.
          */
-        double injectedRateAfter(double after, const std::vector<std::string>& except) const;
+        int64_t injectedUnitsAfter(double after, const CommunicationElement* except) const;
+        int64_t injectedUnitsAfter(double after, const std::vector<std::string>& except) const;
+
+        /**
+         * The time the bound of the forged messages is checked at for a command checked in 'mode' at 'now': for a check
+         * when the command is received, the time of the command (BoundCheckTime), else 'now'.
+         */
+        double boundTime(Mode mode, double now) const {
+            return mode == Mode::Validate && bound_check_time_ > now ? bound_check_time_ : now;
+        }
+
+        /** While it lives, the commands checked (Mode::Validate) are those of the time 't' for the bound (boundTime()). */
+        class BoundCheckTime {
+            public:
+                BoundCheckTime(NetworkGraph& graph, double t) : graph_(&graph), before_(graph.bound_check_time_) { graph.bound_check_time_ = t; }
+                BoundCheckTime(BoundCheckTime&& other) noexcept : graph_(std::exchange(other.graph_, nullptr)), before_(other.before_) {}
+                ~BoundCheckTime() {
+                    if (graph_) graph_->bound_check_time_ = before_;
+                }
+                BoundCheckTime(const BoundCheckTime&) = delete;
+                BoundCheckTime& operator=(const BoundCheckTime&) = delete;
+                BoundCheckTime& operator=(BoundCheckTime&&) = delete;
+
+            private:
+                NetworkGraph* graph_;
+                double before_;
+        };
 
         /**
          * A command that gives the corruption list 'list' to several nodes (each one checked on its own already): refused
@@ -447,9 +474,13 @@ class NetworkGraph {
         template <class T>
         void carryOnInjectedFrom(T& info, size_t hop, bool link, uint64_t injection);
 
-        // injectedRate(): the sum of the rates the nodes keep (not dumped; a graph read from a dump is a new one, and
+        // injectedUnits(): the sum of the rates the nodes keep (not dumped; a graph read from a dump is a new one, and
         // its nodes give their rates again)
-        double injected_rate_ = 0.0;
+        int64_t injected_units_ = 0;
+        // boundTime() for the commands checked when they are received (BoundCheckTime)
+        double bound_check_time_ = -std::numeric_limits<double>::infinity();
+        // While the cyber configuration file is read: a contingency beyond the bound refuses the file
+        bool loading_ = false;
         // The injected message in progress: the identity of its contingency (MessageInjection::identity), which its
         // outcome is credited to, and the instant it is sent or released at
         struct Injecting {

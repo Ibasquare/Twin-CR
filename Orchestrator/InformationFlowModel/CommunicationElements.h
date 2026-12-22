@@ -261,12 +261,13 @@ class CommunicationElement {
 
         /**
          * The messages per second of the contingencies of the node that inject messages, in force or to come (those that
-         * a contingency end has not removed yet are counted); those whose window ends after 'after' only, if it is given.
+         * a contingency end has not removed yet are counted); those whose window ends after 'after' only, if it is
+         * given. In the units of MessageInjection::unitsOf().
          */
-        double injectedRate(double after = -std::numeric_limits<double>::infinity()) const;
+        int64_t injectedUnits(double after = -std::numeric_limits<double>::infinity()) const;
 
         /** The same, without 'after', as injectionsChanged() kept it. */
-        double injectedRateKept() const { return injected_rate_; }
+        int64_t injectedUnitsKept() const { return injected_units_; }
 
         /** Messages the element holds. */
         size_t heldMessages() const { return holding_ ? holding_->held.size() + holding_->leaving.size() : 0; }
@@ -463,7 +464,7 @@ class CommunicationElement {
             uint64_t generation = 0;                        // Invalidates the callback armed for the next message
         };
         std::unique_ptr<Injections> injections_;
-        double injected_rate_ = 0.0;  // injectedRateKept() (not dumped: recomputed at load)
+        int64_t injected_units_ = 0;  // injectedUnitsKept() (not dumped: recomputed at load)
 };
 SER20_REGISTER_TYPE(CommunicationElement);  // Necessary for polymorphic types
 CHECK_SERIALIZABLE(CommunicationElement);

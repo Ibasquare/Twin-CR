@@ -515,7 +515,7 @@ void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mo
     std::vector<nlohmann::json> function_configs, contingency_configs;
     uint64_t contingencies_applied = contingencies_applied_;
     bool has_pattern = false, clears = false;
-    double injected_rate = 0.0;  // of the contingencies of the list that inject messages, after its last "clear"
+    int64_t injected_units = 0;  // of the contingencies of the list that inject messages, after its last "clear" (MessageInjection::unitsOf)
     for (const auto& config : list) {
         if (config.empty()) continue;
         try {
@@ -538,10 +538,15 @@ void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mo
                 if (graph_) {
                     graph_->injectionPath(vertex_from_, injection->destination());
                     // The bound of the model: those of the other nodes, those of this one unless the list clears them,
-                    // those of the list before it, and its own
-                    injected_rate += injection->rate();
-                    const double total = graph_->injectedRate(clears ? this : nullptr) + injected_rate;
-                    if (total > ifm::MessageInjection::kMaxTotalRate) throw ifm::MessageInjection::BeyondTheBound(ifm::MessageInjection::totalRefusal(total));
+                    // those of the list before it, and its own. The sum the graph keeps counts the contingencies that
+                    // their end has not removed yet; beyond the bound, those whose window is over at the time of the
+                    // command are taken out (NetworkGraph::boundTime)
+                    injected_units += injection->rateUnits();
+                    const CommunicationElement* except = clears ? this : nullptr;
+                    if (graph_->injectedUnits(except) + injected_units > ifm::MessageInjection::kMaxTotalUnits) {
+                        const int64_t total = graph_->injectedUnitsAfter(graph_->boundTime(mode, now), except) + injected_units;
+                        if (total > ifm::MessageInjection::kMaxTotalUnits) throw ifm::MessageInjection::BeyondTheBound(ifm::MessageInjection::totalRefusal(total));
+                    }
                 }
             }
             if (!contingency) {
@@ -555,7 +560,7 @@ void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mo
                 clears = true;
                 contingencies.clear();
                 contingency_configs.clear();
-                injected_rate = 0.0;
+                injected_units = 0;
                 continue;
             }
             contingencies.push_back(std::move(corruption_function));
@@ -631,10 +636,10 @@ void CommunicationElement::injectionsChanged() {
     if (!injections_) injections_ = std::make_unique<Injections>();
     injections_->flows = std::move(flows);
     // The rate the graph sums for the bound of the model, without a walk over the nodes at each command
-    const double rate = injectedRate();
-    if (rate != injected_rate_) {
-        graph_->injectedRateChanged(rate - injected_rate_);
-        injected_rate_ = rate;
+    const int64_t units = injectedUnits();
+    if (units != injected_units_) {
+        graph_->injectedUnitsChanged(units - injected_units_);
+        injected_units_ = units;
     }
     armInjection();
 }
@@ -675,12 +680,12 @@ void CommunicationElement::onInjection(uint64_t generation) {
     armInjection();
 }
 
-double CommunicationElement::injectedRate(double after) const {
-    if (!injections_) return 0.0;
-    double rate = 0.0;
+int64_t CommunicationElement::injectedUnits(double after) const {
+    if (!injections_) return 0;
+    int64_t units = 0;
     for (const auto& flow : injections_->flows)
-        if (flow.injection->endsAt() > after) rate += flow.injection->rate();
-    return rate;
+        if (flow.injection->endsAt() > after) units += flow.injection->rateUnits();
+    return units;
 }
 
 CommunicationElement::InjectedArrival CommunicationElement::injectedMessageArrives(double until, double now) {

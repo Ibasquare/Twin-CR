@@ -938,6 +938,100 @@ TEST_F(Forged, TheTotalRateOfTheForgedMessagesOfTheModelIsBounded) {
     accepted("RTU_2", forged({{"rate", 20000}, {"duration", 0.1}}));
 }
 
+// The rates are added exactly: exactly the bound is accepted whatever came and went before, and a refusal gives the sum
+TEST_F(Forged, TheBoundIsExactAfterAnySequenceOfCommands) {
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 2089.276}, {"duration", 100.0}}));
+    inject("RTU_2", forged({{"rate", 17910.724}, {"duration", 100.0}}));
+    const std::string refusal = nodeRefusal("GW", forged({{"rate", 0.000001}}));
+    EXPECT_NE(refusal.find("would total 20000.000001 messages per second"), std::string::npos) << refusal;
+    inject("RTU_1", pattern("clear"));
+    inject("RTU_2", pattern("clear"));
+    EXPECT_EQ(nodeRefusal("GW", forged({{"rate", 20000}, {"duration", 1.0}})), "");
+    // 0.1 + 0.2 + 19999.7 is the bound, which a sum of real numbers puts above it
+    inject("RTU_1", forged({{"rate", 0.1}, {"duration", 100.0}}));
+    inject("RTU_2", forged({{"rate", 0.2}, {"duration", 100.0}}));
+    EXPECT_EQ(nodeRefusal("GW", forged({{"rate", 19999.7}, {"duration", 1.0}})), "");
+    const std::string above = nodeRefusal("GW", forged({{"rate", 19999.8}, {"duration", 1.0}}));
+    EXPECT_NE(above.find("would total 20000.1 messages per second"), std::string::npos) << above;
+}
+
+namespace {
+NetworkGraph* scheduled_graph = nullptr;
+void commandRtu2At2() {
+    scheduled_graph->addCharacteristicsToNode("RTU_2", {{"corruption_functions", json::array({forged({{"rate", 20000}, {"duration", 1.0}})})}}, Mode::Execute);
+}
+}  // namespace
+
+// A window that ends at the instant of a command does not count for it, whatever was scheduled first: the command for
+// 2.0 is scheduled before the contingency of RTU_1, whose end is then the event after it
+TEST_F(Forged, AWindowThatEndsAtTheInstantOfACommandLeavesItsRoom) {
+    scheduled_graph = graph_.get();
+    Orchestrator::get().scheduleEvent(2.0, makeCallback<&commandRtu2At2>());
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 20000}, {"duration", 1.0}}));  // [1, 2)
+    at(2.5);
+    EXPECT_EQ(contingencies("RTU_2").size(), 1u);
+    EXPECT_TRUE(contingencies("RTU_1").empty());
+}
+
+// The cyber configuration file is refused beyond the bound, as for any other wrong value of it
+TEST_F(Forged, ACyberConfigurationBeyondTheBoundIsRefused) {
+    const json beyond = forged({{"rate", 15000}, {"duration", 10.0}});
+    json by_node = network();
+    by_node["nodes_characteristics"] = {{{"node", "RTU_1"}, {"corruption_functions", json::array({beyond})}},
+                                        {{"node", "RTU_2"}, {"corruption_functions", json::array({beyond})}}};
+    json by_type = network();
+    by_type["nodes_characteristics_by_node_type"] = {{{"type", "FIELD_A"}, {"corruption_functions", json::array({beyond})}},
+                                                     {{"type", "FIELD_B"}, {"corruption_functions", json::array({beyond})}}};
+    for (const json& config : {by_node, by_type}) {
+        std::string refusal;
+        try {
+            build(config);
+        } catch (const std::invalid_argument& e) {
+            refusal = e.what();
+        }
+        EXPECT_NE(refusal.find("would total 30000 messages per second, above the bound of 20000"), std::string::npos) << refusal;
+    }
+    by_node["nodes_characteristics"][1]["corruption_functions"][0]["rate"] = 5000;
+    build(by_node);
+    EXPECT_EQ(contingencies("RTU_1").size() + contingencies("RTU_2").size(), 2u);
+}
+
+// The nodes that a forged message reaches see it as the links do: the destination, directly and once a link that held
+// the message lets it go, and a node after a node that held it
+TEST_F(Forged, TheNodesOfThePathSeeTheMessagesWhereverTheyAreReleased) {
+    const json steady = queue({{"offered_messages_per_second", 20}});
+    const auto nodeMode = [this](const std::string& node) { return graph_->getNodeState(node).at("delay_function").at("mode").get<std::string>(); };
+    json config = network();
+    config["nodes_characteristics"] = {{{"node", "SCADA"}, {"delay_function", steady}}};
+    // Directly
+    build(config);
+    at(1.0);
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 0.5}}));
+    at(1.2);
+    EXPECT_EQ(nodeMode("SCADA"), "simulated");
+    // Once the link before it lets the messages go
+    build(config);
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 0.5}}));
+    at(2.5);
+    EXPECT_EQ(nodeMode("SCADA"), "steady_state");
+    at(3.2);  // released at 3.0
+    EXPECT_EQ(nodeMode("SCADA"), "simulated");
+    // After a node that held them: GW, once RTU_1 lets them go
+    config["nodes_characteristics"] = {{{"node", "RTU_1"}, {"delay_function", queue()}}, {{"node", "GW"}, {"delay_function", steady}}};
+    build(config);
+    at(1.0);
+    nodeCommand("RTU_1", {{"delay_function", pattern("stall", {{"duration", 2.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 0.5}}));
+    at(2.5);
+    EXPECT_EQ(nodeMode("GW"), "steady_state");
+    at(3.2);
+    EXPECT_EQ(nodeMode("GW"), "simulated");
+}
+
 // --- Faults the earlier tests did not see ----------------------------------------------------------------------------
 
 // A dump keeps what the contingency is: its credibility and its list

@@ -95,7 +95,8 @@ seed_(seed) {
     if (err)
         throw std::runtime_error("Invalid graph");
 
-    // Parse nodes individual characteristics
+    // Parse nodes individual characteristics. A contingency beyond the bound of the forged messages refuses the file
+    loading_ = true;
     std::unordered_set<std::string> nodes_with_specific_characteristics;
     if (config.contains("nodes_characteristics")) {
         for (auto node_charactistics : config["nodes_characteristics"]) {
@@ -120,6 +121,8 @@ seed_(seed) {
             }
         }
     }
+
+    loading_ = false;
 
     // Parse links individual characteristics
     std::unordered_set<std::string> links_with_specific_characteristics;
@@ -422,7 +425,7 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
     } catch (const ifm::MessageInjection::BeyondTheBound& e) {
         // Checked when the command was received; at its time, other contingencies can have taken the room: nobody is
         // there to answer to, and the node is left as it is (the corruption list goes first, nothing has changed)
-        if (mode != Mode::Execute) throw;
+        if (mode != Mode::Execute || loading_) throw;
         spdlog::error("The command for node '{}' is not applied: {}", node_name, e.what());
     }
 }
@@ -430,31 +433,36 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
 void NetworkGraph::checkInjectedTotal(const std::vector<std::string>& nodes, const nlohmann::json& list) const {
     if (nodes.size() < 2 || !list.is_array()) return;  // one node: its own check has counted it
     // The messages per second that the list gives each node, after its last "clear"
-    double list_rate = 0.0;
+    const double now = Orchestrator::get().getCurrentTime();
+    int64_t list_units = 0;
     bool clears = false;
     for (const auto& config : list) {
         if (config.empty() || !ifm::isPattern(config)) continue;
         if (config.value("pattern", std::string()) == "clear") {
             clears = true;
-            list_rate = 0.0;
+            list_units = 0;
             continue;
         }
-        ifm::FunctionContext context{0, Orchestrator::get().getCurrentTime()};
+        ifm::FunctionContext context{0, now};
         context.validate_only = true;
         const auto function = ifm::CorruptionFunctionRegistry::get().create(config, context);
-        if (const auto* injection = dynamic_cast<const ifm::MessageInjection*>(function.get())) list_rate += injection->rate();
+        if (const auto* injection = dynamic_cast<const ifm::MessageInjection*>(function.get())) list_units += injection->rateUnits();
     }
-    if (list_rate == 0.0) return;
-    double total = injected_rate_;
+    if (list_units == 0) return;
+    std::vector<std::string> cleared;
+    int64_t total = injected_units_;
     if (clears) {  // the contingencies of the nodes of the command end, once each
-        std::vector<std::string> cleared = nodes;
+        cleared = nodes;
         std::sort(cleared.begin(), cleared.end());
         cleared.erase(std::unique(cleared.begin(), cleared.end()), cleared.end());
         for (const auto& name : cleared)
-            if (const auto it = node_name_to_id_.find(name); it != node_name_to_id_.end()) total -= getNode(it->second).injectedRateKept();
+            if (const auto it = node_name_to_id_.find(name); it != node_name_to_id_.end()) total -= getNode(it->second).injectedUnitsKept();
     }
-    total += list_rate * static_cast<double>(nodes.size());
-    if (total > ifm::MessageInjection::kMaxTotalRate) throw ifm::MessageInjection::BeyondTheBound(ifm::MessageInjection::totalRefusal(total));
+    list_units *= static_cast<int64_t>(nodes.size());
+    // Beyond the bound, without the contingencies whose window is over at the time of the command
+    if (total + list_units > ifm::MessageInjection::kMaxTotalUnits) total = injectedUnitsAfter(boundTime(Mode::Validate, now), cleared);
+    total += list_units;
+    if (total > ifm::MessageInjection::kMaxTotalUnits) throw ifm::MessageInjection::BeyondTheBound(ifm::MessageInjection::totalRefusal(total));
 }
 
 void NetworkGraph::reportOneWayBackups() const {
@@ -627,11 +635,18 @@ void NetworkGraph::injectedHeldLost(const HeldMessage& message) {
     getNode(message.path.front()).injectedMessageEnded(message.injection, ifm::MessageInjection::Outcome::kLost);
 }
 
-double NetworkGraph::injectedRateAfter(double after, const std::vector<std::string>& except) const {
-    double rate = 0.0;
+int64_t NetworkGraph::injectedUnitsAfter(double after, const CommunicationElement* except) const {
+    int64_t units = 0;
     for (const auto& node : graph_fast_node_accesser_)
-        if (std::find(except.begin(), except.end(), node->getName()) == except.end()) rate += node->injectedRate(after);
-    return rate;
+        if (node.get() != except) units += node->injectedUnits(after);
+    return units;
+}
+
+int64_t NetworkGraph::injectedUnitsAfter(double after, const std::vector<std::string>& except) const {
+    int64_t units = 0;
+    for (const auto& node : graph_fast_node_accesser_)
+        if (std::find(except.begin(), except.end(), node->getName()) == except.end()) units += node->injectedUnits(after);
+    return units;
 }
 
 size_t NetworkGraph::clearContingencies() {

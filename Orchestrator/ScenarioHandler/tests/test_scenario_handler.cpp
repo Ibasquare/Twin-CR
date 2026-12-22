@@ -450,6 +450,52 @@ TEST(ScenarioCommands, TheTotalRateOfTheForgedMessagesIsBoundedForTheWholeComman
     EXPECT_EQ(forgedOn("substation_3") + forgedOn("substation_4"), 1u);
 }
 
+// A command for a later time counts, when it is received, the contingencies that are not over by its time; at its time
+// it is checked again. A command for several nodes that clears them gives back their room
+TEST(ScenarioCommands, ACommandForALaterTimeCountsWhatIsNotOverByItsTime) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const auto forged = [](json nodes, json list, double t_start) {
+        return json{{"t_start", t_start}, {"command", "change_network_characteristics"}, {"nodes", nodes}, {"links", json::array()},
+                    {"corruption_functions", list}};
+    };
+    const auto flow = [](double rate) {
+        return json{{"type", "pattern"}, {"pattern", "forged_messages"}, {"destination", "SCADA"}, {"rate", rate}, {"duration", 5}};
+    };
+    const auto forgedOn = [&session](const std::string& node) {
+        return session.model().getNodeState(node).value("integrity_contingencies", json::array()).size();
+    };
+    EXPECT_EQ(session.send(forged({"substation_1"}, json::array({flow(20000)}), 0)).at("status"), "OK");  // [0, 5)
+    session.run(1);
+    EXPECT_EQ(session.send(forged({"substation_3"}, json::array({flow(20000)}), 10)).at("status"), "OK");
+    const std::string refusal = session.send(forged({"substation_3"}, json::array({flow(20000)}), 4)).at("status");
+    EXPECT_TRUE(contains(refusal, "would total 40000 messages per second")) << refusal;
+    session.run(11);
+    EXPECT_EQ(forgedOn("substation_3"), 1u);
+    // Two nodes with 10 000 each, cleared by a command for both that gives each 10 000 again
+    session.run(16);
+    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, json::array({flow(10000)}), 16)).at("status"), "OK");
+    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, json::array({{{"type", "pattern"}, {"pattern", "clear"}}, flow(10000)}), 16)).at("status"),
+              "OK");
+}
+
+// A window that ends at the instant of a later command of the file leaves its room, at load and when the command acts
+TEST(ScenarioFile, AWindowThatEndsAtTheInstantOfACommandLeavesItsRoom) {
+    const auto forged = [](double t, const char* node, double duration) {
+        return "{\"t_start\": " + std::to_string(t) + R"(, "command": "change_network_characteristics", "nodes": [")" + node +
+               R"("], "links": [], "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 20000, "duration": )" +
+               std::to_string(duration) + "}]}";
+    };
+    const std::string file = fileOf({forged(20, "substation_1", 10), forged(30, "substation_3", 5)});
+    EXPECT_EQ(refusalAtLoad(file), "");
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = file;
+    Session session(directory, options);
+    session.run(31);
+    EXPECT_EQ(session.model().getNodeState("substation_3").value("integrity_contingencies", json::array()).size(), 1u);
+}
+
 TEST(ScenarioFile, TheTotalRateOfTheForgedMessagesIsBoundedAtLoad) {
     const auto forged = [](double t, const char* node, double rate, double duration) {
         return "{\"t_start\": " + std::to_string(t) + R"(, "command": "change_network_characteristics", "nodes": [")" + node +
@@ -487,6 +533,12 @@ TEST(ScenarioFile, TheForgedMessagesInForceAtLoadCountUntilTheirEnd) {
     const std::string refusal = refusalAtLoad(fileOf({forged(3)}), network);
     EXPECT_TRUE(contains(refusal, "would total 35000 messages per second")) << refusal;
     EXPECT_EQ(refusalAtLoad(fileOf({forged(10)}), network), "");
+    // Over at 5: a command at 5 has the room
+    EXPECT_EQ(refusalAtLoad(fileOf({forged(5)}), network), "");
+    // A clear of the node in the file gives back its room from then on
+    const std::string clear = R"({"t_start": 3, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "corruption_functions": [{"type": "pattern", "pattern": "clear"}]})";
+    EXPECT_EQ(refusalAtLoad(fileOf({clear, forged(3)}), network), "");
 }
 
 TEST(ScenarioFile, AnElementThatDoesNotExistIsRefusedAtLoad) {

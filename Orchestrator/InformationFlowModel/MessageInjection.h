@@ -13,6 +13,7 @@ co-simulation of power systems.
 #include "Information.h"
 #include "SerialisationHelper.h"
 
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <sstream>
@@ -71,16 +72,28 @@ class MessageInjection : public CorruptionFunction {
         /** The most messages per second that the contingencies of a model that are not over send together. */
         static constexpr double kMaxTotalRate = 20000.0;
 
+        /**
+         * The rates are added in millionths of a message per second, as integers, so that a sum is exact whatever the
+         * order of the additions and removals: a rate counts as its nearest millionth (unitsOf()).
+         */
+        static constexpr int64_t kUnitsPerMessage = 1000000;
+        static constexpr int64_t kMaxTotalUnits = static_cast<int64_t>(kMaxTotalRate) * kUnitsPerMessage;
+        static int64_t unitsOf(double rate) { return std::llround(rate * static_cast<double>(kUnitsPerMessage)); }
+
+        /** rate() in the units of the sums (unitsOf()). */
+        int64_t rateUnits() const { return unitsOf(rate()); }
+
         /** A contingency that would take the forged messages of the model beyond kMaxTotalRate. */
         struct BeyondTheBound : std::invalid_argument {
             using std::invalid_argument::invalid_argument;
         };
 
-        /** Why a contingency is refused when the contingencies of the model would send 'total' messages per second. */
-        static std::string totalRefusal(double total) {
+        /** Why a contingency is refused when the contingencies of the model would send 'total' (unitsOf()) messages per second. */
+        static std::string totalRefusal(int64_t total) {
             std::ostringstream message;
             message.precision(15);
-            message << "the forged messages of the model would total " << total << " messages per second, above the bound of " << kMaxTotalRate
+            message << "the forged messages of the model would total " << static_cast<double>(total) / static_cast<double>(kUnitsPerMessage)
+                    << " messages per second, above the bound of " << kMaxTotalRate
                     << " messages per second for the contingencies that are not over (in force or to come): a larger volume is a flood,"
                     << " which the pattern \"ddos\" models as the \"delay_function\" of the elements it loads";
             return message.str();
