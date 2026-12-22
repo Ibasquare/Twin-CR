@@ -9,7 +9,7 @@ co-simulation of power systems.
 /**
  * What the destinations received from the sources of measurements, as the Game Master back end reads it from the
  * database of the session (`/ifl-received`): per source, destination and second of emission, the messages sent,
- * those received so far, those received with another value than sent, and the largest transit delay.
+ * those received so far, those received with another value or validity than sent, and the largest transit delay.
  */
 
 /** [second of emission, sent, received, changed, largest delay in seconds] */
@@ -41,6 +41,8 @@ export interface ReceivedBar {
   level: BarLevel;
   /** Share of the messages of that second received so far, between 0 and 1. */
   share: number;
+  /** Share of the messages of that second that arrived with another value or validity than sent, between 0 and 1. */
+  changedShare: number;
   /** A message of that second took `RECEIVED_LIMITS.lateSeconds` or more to arrive. */
   late: boolean;
 }
@@ -50,9 +52,17 @@ export interface ReceivedRow {
   destination: string;
   bars: ReceivedBar[];
   summary: { sent: number; received: number; changed: number; maxDelay: number };
+  /** The whole line of the row. */
   text: string;
-  /** The destination misses messages or received changed values. */
-  alert: boolean;
+  /** The parts of `text`, each with what it tells: something missing, something that arrived changed, or neither. */
+  parts: ReceivedPart[];
+}
+
+export type ReceivedTone = "plain" | "missing" | "changed";
+
+export interface ReceivedPart {
+  text: string;
+  tone: ReceivedTone;
 }
 
 export const RECEIVED_LIMITS = {
@@ -83,16 +93,34 @@ function shareText(sent: number, received: number): string {
   if (received >= sent) return "all received";
   if (received === 0) return "nothing received";
   const percent = (100 * received) / sent;
-  // Never "100 %" while a message is missing
+  // Never "100 %" while a message is missing, nor "0 %" while one arrived
+  if (percent < 0.1) return "<0.1 % received";
+  if (percent < 1) return `${(Math.floor(percent * 10) / 10).toFixed(1)} % received`;
   return percent >= 99.5 ? `${Math.min(99.9, Math.floor(percent * 10) / 10).toFixed(1)} % received` : `${Math.round(percent)} % received`;
 }
 
-function summaryText(summary: ReceivedRow["summary"]): string {
-  if (summary.sent === 0 && summary.received === 0) return "nothing sent";
-  const parts = [shareText(summary.sent, summary.received)];
-  if (summary.received > 0) parts.push(`delay up to ${delayText(summary.maxDelay)}`);
-  if (summary.changed > 0) parts.push(`${summary.changed} value${summary.changed === 1 ? "" : "s"} changed`);
-  return parts.join(", ");
+function changedText(received: number, changed: number): string {
+  if (changed >= received) return "all changed";
+  const percent = (100 * changed) / received;
+  // Never "0 %" for a changed value, nor "100 %" while one arrived as sent
+  if (percent < 0.1) return "<0.1 % changed";
+  if (percent >= 99.5) return `${Math.min(99.9, Math.floor(percent * 10) / 10).toFixed(1)} % changed`;
+  // One decimal below 10 %, as the figure reads once rounded: 9.97 % is "10 %"
+  const tenths = Math.round(percent * 10) / 10;
+  return tenths < 10 ? `${tenths.toFixed(1)} % changed` : `${Math.round(percent)} % changed`;
+}
+
+/** The line of a row: share received, largest delay, share of the values received that arrived changed. */
+function summaryParts(summary: ReceivedRow["summary"]): ReceivedPart[] {
+  if (summary.sent === 0 && summary.received === 0) return [{ text: "nothing sent", tone: "plain" }];
+  const parts: ReceivedPart[] = [
+    { text: shareText(summary.sent, summary.received), tone: summary.received < summary.sent ? "missing" : "plain" },
+  ];
+  if (summary.received > 0) parts.push({ text: `delay up to ${delayText(summary.maxDelay)}`, tone: "plain" });
+  if (summary.received > 0 && summary.changed > 0) {
+    parts.push({ text: changedText(summary.received, summary.changed), tone: "changed" });
+  }
+  return parts;
 }
 
 /** One row per source and destination, with a bar for each second of the window. */
@@ -108,7 +136,8 @@ export function receivedRows(reply: ReceivedReply, settle: number = RECEIVED_LIM
       const level = levelOf(sent, received);
       const share = level === "silent" ? 0 : level === "all" ? 1 : received / sent;
       const late = received > 0 && maxDelay >= RECEIVED_LIMITS.lateSeconds;
-      bars.push({ second, sent, received, changed, maxDelay, level, share, late });
+      const changedShare = changed > 0 ? Math.min(1, changed / Math.max(sent, received)) : 0;
+      bars.push({ second, sent, received, changed, maxDelay, level, share, changedShare, late });
       if (second < to - settle) {
         summary.sent += sent;
         summary.received += received;
@@ -116,15 +145,40 @@ export function receivedRows(reply: ReceivedReply, settle: number = RECEIVED_LIM
         summary.maxDelay = Math.max(summary.maxDelay, maxDelay);
       }
     }
+    const parts = summaryParts(summary);
     return {
       source: series.source,
       destination: series.destination,
       bars,
       summary,
-      text: summaryText(summary),
-      alert: summary.received < summary.sent || summary.changed > 0,
+      text: parts.map((part) => part.text).join(", "),
+      parts,
     };
   });
+}
+
+/** Smallest height of the changed part of a bar, in pixels: one changed value among many still shows. */
+const CHANGED_MIN = 3;
+
+/**
+ * The bar of a second, in whole pixels: its height, of which the part at its top whose values arrived changed, and
+ * the gap that sets this part apart from the rest, which is drawn in the colour of the second (the two are then told
+ * by their place too, not by their colour alone). The bar is as tall as the share received, full only when nothing
+ * is missing, and whole when nothing arrived (the panel draws it pale). The changed part has the share of the
+ * messages sent that arrived changed, `CHANGED_MIN` pixels at least; it leaves two pixels to the colour of the
+ * second while a value arrived as sent, one on a bar too short for more, and takes the whole bar when every value
+ * received arrived changed.
+ */
+export function barParts(bar: ReceivedBar, height: number): { height: number; changed: number; gap: number } {
+  if (bar.level === "silent") return { height: 0, changed: 0, gap: 0 };
+  if (bar.level === "none") return { height, changed: 0, gap: 0 };
+  const tall = bar.level === "all" ? height : Math.min(height - 1, Math.max(2, Math.round(bar.share * height)));
+  if (bar.changed <= 0) return { height: tall, changed: 0, gap: 0 };
+  if (bar.changed >= bar.received) return { height: tall, changed: tall, gap: 0 };
+  const room = tall - 3;
+  if (room < 1) return { height: tall, changed: 1, gap: 0 };
+  const wanted = Math.max(CHANGED_MIN, Math.round(bar.changedShare * height));
+  return { height: tall, changed: Math.min(wanted, room), gap: 1 };
 }
 
 const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;

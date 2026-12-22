@@ -1046,9 +1046,13 @@ A state says what an element is doing; the **Nodes** panel of the diagram, in Ga
 destinations got. Closed until it is opened, it lists the nodes on screen, the ends of the network first, then the
 others, each group by name. For a node that sends measurements, and for each of its destinations, it shows one bar
 per second of emission over the last 60 simulated seconds: the share of the messages of that second received so
-far, a pale bar when none arrived, another colour when a message took one second or more, and a mark above the bar
-when a value or its validity arrived different from what was sent. The line beside it sums the window up without
-its last two seconds, whose messages may still be on their way: share received, largest delay, values changed. A
+far, a pale bar when none arrived, another colour when a message took one second or more, and in violet, at the
+top of the bar and set apart from the rest of it by a gap, the share of the messages whose value or validity
+arrived different from what was sent: three pixels at least, so that one changed value among many shows, and the
+whole bar when every value received arrived changed (the colour of a late second then gives way; the line still
+tells the delay). The line beside it sums the window up without its last two seconds, whose messages may still be
+on their way: share received, in red when messages are missing, largest delay, and in violet the share of the
+values received that arrived changed. A
 message held by a stalled queue therefore counts as not received until it is delivered, then as late. A node that
 sent nothing in the window says so. Clicking a line opens the card of the node.
 

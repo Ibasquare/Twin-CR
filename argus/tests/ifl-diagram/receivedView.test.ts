@@ -9,6 +9,7 @@ co-simulation of power systems.
 import { describe, expect, it } from "vitest";
 import {
   RECEIVED_LIMITS,
+  barParts,
   receivedRows,
   rowsBySource,
   sameSources,
@@ -62,7 +63,7 @@ describe("rows of the nodes panel", () => {
     expect(row.bars).toHaveLength(15);
     expect(row.bars[0].second).toBe(734);
     expect(row.bars[14]).toEqual({
-      second: 748, sent: 0, received: 0, changed: 0, maxDelay: 0, level: "silent", share: 0, late: false,
+      second: 748, sent: 0, received: 0, changed: 0, maxDelay: 0, level: "silent", share: 0, changedShare: 0, late: false,
     });
   });
 
@@ -86,13 +87,34 @@ describe("rows of the nodes panel", () => {
     expect(falsified.bars.filter((bar) => bar.changed > 0).map((bar) => bar.second)).toEqual([737, 739, 740]);
   });
 
+  it("gives the share of the messages of a second that arrived changed, to draw it in the bar of that second", () => {
+    const falsified = receivedRows(REPLY)[1];
+    const at = (second: number) => falsified.bars.find((bar) => bar.second === second)!;
+    // One of the 19 messages sent: the bar of the second is as tall as the share received, this part of it changed
+    expect(at(737).changedShare).toBeCloseTo(1 / 19);
+    expect(at(737).share).toBeCloseTo(16 / 19);
+    expect(at(738).changedShare).toBe(0);
+    const whole: ReceivedReply = {
+      time: 20, from: 10, to: 21,
+      sources: [{ source: "s", destination: "SCADA", seconds: [[12, 5, 5, 5, 0.02], [13, 0, 4, 2, 0.02]] }],
+    };
+    // A message received that the table of sent messages does not hold: the share is of those received
+    expect(receivedRows(whole)[0].bars.slice(2, 4).map((bar) => bar.changedShare)).toEqual([1, 0.5]);
+    // More changed values than messages, which the database should not tell: the whole second, not more
+    const over: ReceivedReply = {
+      time: 20, from: 10, to: 21,
+      sources: [{ source: "s", destination: "SCADA", seconds: [[12, 5, 5, 7, 0.02]] }],
+    };
+    expect(receivedRows(over)[0].bars[2].changedShare).toBe(1);
+  });
+
   it("sums the window up without its last seconds, whose messages may still be on their way", () => {
     const [stalled, falsified] = receivedRows(REPLY);
     // Seconds 734 to 746: 13 seconds of 35 messages, 289 received
     expect(stalled.summary).toEqual({ sent: 455, received: 289, changed: 0, maxDelay: 8.033 });
     expect(stalled.text).toBe("64 % received, delay up to 8.0 s");
     expect(falsified.summary).toEqual({ sent: 247, received: 214, changed: 3, maxDelay: 0.052 });
-    expect(falsified.text).toBe("87 % received, delay up to 0.05 s, 3 values changed");
+    expect(falsified.text).toBe("87 % received, delay up to 0.05 s, 1.4 % changed");
   });
 
   it("says 'all received' only when nothing is missing, not when the share rounds to 100 %", () => {
@@ -103,9 +125,16 @@ describe("rows of the nodes panel", () => {
     expect(receivedRows(one(1000))[0].text).toBe("all received, delay up to 0.02 s");
     expect(receivedRows(one(999))[0].text).toBe("99.9 % received, delay up to 0.02 s");
     expect(receivedRows(one(0))[0].text).toBe("nothing received");
+    // Nor "0 %" while a message arrived
+    expect(receivedRows(one(4))[0].text).toBe("0.4 % received, delay up to 0.02 s");
+    const few: ReceivedReply = {
+      time: 20, from: 10, to: 21,
+      sources: [{ source: "s", destination: "SCADA", seconds: [[12, 5000, 1, 0, 0.02]] }],
+    };
+    expect(receivedRows(few)[0].text).toBe("<0.1 % received, delay up to 0.02 s");
   });
 
-  it("marks a row whose destination misses messages or gets changed values", () => {
+  it("tells what is missing from what arrived changed, each part of the line with its tone", () => {
     const quiet: ReceivedReply = {
       time: 20, from: 10, to: 21,
       sources: [{ source: "s", destination: "SCADA", seconds: [[12, 5, 5, 0, 0.02], [13, 5, 5, 0, 0.02]] }],
@@ -114,10 +143,50 @@ describe("rows of the nodes panel", () => {
       time: 20, from: 10, to: 21,
       sources: [{ source: "s", destination: "SCADA", seconds: [[12, 5, 5, 2, 0.02]] }],
     };
-    expect(receivedRows(changedOnly)[0].alert).toBe(true);
-    expect(receivedRows(changedOnly)[0].text).toBe("all received, delay up to 0.02 s, 2 values changed");
-    expect(receivedRows(REPLY).map((row) => row.alert)).toEqual([true, true]);
-    expect(receivedRows(quiet)[0].alert).toBe(false);
+    expect(receivedRows(changedOnly)[0].text).toBe("all received, delay up to 0.02 s, 40 % changed");
+    expect(receivedRows(changedOnly)[0].parts).toEqual([
+      { text: "all received", tone: "plain" },
+      { text: "delay up to 0.02 s", tone: "plain" },
+      { text: "40 % changed", tone: "changed" },
+    ]);
+    expect(receivedRows(REPLY)[0].parts).toEqual([
+      { text: "64 % received", tone: "missing" },
+      { text: "delay up to 8.0 s", tone: "plain" },
+    ]);
+    expect(receivedRows(REPLY)[1].parts.map((part) => part.tone)).toEqual(["missing", "plain", "changed"]);
+    expect(receivedRows(quiet)[0].parts.map((part) => part.tone)).toEqual(["plain", "plain"]);
+    const lost: ReceivedReply = {
+      time: 20, from: 10, to: 21,
+      sources: [{ source: "s", destination: "SCADA", seconds: [[12, 5, 0, 0, 0]] }],
+    };
+    expect(receivedRows(lost)[0].parts).toEqual([{ text: "nothing received", tone: "missing" }]);
+  });
+
+  it("gives the changed values as a share of those received, never 0 % or 100 % for some of them", () => {
+    const one = (received: number, changed: number): string => {
+      const reply: ReceivedReply = {
+        time: 20, from: 10, to: 21,
+        sources: [{ source: "s", destination: "SCADA", seconds: [[12, received, received, changed, 0.02]] }],
+      };
+      return receivedRows(reply)[0].parts.at(-1)!.text;
+    };
+    expect(one(200, 30)).toBe("15 % changed");
+    expect(one(200, 5)).toBe("2.5 % changed");
+    expect(one(5000, 1)).toBe("<0.1 % changed");
+    expect(one(5000, 4999)).toBe("99.9 % changed");
+    expect(one(40, 40)).toBe("all changed");
+    expect(one(40, 41)).toBe("all changed");
+    // One decimal below 10 %, none from 10 %: 9.97 % is not "10.0 %"
+    expect(one(10000, 997)).toBe("10 % changed");
+    expect(one(10000, 994)).toBe("9.9 % changed");
+  });
+
+  it("does not speak of changed values where nothing was received", () => {
+    const reply: ReceivedReply = {
+      time: 20, from: 10, to: 21,
+      sources: [{ source: "s", destination: "SCADA", seconds: [[12, 5, 0, 2, 0]] }],
+    };
+    expect(receivedRows(reply)[0].text).toBe("nothing received");
   });
 
   it("says so when a source sent nothing in the part of the window that is summed up", () => {
@@ -126,7 +195,7 @@ describe("rows of the nodes panel", () => {
       sources: [{ source: "s", destination: "SCADA", seconds: [[20, 5, 2, 0, 0.02]] }],
     };
     expect(receivedRows(late)[0].text).toBe("nothing sent");
-    expect(receivedRows(late)[0].alert).toBe(false);
+    expect(receivedRows(late)[0].parts).toEqual([{ text: "nothing sent", tone: "plain" }]);
   });
 
   it("has no row before the first time step of the session", () => {
@@ -140,6 +209,54 @@ describe("rows of the nodes panel", () => {
     };
     expect(receivedRows(resent)[0].bars[2]).toMatchObject({ level: "all", share: 1 });
     expect(receivedRows(resent)[0].text).toBe("all received, delay up to 0.02 s");
+  });
+});
+
+describe("bar of a second, in pixels from its top: the changed part, a gap, the rest in the colour of the second", () => {
+  const bar = (sent: number, received: number, changed: number) => {
+    const reply: ReceivedReply = {
+      time: 20, from: 10, to: 21,
+      sources: [{ source: "s", destination: "SCADA", seconds: [[12, sent, received, changed, 0.02]] }],
+    };
+    return receivedRows(reply)[0].bars[2];
+  };
+
+  it("is as tall as the share received, in whole pixels, and full only when nothing is missing", () => {
+    expect(barParts(bar(40, 40, 0), 16)).toEqual({ height: 16, changed: 0, gap: 0 });
+    expect(barParts(bar(40, 20, 0), 16)).toEqual({ height: 8, changed: 0, gap: 0 });
+    expect(barParts(bar(40, 39, 0), 16)).toEqual({ height: 15, changed: 0, gap: 0 });
+    expect(barParts(bar(1000, 1, 0), 16)).toEqual({ height: 2, changed: 0, gap: 0 });
+  });
+
+  it("is whole, and pale in the panel, when nothing arrived: no changed part", () => {
+    expect(barParts(bar(40, 0, 0), 16)).toEqual({ height: 16, changed: 0, gap: 0 });
+    expect(barParts(bar(40, 0, 3), 16)).toEqual({ height: 16, changed: 0, gap: 0 });
+  });
+
+  it("gives the changed part its share of the messages sent, set apart from the rest by a gap", () => {
+    expect(barParts(bar(40, 40, 20), 16)).toEqual({ height: 16, changed: 8, gap: 1 });
+    expect(barParts(bar(40, 30, 10), 16)).toEqual({ height: 12, changed: 4, gap: 1 });
+  });
+
+  it("shows one changed value among many: three pixels at least", () => {
+    expect(barParts(bar(1000, 1000, 1), 16)).toEqual({ height: 16, changed: 3, gap: 1 });
+  });
+
+  it("keeps two pixels of the colour of the second while a value arrived as sent", () => {
+    expect(barParts(bar(40, 40, 39), 16)).toEqual({ height: 16, changed: 13, gap: 1 });
+    // A short bar: the changed part gives way
+    expect(barParts(bar(40, 12, 6), 16)).toEqual({ height: 5, changed: 2, gap: 1 });
+    expect(barParts(bar(40, 8, 4), 16)).toEqual({ height: 3, changed: 1, gap: 0 });
+    expect(barParts(bar(1000, 10, 1), 16)).toEqual({ height: 2, changed: 1, gap: 0 });
+  });
+
+  it("is all changed when every value received arrived changed", () => {
+    expect(barParts(bar(40, 40, 40), 16)).toEqual({ height: 16, changed: 16, gap: 0 });
+    expect(barParts(bar(40, 10, 10), 16)).toEqual({ height: 4, changed: 4, gap: 0 });
+  });
+
+  it("has no part for a second without a message", () => {
+    expect(barParts(bar(0, 0, 0), 16)).toEqual({ height: 0, changed: 0, gap: 0 });
   });
 });
 

@@ -11,6 +11,7 @@ import { backendPost } from "@/services/backend";
 import { useIflContext } from "../hooks/useIflContext";
 import {
   RECEIVED_LIMITS,
+  barParts,
   receivedRows,
   rowsBySource,
   sameSources,
@@ -31,7 +32,9 @@ const TIMES = { everyMs: 5000, afterFailureMs: 10000, afterScrollMs: 150 };
 const ROW_HEIGHT = 24;
 const BAR_WIDTH = 3;
 const BAR_HEIGHT = 16;
-const COLOURS = { all: "#0f9d8f", part: "#d9722e", none: "#c62828", late: "#e0a800", changed: "#d946ef" };
+// Violet for the values that arrived changed: it stands apart from the four other colours, also for a reader who
+// does not tell red from green or blue from yellow, and reads as text on the light and the dark themes
+const COLOURS = { all: "#0f9d8f", part: "#d9722e", none: "#c62828", late: "#e0a800", changed: "#8b5cf6" };
 
 interface Props {
   /** The diagram, to know which nodes are on screen. */
@@ -58,24 +61,32 @@ const Strip: Component<{ row: ReceivedRow }> = (props) => (
     data-testid="ifl-received-strip"
   >
     <For each={props.row.bars}>
-      {(bar, index) => (
-        <Show when={bar.level !== "silent"}>
-          <g>
-            <title>{barTitle(bar)}</title>
-            <rect
-              x={index() * BAR_WIDTH}
-              y={bar.level === "none" ? 4 : 4 + BAR_HEIGHT - Math.max(2, bar.share * BAR_HEIGHT)}
-              width={BAR_WIDTH - 1}
-              height={bar.level === "none" ? BAR_HEIGHT : Math.max(2, bar.share * BAR_HEIGHT)}
-              fill={bar.late ? COLOURS.late : COLOURS[bar.level as "all" | "part" | "none"]}
-              opacity={bar.level === "none" ? 0.35 : 1}
-            />
-            <Show when={bar.changed > 0}>
-              <rect x={index() * BAR_WIDTH} y={0} width={BAR_WIDTH - 1} height={3} fill={COLOURS.changed} />
-            </Show>
-          </g>
-        </Show>
-      )}
+      {(bar, index) => {
+        const parts = barParts(bar, BAR_HEIGHT);
+        const top = 4 + BAR_HEIGHT - parts.height;
+        const rest = parts.height - parts.changed - parts.gap;
+        return (
+          <Show when={bar.level !== "silent"}>
+            <g>
+              <title>{barTitle(bar)}</title>
+              {/* The part whose values arrived changed, from the top of the bar, then the rest of it */}
+              <Show when={parts.changed > 0}>
+                <rect x={index() * BAR_WIDTH} y={top} width={BAR_WIDTH - 1} height={parts.changed} fill={COLOURS.changed} />
+              </Show>
+              <Show when={rest > 0}>
+                <rect
+                  x={index() * BAR_WIDTH}
+                  y={top + parts.changed + parts.gap}
+                  width={BAR_WIDTH - 1}
+                  height={rest}
+                  fill={bar.late ? COLOURS.late : COLOURS[bar.level as "all" | "part" | "none"]}
+                  opacity={bar.level === "none" ? 0.35 : 1}
+                />
+              </Show>
+            </g>
+          </Show>
+        );
+      }}
     </For>
   </svg>
 );
@@ -117,7 +128,21 @@ const NodeRows: Component<NodeRowsProps> = (props) => {
               {row.source} <span class="text-text-muted">→ {row.destination}</span>
             </span>
             <Strip row={row} />
-            <span class="whitespace-nowrap" classList={{ "text-red-500": row.alert }}>{row.text}</span>
+            <span class="whitespace-nowrap">
+              <For each={row.parts}>
+                {(part, index) => (
+                  <>
+                    {index() > 0 ? ", " : ""}
+                    <span
+                      classList={{ "text-red-500": part.tone === "missing" }}
+                      style={part.tone === "changed" ? { color: COLOURS.changed } : undefined}
+                    >
+                      {part.text}
+                    </span>
+                  </>
+                )}
+              </For>
+            </span>
             <Show when={others() > 0}>
               <span class="whitespace-nowrap text-text-muted">(worst of {others() + 1} destinations)</span>
             </Show>
@@ -309,7 +334,7 @@ export const ReceivedPanel: Component<Props> = (props) => {
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.part }} />part</span>
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.none, opacity: 0.35 }} />none</span>
             <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.late }} />late (1 s or more)</span>
-            <span class="flex items-center gap-1"><span class="inline-block w-2 h-1" style={{ background: COLOURS.changed }} />value changed</span>
+            <span class="flex items-center gap-1"><span class="inline-block w-2 h-2" style={{ background: COLOURS.changed }} />value changed</span>
           </div>
         </div>
       </Show>
