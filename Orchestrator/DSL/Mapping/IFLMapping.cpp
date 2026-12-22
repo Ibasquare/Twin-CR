@@ -27,3 +27,7 @@ nlohmann::json IFLMapping::buildNetworkCharacteristicsCommand(const std::vector<
     }
     return command;
 }
+
+nlohmann::json IFLMapping::buildClearNetworkContingenciesCommand() const {
+    return nlohmann::json{{"command", "clear_network_contingencies"}};
+}

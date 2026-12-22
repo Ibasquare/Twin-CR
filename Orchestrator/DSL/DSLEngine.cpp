@@ -481,6 +481,10 @@ DSLCompletions DSLEngine::complete(const std::string& partial) const {
         PowerEventDSLParser::RuleDynamicModelLibAtom,
         PowerEventDSLParser::RuleDynamicModelAtom,
         PowerEventDSLParser::RuleNodeId,
+        // The names of the information flow model (a type, a pattern, a parameter, a word) are not words of the
+        // language: nothing is offered for them, and not the few words of the language that a name can also be
+        PowerEventDSLParser::RuleNetworkName,
+        PowerEventDSLParser::RuleNetworkWord,
     };
     auto candidates = core.collectCandidates(caret.index);
 
@@ -575,7 +579,10 @@ DSLCompletions DSLEngine::complete(const std::string& partial) const {
         auto direction = std::find(candidate.ruleList.begin(), candidate.ruleList.end(),
                                     PowerEventDSLParser::RuleVariable) != candidate.ruleList.end()
             ? DynamicModelDirection::Output : DynamicModelDirection::Input;
-        takes_variable = takes_variable || rule != PowerEventDSLParser::RuleCallExpr;
+        // A function name is no slot for a $parameter, and neither is a name of the information flow model
+        takes_variable = takes_variable || (rule != PowerEventDSLParser::RuleCallExpr
+                                            && rule != PowerEventDSLParser::RuleNetworkName
+                                            && rule != PowerEventDSLParser::RuleNetworkWord);
         switch (rule) {
             case PowerEventDSLParser::RuleSwitchId: appendIidmIds("switch"); break;
             case PowerEventDSLParser::RuleLineId: appendIidmIds("line"); break;

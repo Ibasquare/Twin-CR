@@ -1,0 +1,4 @@
+{
+  "applied": [],
+  "load_error": "Unknown drop pattern 'node_meltdown' (failure, flapping, periodic_outage, packet_loss, selective_loss, clear) (line 4: \"after 4 seconds, change network characteristics node \"ARP_2\", drop pattern node_meltdown(duration: 20 s);\")"
+}

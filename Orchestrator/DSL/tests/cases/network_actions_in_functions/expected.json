@@ -1,0 +1,105 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 30,
+          "intensity": 2.5,
+          "pattern": "ddos",
+          "ramp": 2,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "ARP_1",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "corruption_functions": [
+          {
+            "duration": 30,
+            "pattern": "sensor_drift",
+            "rate": 0.002,
+            "relative": true,
+            "signals": [
+              "NETWORK_B1_U_value",
+              "NETWORK_B2_U_value"
+            ],
+            "type": "pattern"
+          }
+        ],
+        "links": [],
+        "nodes": [
+          "ARP_1"
+        ]
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 12.5,
+          "intensity": 4,
+          "pattern": "ddos",
+          "ramp": 2,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "ARP_2",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "corruption_functions": [
+          {
+            "duration": 12.5,
+            "pattern": "sensor_drift",
+            "rate": 0.002,
+            "relative": false,
+            "signals": [
+              "NETWORK_B3_U_value",
+              "NETWORK_B2_U_value"
+            ],
+            "type": "pattern"
+          }
+        ],
+        "links": [],
+        "nodes": [
+          "ARP_2"
+        ]
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 10,
+          "pattern": "node_failure",
+          "type": "pattern"
+        },
+        "links": [],
+        "nodes": [
+          "ARP_2"
+        ]
+      },
+      "t": 8.0
+    }
+  ]
+}

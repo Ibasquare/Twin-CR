@@ -1,0 +1,169 @@
+{
+  "applied": [],
+  "completions": {
+    "after 2 seconds, c": {
+      "replace_from": 17,
+      "suggestions": [
+        "change",
+        "clear",
+        "close"
+      ]
+    },
+    "after 2 seconds, change network characteristics link from \"ARP_1\" to \"": {
+      "replace_from": 69,
+      "suggestions": [
+        "\"SCADA\"",
+        "\"substation_1\"",
+        "\"substation_2\""
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", ": {
+      "replace_from": 62,
+      "suggestions": [
+        "backup",
+        "corruption",
+        "delay",
+        "drop",
+        "node",
+        "stagger"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", backup ": {
+      "replace_from": 69,
+      "suggestions": [
+        "(",
+        "none"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", corruption ": {
+      "replace_from": 73,
+      "suggestions": [
+        "invert_control",
+        "none",
+        "pattern",
+        "random_noise_control",
+        "random_noise_measurement",
+        "shift_measurement",
+        "zero_out_measurement"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", delay ": {
+      "replace_from": 68,
+      "suggestions": [
+        "fixed",
+        "gauss",
+        "none",
+        "pattern"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ": {
+      "replace_from": 76,
+      "suggestions": []
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos": {
+      "replace_from": 76,
+      "suggestions": []
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(": {
+      "replace_from": 81,
+      "suggestions": [
+        ")"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: ": {
+      "replace_from": 92,
+      "suggestions": [
+        "(",
+        "+",
+        "-",
+        "[",
+        "false",
+        "none",
+        "pattern",
+        "true"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: 2 ": {
+      "replace_from": 94,
+      "suggestions": [
+        ")",
+        ",",
+        "h",
+        "hour",
+        "hours",
+        "min",
+        "minute",
+        "minutes",
+        "s",
+        "second",
+        "seconds"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: 2, ": {
+      "replace_from": 95,
+      "suggestions": []
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", drop ": {
+      "replace_from": 67,
+      "suggestions": [
+        "fixed",
+        "none",
+        "pattern",
+        "random"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", drop pattern failure(duration: 20 ": {
+      "replace_from": 96,
+      "suggestions": [
+        ")",
+        ",",
+        "h",
+        "hour",
+        "hours",
+        "min",
+        "minute",
+        "minutes",
+        "s",
+        "second",
+        "seconds"
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP_1\", stagger 20 ": {
+      "replace_from": 73,
+      "suggestions": [
+        "h",
+        "hour",
+        "hours",
+        "min",
+        "minute",
+        "minutes",
+        "s",
+        "second",
+        "seconds"
+      ]
+    },
+    "after 2 seconds, clear ": {
+      "replace_from": 23,
+      "suggestions": [
+        "network"
+      ]
+    },
+    "after 2 seconds, clear network ": {
+      "replace_from": 31,
+      "suggestions": [
+        "contingencies"
+      ]
+    },
+    "func f(alpha, beta) { after 0 seconds, change network characteristics node \"ARP_1\", delay pattern ": {
+      "replace_from": 98,
+      "suggestions": []
+    },
+    "func f(alpha, beta) { after 0 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: $": {
+      "replace_from": 114,
+      "suggestions": [
+        "$alpha",
+        "$beta"
+      ]
+    }
+  }
+}

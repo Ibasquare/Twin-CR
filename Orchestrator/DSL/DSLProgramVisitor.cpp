@@ -9,6 +9,7 @@ co-simulation of power systems.
 #include "DSLProgramVisitor.h"
 #include "../utils/Mode.h"
 #include "DSLEngine.h"
+#include "NetworkFunctionText.h"
 #include "Orchestrator.h"
 
 #include <fmt/core.h>
@@ -530,6 +531,15 @@ std::any DSLProgramVisitor::visitSetGridAction(PowerEventDSLParser::SetGridActio
 }
 
 std::any DSLProgramVisitor::visitNetworkAction(PowerEventDSLParser::NetworkActionContext* ctx) {
+    if (ctx->children[0]->getText() == "clear") {
+        nlohmann::json payload = ifl_mapping_.buildClearNetworkContingenciesCommand();
+        validatePayload(payload, time_context_, time_context_);
+        unsigned long id = newEventId();
+        batch_.push_back(std::make_unique<ActionEvent>(id, "clear network contingencies", time_context_, source_name_,
+                                                         parent_event_id_, time_context_, payload));
+        return std::vector<unsigned long>{id};
+    }
+
     std::vector<std::string> nodes;
     std::vector<std::pair<std::string, std::string>> links;
 
@@ -547,48 +557,80 @@ std::any DSLProgramVisitor::visitNetworkAction(PowerEventDSLParser::NetworkActio
         }
     }
 
+    // What the model receives, and each clause as the event shows it, with the references resolved
     nlohmann::json characteristics;
+    std::string delay_text;
+    std::string drop_text;
+    std::vector<std::string> corruption_texts;
+    std::string backup_text;
+    std::string stagger_text;
     for (auto* adj : ctx->networkAdjustmentClause()) {
-        if (adj->delayClause()) {
-            auto* fn = adj->delayClause()->delayFunction();
-            std::string head = fn->children[0]->getText();
-            auto numeric = fn->numericAtom();
-            auto units = fn->timeUnit();
-            if (head == "fixed") {
-                double delay = resolveTimeValueParts(numeric[0], units[0]);
-                characteristics["delay_function"] = {{"type", "fixed"}, {"delay", delay}};
-            } else {  // gauss
-                double mean = resolveTimeValueParts(numeric[0], units[0]);
-                double stddev = resolveTimeValueParts(numeric[1], units[1]);
-                characteristics["delay_function"] = {{"type", "gauss"}, {"mean", mean}, {"stddev", stddev}};
+        if (auto* delay = adj->delayClause()) {
+            if (auto* fn = delay->delayFunction()) {
+                std::string head = fn->children[0]->getText();
+                auto numeric = fn->numericAtom();
+                auto units = fn->timeUnit();
+                if (head == "fixed") {
+                    double fixed_delay = resolveTimeValueParts(numeric[0], units[0]);
+                    characteristics["delay_function"] = {{"type", "fixed"}, {"delay", fixed_delay}};
+                } else {  // gauss
+                    double mean = resolveTimeValueParts(numeric[0], units[0]);
+                    double stddev = resolveTimeValueParts(numeric[1], units[1]);
+                    characteristics["delay_function"] = {{"type", "gauss"}, {"mean", mean}, {"stddev", stddev}};
+                }
+                delay_text = describeDelayFunction(characteristics.at("delay_function"));
+            } else {
+                // 'none' is the empty function, which removes the one of the element
+                characteristics["delay_function"] = delay->networkFunction() ? buildNetworkFunction(delay->networkFunction())
+                                                                             : nlohmann::json::object();
+                delay_text = network_function_text::functionClause("delay", characteristics.at("delay_function"));
             }
-        } else if (adj->dropClause()) {
-            auto* fn = adj->dropClause()->dropFunction();
-            std::string head = fn->children[0]->getText();
-            if (head == "fixed") {
-                bool value = std::any_cast<bool>(visit(fn->booleanAtom()));
-                characteristics["drop_function"] = {{"type", "fixed"}, {"value", value}};
-            } else {  // random
-                double probability = std::any_cast<double>(visit(fn->numericAtom()));
-                characteristics["drop_function"] = {{"type", "random"}, {"value", probability}};
+        } else if (auto* drop = adj->dropClause()) {
+            if (auto* fn = drop->dropFunction()) {
+                std::string head = fn->children[0]->getText();
+                if (head == "fixed") {
+                    bool value = std::any_cast<bool>(visit(fn->booleanAtom()));
+                    characteristics["drop_function"] = {{"type", "fixed"}, {"value", value}};
+                } else {  // random
+                    double probability = std::any_cast<double>(visit(fn->numericAtom()));
+                    characteristics["drop_function"] = {{"type", "random"}, {"value", probability}};
+                }
+                drop_text = describeDropFunction(characteristics.at("drop_function"));
+            } else {
+                characteristics["drop_function"] = drop->networkFunction() ? buildNetworkFunction(drop->networkFunction())
+                                                                           : nlohmann::json::object();
+                drop_text = network_function_text::functionClause("drop", characteristics.at("drop_function"));
             }
-        } else if (adj->corruptionClause()) {
-            characteristics["corruption_functions"].push_back(buildCorruptionFunction(adj->corruptionClause()->corruptionFunction()));
+        } else if (auto* corruption = adj->corruptionClause()) {
+            if (auto* fn = corruption->corruptionFunction()) {
+                characteristics["corruption_functions"].push_back(buildCorruptionFunction(fn));
+                corruption_texts.push_back(describeCorruptionFunction(characteristics.at("corruption_functions").back()));
+            } else {
+                characteristics["corruption_functions"].push_back(buildNetworkFunction(corruption->networkFunction()));
+                corruption_texts.push_back(network_function_text::functionClause("corruption", characteristics.at("corruption_functions").back()));
+            }
+        } else if (auto* backup = adj->backupClause()) {
+            // 'none' is the null that removes the backup path
+            characteristics["backup"] = backup->networkArguments() ? buildNetworkArguments(backup->networkArguments(), NetworkArgumentsOf::Group)
+                                                                   : nlohmann::json(nullptr);
+            backup_text = network_function_text::backupClause(characteristics.at("backup"));
+        } else if (auto* stagger = adj->staggerClause()) {
+            characteristics["stagger"] = network_function_text::numberValue(resolveTimeValueParts(stagger->numericAtom(), stagger->timeUnit()));
+            stagger_text = network_function_text::staggerClause(characteristics.at("stagger"));
         }
     }
 
     nlohmann::json payload = ifl_mapping_.buildNetworkCharacteristicsCommand(nodes, links, characteristics);
     validatePayload(payload, time_context_, time_context_);
 
-    // Build the dsl_text string with resolved references
     std::vector<std::string> clauses;
     for (auto& [from, to] : links) clauses.push_back(fmt::format("link from \"{}\" to \"{}\"", from, to));
     for (auto& node : nodes) clauses.push_back(fmt::format("node \"{}\"", node));
-    if (characteristics.contains("delay_function")) clauses.push_back(describeDelayFunction(characteristics.at("delay_function")));
-    if (characteristics.contains("drop_function")) clauses.push_back(describeDropFunction(characteristics.at("drop_function")));
-    if (characteristics.contains("corruption_functions")) {
-        for (auto& fn : characteristics.at("corruption_functions")) clauses.push_back(describeCorruptionFunction(fn));
-    }
+    if (!delay_text.empty()) clauses.push_back(delay_text);
+    if (!drop_text.empty()) clauses.push_back(drop_text);
+    for (auto& text : corruption_texts) clauses.push_back(text);
+    if (!backup_text.empty()) clauses.push_back(backup_text);
+    if (!stagger_text.empty()) clauses.push_back(stagger_text);
     std::string joined_clauses;
     for (size_t i = 0; i < clauses.size(); i++) {
         if (i > 0) joined_clauses += ", ";
@@ -602,13 +644,92 @@ std::any DSLProgramVisitor::visitNetworkAction(PowerEventDSLParser::NetworkActio
     return std::vector<unsigned long>{id};
 }
 
-double DSLProgramVisitor::resolveTimeValueParts(PowerEventDSLParser::NumericAtomContext* amount_ctx, PowerEventDSLParser::TimeUnitContext* unit_ctx) {
-    double amount = std::any_cast<double>(visit(amount_ctx));
+/** The amount of a time in seconds. */
+static double toSeconds(double amount, PowerEventDSLParser::TimeUnitContext* unit_ctx) {
     std::string unit = unit_ctx->getText();
     if (unit == "seconds" || unit == "second" || unit == "s") return amount;
     if (unit == "minutes" || unit == "minute" || unit == "min") return amount * 60.0;
     if (unit == "hours" || unit == "hour" || unit == "h") return amount * 3600.0;
     throw DSLValidationException("Unknown time unit: " + unit);
+}
+
+double DSLProgramVisitor::resolveTimeValueParts(PowerEventDSLParser::NumericAtomContext* amount_ctx, PowerEventDSLParser::TimeUnitContext* unit_ctx) {
+    return toSeconds(std::any_cast<double>(visit(amount_ctx)), unit_ctx);
+}
+
+std::string DSLProgramVisitor::resolveNetworkName(PowerEventDSLParser::NetworkNameContext* ctx) {
+    if (ctx->STRING()) {
+        std::string text = ctx->STRING()->getText();
+        return text.substr(1, text.size() - 2);
+    }
+    return ctx->networkWord()->getText();
+}
+
+nlohmann::json DSLProgramVisitor::buildNetworkFunction(PowerEventDSLParser::NetworkFunctionContext* ctx) {
+    if (ctx->networkPattern()) return buildNetworkPattern(ctx->networkPattern());
+    nlohmann::json function = buildNetworkArguments(ctx->networkArguments(), NetworkArgumentsOf::Function);
+    function["type"] = resolveNetworkName(ctx->networkName());
+    return function;
+}
+
+nlohmann::json DSLProgramVisitor::buildNetworkPattern(PowerEventDSLParser::NetworkPatternContext* ctx) {
+    nlohmann::json function = buildNetworkArguments(ctx->networkArguments(), NetworkArgumentsOf::Pattern);
+    function["type"] = "pattern";
+    function["pattern"] = resolveNetworkName(ctx->networkName());
+    return function;
+}
+
+nlohmann::json DSLProgramVisitor::buildNetworkArguments(PowerEventDSLParser::NetworkArgumentsContext* ctx, NetworkArgumentsOf owner) {
+    nlohmann::json arguments = nlohmann::json::object();
+    if (!ctx) return arguments;  // a function or a pattern written without parentheses
+    for (auto* argument : ctx->networkArgument()) {
+        std::string name = resolveNetworkName(argument->networkName());
+        // The name before the parentheses is the type, the name after 'pattern' is the pattern: given again as a
+        // parameter, one of the two would be dropped without a word
+        if (owner != NetworkArgumentsOf::Group && name == "type") {
+            throw DSLValidationException("'type' is not a parameter: the type of a function is the name written before its parentheses");
+        }
+        if (owner == NetworkArgumentsOf::Pattern && name == "pattern") {
+            throw DSLValidationException("'pattern' is not a parameter: the pattern is the name written after 'pattern'");
+        }
+        if (arguments.contains(name)) throw DSLValidationException("Parameter '" + name + "' is given twice");
+        arguments[name] = buildNetworkValue(argument->networkValue());
+    }
+    return arguments;
+}
+
+nlohmann::json DSLProgramVisitor::buildNetworkValue(PowerEventDSLParser::NetworkValueContext* ctx) {
+    if (ctx->varRef()) {
+        // A parameter of the enclosing function, with the kind of value it was called with
+        auto value = std::any_cast<ParamValue>(visit(ctx->varRef()));
+        if (auto* text = std::get_if<std::string>(&value)) return *text;
+        if (auto* flag = std::get_if<bool>(&value)) return *flag;
+        return network_function_text::numberValue(std::get<double>(value));
+    }
+    if (ctx->signedNumericAtom()) {
+        double value = std::any_cast<double>(visit(ctx->signedNumericAtom()));
+        if (ctx->timeUnit()) value = toSeconds(value, ctx->timeUnit());
+        return network_function_text::numberValue(value);
+    }
+    if (ctx->booleanLiteral()) return ctx->booleanLiteral()->getText() == "true";
+    if (ctx->STRING()) {
+        std::string text = ctx->STRING()->getText();
+        return text.substr(1, text.size() - 2);
+    }
+    if (ctx->networkList()) {
+        nlohmann::json list = nlohmann::json::array();
+        for (auto* item : ctx->networkList()->networkValue()) list.push_back(buildNetworkValue(item));
+        return list;
+    }
+    if (ctx->networkPattern()) return buildNetworkPattern(ctx->networkPattern());
+    if (ctx->networkName()) {
+        nlohmann::json function = buildNetworkArguments(ctx->networkArguments(), NetworkArgumentsOf::Function);
+        function["type"] = resolveNetworkName(ctx->networkName());
+        return function;
+    }
+    if (ctx->networkArguments()) return buildNetworkArguments(ctx->networkArguments(), NetworkArgumentsOf::Group);
+    if (ctx->networkWord()) return ctx->networkWord()->getText();
+    return nullptr;  // 'none'
 }
 
 double DSLProgramVisitor::resolveLikelihood(PowerEventDSLParser::LikelihoodClauseContext* ctx) {

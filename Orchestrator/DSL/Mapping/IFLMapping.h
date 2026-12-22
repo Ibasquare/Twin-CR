@@ -22,6 +22,8 @@ class IFLMapping {
     public:
         nlohmann::json buildNetworkCharacteristicsCommand(const std::vector<std::string>& nodes, const std::vector<std::pair<std::string, std::string>>& links,
                                                           const nlohmann::json& characteristics) const;
+        /** The end of the contingency patterns on every node and link of the information flow model. */
+        nlohmann::json buildClearNetworkContingenciesCommand() const;
 };
 
 #endif // IFL_MAPPING_H

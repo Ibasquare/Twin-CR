@@ -143,6 +143,8 @@ networkAction
   : 'change' 'network' 'characteristics'
     (linkStatement (',' nodeStatement)? | nodeStatement)
     (',' networkAdjustmentClause)*
+  // The end of the contingency patterns on every node and link, and of the staggered changes in progress
+  | 'clear' 'network' 'contingencies'
   ;
 
 linkStatement
@@ -157,6 +159,8 @@ networkAdjustmentClause
   : delayClause
   | dropClause
   | corruptionClause
+  | backupClause
+  | staggerClause
   ;
 
 linkClause
@@ -171,8 +175,9 @@ nodeId
   : stringAtom
   ;
 
+// 'none' removes the function of the element
 delayClause
-  : 'delay' delayFunction
+  : 'delay' (delayFunction | 'none' | networkFunction)
   ;
 
 delayFunction
@@ -181,7 +186,7 @@ delayFunction
   ;
 
 dropClause
-  : 'drop' dropFunction
+  : 'drop' (dropFunction | 'none' | networkFunction)
   ;
 
 dropFunction
@@ -190,7 +195,67 @@ dropFunction
   ;
 
 corruptionClause
-  : 'corruption' corruptionFunction
+  : 'corruption' (corruptionFunction | networkFunction)
+  ;
+
+// The backup path of the element: its parameters, or 'none' to remove it
+backupClause
+  : 'backup' (networkArguments | 'none')
+  ;
+
+// The time between two elements of the statement: the change reaches them one after the other
+staggerClause
+  : 'stagger' numericAtom timeUnit
+  ;
+
+// Any function of the information flow model, written as its cyber configuration writes it: the type, then the
+// parameters by name. The names are those of the model, which checks them: the language does not list them.
+networkFunction
+  : networkPattern
+  | networkName networkArguments?
+  ;
+
+// A contingency pattern of the model: 'pattern ddos(intensity: 2, duration: 1 min)'
+networkPattern
+  : 'pattern' networkName networkArguments?
+  ;
+
+networkArguments
+  : '(' (networkArgument (',' networkArgument)*)? ')'
+  ;
+
+networkArgument
+  : networkName ':' networkValue
+  ;
+
+networkValue
+  : varRef  // Before the atoms so that they don't pin a bare '$x' to their own type.
+  | signedNumericAtom timeUnit?  // With a unit: a time, given to the model in seconds
+  | booleanLiteral
+  | STRING
+  | 'none'  // No value: removes the parameter where the model allows it
+  | networkList
+  | networkPattern
+  | networkName networkArguments  // A function as a parameter: 'service_time: exponential(mean: 0.002)'
+  | networkArguments  // A group of parameters: 'plausibility: (min: 200, max: 235)'
+  | networkWord  // A word of the model: 'credibility: credible'
+  ;
+
+networkList
+  : '[' (networkValue (',' networkValue)*)? ']'
+  ;
+
+// A name of the model. Between quotes when it is a word of the language that networkWord does not list.
+networkName
+  : networkWord
+  | STRING
+  ;
+
+// The words of the language that are also names of the model can be written without quotes
+networkWord
+  : IDENTIFIER
+  | 'fixed' | 'gauss' | 'random' | 'delay' | 'value' | 'mean' | 'stddev' | 'min' | 'from' | 'to' | 'after'
+  | 'linear' | 'likelihood' | 'range' | 'clear'
   ;
 
 corruptionFunction

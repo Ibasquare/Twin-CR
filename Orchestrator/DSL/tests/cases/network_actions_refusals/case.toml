@@ -1,0 +1,54 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+duration = 2
+period = 1.0
+
+rejected = [
+  # A pattern, a type or a parameter that the model does not have
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", delay pattern blackout(duration: 10 s);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern blackout(duration: 10 s);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", corruption pattern blackout(duration: 10 s);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", delay teleport(speed: 3);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop teleport(speed: 3);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", corruption teleport(speed: 3);",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", delay pattern ddos(strength: 2);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", corruption pattern frozen_values(likelihood: 0.5);",
+  # A parameter that is missing
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern periodic_outage(down: 2 s);",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", delay pattern stall;",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", delay pattern latency(duration: 10 s);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern packet_loss;",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", backup(drop_function: random(value: 0.1));",
+  # A value out of its range, or of the wrong kind
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern packet_loss(rate: 1.5);",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", delay pattern pulsed_flood(period: 10 s, duty: 1.5);",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", delay pattern ddos(intensity: -2);",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", delay pattern ddos(intensity: strong);",
+  "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", backup(switchover: -1);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern selective_loss(kinds: [alarm]);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", corruption pattern noisy_values(stddev: 0.1, selection_seed: 1.5);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", corruption pattern frozen_values(credibility: non_credible);",
+  # An element that the network does not have, or that cannot take the pattern
+  "after 1 seconds, change network characteristics node \"nowhere\", drop pattern failure;",
+  "after 1 seconds, change network characteristics link from \"substation_1\" to \"SCADA\", drop pattern failure;",
+  "after 1 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: 2);",
+  # What the language itself refuses
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern failure(duration: 10 s, duration: 20 s);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern failure(type: \"fixed\");",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern failure(pattern: \"flapping\");",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern failure(\"pattern\": \"flapping\");",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop random(\"type\": \"fixed\", value: 0.1);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern failure(duration 10);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern;",
+  "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern failure(duration: 10 parsecs);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", stagger 20;",
+  "after 1 seconds, change network characteristics drop pattern failure;",
+  "after 1 seconds, clear network contingencies node \"ARP_1\";",
+  "func f(target) { after 0 seconds, change network characteristics node \"ARP_1\", drop pattern failure(duration: $missing seconds); } after 1 seconds, f(\"x\");",
+]

@@ -16,13 +16,14 @@ co-simulation of power systems.
 #include <string_view>
 
 /** Reserved words of the DSL: every quoted literal in the grammar that is not an element type. */
-inline constexpr std::array<std::string_view, 62> DSL_KEYWORDS = {{
-    "after","and","at","by","change","characteristics","close","cluster","completed","corruption","decrease",
-    "def","delay","drop","false","fixed","from","func","gauss","h","hour","hours","increase","input",
-    "invert_control","is","law","likelihood","linear","link","mean","min","minute","minutes","network","node",
-    "none","on","open","or","output","random","random_noise_control","random_noise_measurement","range",
-    "regex","s","second","seconds","set","shift_measurement","stddev","tagged","to","transformer","true",
-    "validate","value","when","when_rearming","with","zero_out_measurement"
+inline constexpr std::array<std::string_view, 67> DSL_KEYWORDS = {{
+    "after","and","at","backup","by","change","characteristics","clear","close","cluster","completed",
+    "contingencies","corruption","decrease","def","delay","drop","false","fixed","from","func","gauss","h",
+    "hour","hours","increase","input","invert_control","is","law","likelihood","linear","link","mean","min",
+    "minute","minutes","network","node","none","on","open","or","output","pattern","random",
+    "random_noise_control","random_noise_measurement","range","regex","s","second","seconds","set",
+    "shift_measurement","stagger","stddev","tagged","to","transformer","true","validate","value","when",
+    "when_rearming","with","zero_out_measurement"
 }};
 
 /** The gridElementType alternatives. Two of them start with a digit. */

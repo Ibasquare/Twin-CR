@@ -126,6 +126,19 @@ class DSLProgramVisitor : public PowerEventDSLBaseVisitor {
         double resolveLikelihood(PowerEventDSLParser::LikelihoodClauseContext* ctx);
         nlohmann::json buildCorruptionFunction(PowerEventDSLParser::CorruptionFunctionContext* ctx);
 
+        /** What the parentheses belong to: it decides which names they cannot hold. */
+        enum class NetworkArgumentsOf { Function, Pattern, Group };
+        /**
+         * The functions of the information flow model in their general form: the type or the pattern, then the
+         * parameters by name. They build what the cyber configuration writes for the same function, and leave the
+         * names and the values to the model, which checks them when the statement is validated.
+         */
+        nlohmann::json buildNetworkFunction(PowerEventDSLParser::NetworkFunctionContext* ctx);
+        nlohmann::json buildNetworkPattern(PowerEventDSLParser::NetworkPatternContext* ctx);
+        nlohmann::json buildNetworkArguments(PowerEventDSLParser::NetworkArgumentsContext* ctx, NetworkArgumentsOf owner);
+        nlohmann::json buildNetworkValue(PowerEventDSLParser::NetworkValueContext* ctx);
+        std::string resolveNetworkName(PowerEventDSLParser::NetworkNameContext* ctx);
+
         ResolvedPercentTargets resolveAdjustGridAction(PowerEventDSLParser::AdjustGridActionContext* ctx);
         ResolvedGridTargets resolveSetGridAction(PowerEventDSLParser::SetGridActionContext* ctx);
         ResolvedRampSetTargets resolveRampSetGridAction(PowerEventDSLParser::RampSetGridActionContext* ctx);

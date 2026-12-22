@@ -1,0 +1,322 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 20,
+          "pattern": "node_failure",
+          "type": "pattern"
+        },
+        "links": [],
+        "nodes": [
+          "ARP_1"
+        ]
+      },
+      "t": 1.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "delay": 5,
+          "duration": 120,
+          "pattern": "router_failure",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "ARP_2",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 60,
+          "mean_down": 5,
+          "mean_up": 20,
+          "pattern": "flapping",
+          "type": "pattern"
+        },
+        "links": [],
+        "nodes": [
+          "ARP_2"
+        ]
+      },
+      "t": 3.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "cycles": 3,
+          "down": 2,
+          "pattern": "periodic_outage",
+          "period": 10,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_1",
+            "to": "ARP_1"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "mean_burst": 3,
+          "pattern": "packet_loss",
+          "rate": 0.2,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_2",
+            "to": "ARP_1"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 5.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 300,
+          "kinds": [
+            "control"
+          ],
+          "pattern": "selective_loss",
+          "type": "pattern"
+        },
+        "links": [],
+        "nodes": [
+          "SCADA"
+        ]
+      },
+      "t": 6.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "pattern": "selective_loss",
+          "rate": 0.5,
+          "selection_seed": 7,
+          "share": 0.2,
+          "topics": [
+            "substation_*"
+          ],
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 7.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "delay": 10,
+          "duration": 60,
+          "intensity": 2,
+          "pattern": "ddos",
+          "ramp": 5,
+          "recovery": 10,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "ARP_1",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 8.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 60,
+          "duty": 0.3,
+          "intensity": 3,
+          "pattern": "pulsed_flood",
+          "period": 10,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 9.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 15,
+          "pattern": "stall",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 10.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 120,
+          "extra_delay": 0.05,
+          "factor": 0.25,
+          "pattern": "degraded_capacity",
+          "recovery": 5,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_1",
+            "to": "ARP_1"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 11.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 60,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "recovery": 10,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_2",
+            "to": "ARP_1"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 12.0
+    }
+  ],
+  "read_back": {
+    "link ARP_1 SCADA": {
+      "corruption_functions": [],
+      "delay_function": {
+        "_added": [
+          "background_load"
+        ],
+        "_nominal": {
+          "background_load": null
+        },
+        "_patterns": [
+          {
+            "from": 18.0,
+            "pattern": "ddos",
+            "recovery": 10,
+            "sets": [
+              "background_load"
+            ],
+            "to": 78.0
+          }
+        ],
+        "background_load": {
+          "times": [
+            18.0,
+            23.0,
+            78.0,
+            88.0
+          ],
+          "type": "linear",
+          "values": [
+            0.0,
+            2.0,
+            2.0,
+            0.0
+          ]
+        },
+        "link_rate_bps": 256000,
+        "max_backlog_seconds": 2.0,
+        "message_size_bytes": 60,
+        "propagation_delay": 0.005,
+        "type": "queue"
+      },
+      "drop_function": null
+    },
+    "link substation_4 ARP_2": {
+      "corruption_functions": [],
+      "delay_function": {
+        "_added": [
+          "pause"
+        ],
+        "_nominal": {
+          "pause": null
+        },
+        "_patterns": [
+          {
+            "from": 10.0,
+            "pattern": "stall",
+            "sets": [
+              "pause"
+            ],
+            "to": 25.0
+          }
+        ],
+        "link_rate_bps": 64000,
+        "max_backlog_seconds": 5.0,
+        "message_size_bytes": 60,
+        "pause": {
+          "end": 25.0,
+          "start": 10.0
+        },
+        "propagation_delay": 0.01,
+        "type": "queue"
+      },
+      "drop_function": null
+    },
+    "node ARP_1": {
+      "corruption_functions": [],
+      "delay_function": null,
+      "drop_function": {
+        "duration": 20,
+        "pattern": "node_failure",
+        "type": "pattern"
+      }
+    }
+  }
+}

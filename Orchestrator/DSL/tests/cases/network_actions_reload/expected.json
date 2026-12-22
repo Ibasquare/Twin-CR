@@ -1,0 +1,189 @@
+{
+  "applied": [
+    {
+      "command": {
+        "backup": {
+          "delay_function": {
+            "link_rate_bps": 128000,
+            "message_size_bytes": 60,
+            "type": "queue"
+          },
+          "switchover": 5
+        },
+        "command": "change_network_characteristics",
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 1.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 30,
+          "pattern": "stall",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "ARP_1",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "corruption_functions": [
+          {
+            "duration": 60,
+            "kinds": [
+              "analogue"
+            ],
+            "pattern": "frozen_values",
+            "type": "pattern"
+          }
+        ],
+        "links": [],
+        "nodes": [
+          "ARP_1"
+        ]
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "backup": {
+          "drop_function": {
+            "duration": 120,
+            "pattern": "router_failure",
+            "type": "pattern"
+          }
+        },
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 120,
+          "pattern": "router_failure",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "ARP_2",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "backup": {
+          "drop_function": {}
+        },
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "max_backlog_seconds": null,
+          "offered_messages_per_second": 30,
+          "type": "queue",
+          "update": true
+        },
+        "links": [
+          {
+            "from": "ARP_2",
+            "to": "SCADA"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 5.0
+    },
+    {
+      "command": {
+        "backup": null,
+        "command": "change_network_characteristics",
+        "drop_function": {},
+        "links": [
+          {
+            "from": "SCADA",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 6.0
+    },
+    {
+      "command": {
+        "command": "clear_network_contingencies"
+      },
+      "t": 8.0
+    }
+  ],
+  "read_back": {
+    "link ARP_2 SCADA": {
+      "backup": {
+        "delay_function": {
+          "link_rate_bps": 128000,
+          "message_size_bytes": 60,
+          "propagation_delay": 0.28,
+          "type": "queue"
+        },
+        "switchover": 5.0
+      },
+      "corruption_functions": [],
+      "delay_function": {
+        "link_rate_bps": 256000,
+        "message_size_bytes": 60,
+        "offered_messages_per_second": 30,
+        "propagation_delay": 0.005,
+        "type": "queue"
+      },
+      "drop_function": null
+    },
+    "link SCADA ARP_2": {
+      "corruption_functions": [],
+      "delay_function": {
+        "link_rate_bps": 256000,
+        "max_backlog_seconds": 2.0,
+        "message_size_bytes": 60,
+        "propagation_delay": 0.005,
+        "type": "queue"
+      },
+      "drop_function": null
+    },
+    "link substation_3 ARP_2": {
+      "backup": {
+        "delay_function": {
+          "link_rate_bps": 128000,
+          "message_size_bytes": 60,
+          "type": "queue"
+        },
+        "switchover": 5.0
+      },
+      "corruption_functions": [],
+      "delay_function": {
+        "link_rate_bps": 64000,
+        "max_backlog_seconds": 5.0,
+        "message_size_bytes": 60,
+        "propagation_delay": 0.01,
+        "type": "queue"
+      },
+      "drop_function": null
+    },
+    "node ARP_1": {
+      "corruption_functions": [],
+      "delay_function": null,
+      "drop_function": null
+    }
+  },
+  "reloaded_at": 3.0
+}

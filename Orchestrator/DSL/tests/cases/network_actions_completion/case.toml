@@ -1,0 +1,35 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+duration = 2
+period = 1.0
+
+completions = [
+  "after 2 seconds, c",
+  "after 2 seconds, clear ",
+  "after 2 seconds, clear network ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", delay ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", drop ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", corruption ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", backup ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", stagger 20 ",
+  # A type, a pattern and a parameter are names of the model, which the language does not list
+  "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos",
+  "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(",
+  "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: 2 ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: 2, ",
+  "after 2 seconds, change network characteristics node \"ARP_1\", drop pattern failure(duration: 20 ",
+  # In a function, a parameter of the function can be a value, and cannot be a name
+  "func f(alpha, beta) { after 0 seconds, change network characteristics node \"ARP_1\", delay pattern ddos(intensity: $",
+  "func f(alpha, beta) { after 0 seconds, change network characteristics node \"ARP_1\", delay pattern ",
+  # A node is still completed after an operator that has names of its own
+  "after 2 seconds, change network characteristics link from \"ARP_1\" to \"",
+]
