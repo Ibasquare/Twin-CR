@@ -1,0 +1,74 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "type": "random",
+          "value": 0.25
+        },
+        "links": [],
+        "nodes": [
+          "ARP_1"
+        ]
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "delay": 0.15,
+          "type": "fixed"
+        },
+        "links": [
+          {
+            "from": "substation_1",
+            "to": "ARP_1"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 4.0
+    }
+  ],
+  "completions": {
+    "after 2 seconds, change network characteristics link from \"ARP_1\" to \"": {
+      "replace_from": 69,
+      "suggestions": [
+        "\"SCADA\"",
+        "\"substation_1\"",
+        "\"substation_2\""
+      ]
+    },
+    "after 2 seconds, change network characteristics node \"ARP": {
+      "replace_from": 53,
+      "suggestions": [
+        "\"ARP_1\"",
+        "\"ARP_2\""
+      ]
+    }
+  },
+  "read_back": {
+    "link substation_1 ARP_1": {
+      "corruption_functions": [],
+      "delay_function": {
+        "delay": 0.15,
+        "type": "fixed"
+      },
+      "drop_function": null
+    },
+    "node ARP_1": {
+      "corruption_functions": [],
+      "delay_function": null,
+      "drop_function": {
+        "type": "random",
+        "value": 0.25
+      }
+    }
+  },
+  "rejections": {
+    "after 1 seconds, change network characteristics link from \"substation_1\" to \"SCADA\", drop random 0.25;": "No link from substation_1 to SCADA exists (line 1: \"after 1 seconds, change network characteristics link from \"substation_1\" to \"SCADA\", drop random 0.25;\")",
+    "after 1 seconds, change network characteristics node \"nowhere\", drop random 0.25;": "nowhere does not exist (line 1: \"after 1 seconds, change network characteristics node \"nowhere\", drop random 0.25;\")"
+  }
+}

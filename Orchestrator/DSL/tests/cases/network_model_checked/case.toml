@@ -1,0 +1,24 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+duration = 8
+period = 1.0
+
+# The names come from the model of the case, not from a list given to a mock
+completions = [
+  "after 2 seconds, change network characteristics node \"ARP",
+  "after 2 seconds, change network characteristics link from \"ARP_1\" to \"",
+]
+
+# Each one is submitted on its own once the script is loaded, and refused by the model itself
+rejected = [
+  "after 1 seconds, change network characteristics node \"nowhere\", drop random 0.25;",
+  "after 1 seconds, change network characteristics link from \"substation_1\" to \"SCADA\", drop random 0.25;",
+]
+
+read_back = ["node ARP_1", "link substation_1 ARP_1"]

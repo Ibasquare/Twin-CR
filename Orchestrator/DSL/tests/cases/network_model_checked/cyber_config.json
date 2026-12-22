@@ -1,0 +1,18 @@
+{
+  "links_characteristics_by_link_type": [
+    {"fromtype": "RTU", "totype": "ARP",
+     "delay_function": {"type": "queue", "link_rate_bps": 64000, "message_size_bytes": 60,
+                        "propagation_delay": 0.01, "max_backlog_seconds": 5.0}},
+    {"fromtype": "ARP", "totype": "SCADA",
+     "delay_function": {"type": "queue", "link_rate_bps": 256000, "message_size_bytes": 60,
+                        "propagation_delay": 0.005, "max_backlog_seconds": 2.0}}
+  ],
+  "links": [
+    {"from": "substation_1", "fromtype": "RTU", "to": "ARP_1", "totype": "ARP"},
+    {"from": "substation_2", "fromtype": "RTU", "to": "ARP_1", "totype": "ARP"},
+    {"from": "substation_3", "fromtype": "RTU", "to": "ARP_2", "totype": "ARP"},
+    {"from": "substation_4", "fromtype": "RTU", "to": "ARP_2", "totype": "ARP"},
+    {"from": "ARP_1", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA"},
+    {"from": "ARP_2", "fromtype": "ARP", "to": "SCADA", "totype": "SCADA"}
+  ]
+}

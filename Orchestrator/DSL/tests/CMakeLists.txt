@@ -8,7 +8,18 @@
 
 # DSL regression cases. Each case directory under cases/ becomes one CTest entry, so `make test` reports them
 # individually. They are fast (no Dynawo, no NATS, no ClickHouse) and are meant to be run on every build.
-add_executable(dsl_test DslTestRunner.cpp)
+# A case that has a cyber_config.json runs its network commands through the real ScenarioHandler and the real
+# information flow model, with its models registered. The doubles of ScenarioHandler/tests stand for the classes
+# that would reach ClickHouse, NATS and Dynawo, as in the tests of the scenario handler.
+set(DSL_TEST_SCENARIO_HANDLER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../ScenarioHandler/tests)
+set(DSL_TEST_IFM_MODELS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../ifm-models)
+add_executable(dsl_test
+    DslTestRunner.cpp
+    ${DSL_TEST_SCENARIO_HANDLER_DIR}/TestDoubles.cpp
+    ${DSL_TEST_IFM_MODELS_DIR}/Register.cpp
+    ${DSL_TEST_IFM_MODELS_DIR}/PlausibilityCheck.cpp
+)
+target_include_directories(dsl_test PRIVATE ${DSL_TEST_SCENARIO_HANDLER_DIR} ${DSL_TEST_IFM_MODELS_DIR})
 
 target_link_libraries(dsl_test PRIVATE
     dsl

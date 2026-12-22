@@ -15,18 +15,26 @@ co-simulation of power systems.
  *   case.toml      optional: duration, period, a command submitted mid-run (command_at/command),
  *                  measurements to feed when/when_rearming clauses (keyed by
  *                  iidm_id, or by dynamic_model for an output on a purely dynamic model), and a
- *                  reload_at / cancel_at / replace_at point, and partial statements to complete
+ *                  reload_at / cancel_at / replace_at point, partial statements to complete, statements that
+ *                  must be refused (rejected), and elements whose characteristics are read at the end (read_back)
+ *   cyber_config.json  optional: the communication network of the case. With it, the commands that change the
+ *                  network go through the real ScenarioHandler and the real information flow model, which check
+ *                  them when the statement is loaded and apply them when it comes due. Without it, they are
+ *                  recorded and nothing checks them.
  *
  * What is recorded is the stream of commands the engine hands its ScenarioHandlerInterface, each stamped with the
  * simulation time it was applied at. That is the engine's entire observable output, so a case pins down timing,
  * ordering, id resolution and payload shape at once, without Dynawo, NATS or ClickHouse.
  */
 
+#include "ClickHouseLogger.h"
 #include "DSLEngine.h"
 #include "ExampleDynawoInterface.h"
 #include "Information.h"
+#include "InformationFlowModel.h"
 #include "Orchestrator.h"
 #include "RecordingScenarioHandler.h"
+#include "ScenarioHandler.h"
 #include "TmpDirClickHouseLogger.h"
 
 #include <nlohmann/json.hpp>
@@ -37,7 +45,9 @@ co-simulation of power systems.
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -68,6 +78,11 @@ struct CaseSpec {
     std::string command;
     // Partially typed statements to ask the engine to complete, once the script is loaded
     std::vector<std::string> completions;
+    // Statements submitted one by one once the script is loaded, each of which the engine must refuse
+    std::vector<std::string> rejected;
+    // Elements of the communication network whose characteristics are read from the model at the end of the run:
+    // "node <name>" or "link <from> <to>". Needs a cyber_config.json.
+    std::vector<std::string> read_back;
     std::vector<Measurement> measurements;
 };
 
@@ -90,6 +105,13 @@ CaseSpec readCaseSpec(const std::filesystem::path& case_dir) {
     if (auto* completions = table["completions"].as_array()) {
         for (auto& node : *completions) {
             if (auto partial = node.value<std::string>()) spec.completions.push_back(*partial);
+        }
+    }
+    for (auto [key, list] : {std::pair{"rejected", &spec.rejected}, std::pair{"read_back", &spec.read_back}}) {
+        if (auto* entries = table[key].as_array()) {
+            for (auto& node : *entries) {
+                if (auto entry = node.value<std::string>()) list->push_back(*entry);
+            }
         }
     }
     if (auto* measurements = table["measurements"].as_array()) {
@@ -143,6 +165,51 @@ nlohmann::json replaceMatchingEvent(DSLEngine& engine, const std::string& match,
     }
 }
 
+/**
+ * The recording handler of a case that has a communication network. A command that changes the network goes to the
+ * real ScenarioHandler first, on the real information flow model, so the case asserts on what the model accepts and
+ * refuses rather than on what a mock lets through; a refusal is an exception, as the real handler raises it, and a
+ * refused command is not recorded. Without a real handler it is the plain RecordingScenarioHandler.
+ */
+class ModelCheckedScenarioHandler : public RecordingScenarioHandler {
+    public:
+        void checkWith(ScenarioHandler* handler) { handler_ = handler; }
+
+        nlohmann::json applyScenario(const nlohmann::json& scenario, Mode mode) override {
+            std::string command = scenario.value("command", std::string());
+            if (handler_ && (command == "change_network_characteristics" || command == "clear_network_contingencies")) {
+                nlohmann::json reply = handler_->applyScenario(scenario, mode);
+                if (reply.value("status", std::string("OK")) != "OK") return reply;
+            }
+            return RecordingScenarioHandler::applyScenario(scenario, mode);
+        }
+
+        std::vector<std::string> listNodes() override {
+            return handler_ ? handler_->listNodes() : RecordingScenarioHandler::listNodes();
+        }
+        std::vector<std::string> listDestinations(const std::string& source) override {
+            return handler_ ? handler_->listDestinations(source) : RecordingScenarioHandler::listDestinations(source);
+        }
+
+    private:
+        ScenarioHandler* handler_ = nullptr;
+};
+
+/** The characteristics the model holds for "node <name>" or "link <from> <to>", or why they cannot be read. */
+nlohmann::json readBack(ScenarioHandler& handler, const std::string& element) {
+    std::istringstream words(element);
+    std::string kind, first, second;
+    words >> kind >> first >> second;
+    try {
+        nlohmann::json request = kind == "link"
+            ? nlohmann::json{{"command", "get_link_characteristics"}, {"link", {{"from", first}, {"to", second}}}}
+            : nlohmann::json{{"command", "get_node_characteristics"}, {"node", first}};
+        return handler.applyScenario(request, Mode::Execute).at("reply");
+    } catch (const std::exception& e) {
+        return {{"error", e.what()}};
+    }
+}
+
 nlohmann::json readJson(const std::filesystem::path& path) {
     std::ifstream stream(path);
     return nlohmann::json::parse(stream);
@@ -168,14 +235,30 @@ int main(int argc, char** argv) {
         // The Orchestrator emits its DumpStateEvent every dump_period, so one dump event lands at reload_at
         config_text += "dump_period = " + std::to_string(*spec.reload_at) + "\n";
     }
+    // A case with a communication network of its own runs on the real information flow model
+    const bool has_network = std::filesystem::exists(case_dir / "cyber_config.json");
+    if (has_network) config_text += "[hmi]\nlocation = \"SCADA\"\n[information_flow_model]\nseed = 1\n";
     config_text += "[input_files]\ndsl_file = \"script.dsl\"\n";
+    if (has_network) config_text += "cyber_config_file = \"cyber_config.json\"\n";
     toml::table config = toml::parse(config_text);
 
     Orchestrator::create(case_dir, config, 0.0, spec.duration, "dsl_test");
 
     ExampleDynawoInterface dynawo_interface(NORDIC_NETWORK_FILE, NORDIC_OUTPUTS_FILE, NORDIC_INPUTS_FILE);
 
-    RecordingScenarioHandler scenario_handler;
+    // The model and its handler, when the case has a network. They belong to one Orchestrator: a reload builds
+    // them again, from the dump of the model.
+    std::unique_ptr<ClickHouseLogger> model_logger;
+    std::unique_ptr<InformationFlowModel> model;
+    std::unique_ptr<ScenarioHandler> model_handler;
+
+    ModelCheckedScenarioHandler scenario_handler;
+    if (has_network) {
+        model_logger = std::make_unique<ClickHouseLogger>(case_dir / "config.toml", "", 0.0, false);
+        model = std::make_unique<InformationFlowModel>(true, *model_logger, std::nullopt);
+        model_handler = std::make_unique<ScenarioHandler>(*model, 0.0, false);
+        scenario_handler.checkWith(model_handler.get());
+    }
     scenario_handler.setNetwork(
         {"CC", "SCADA", "substation_1", "substation_2"},
         {{"substation_1", {"CC"}}, {"substation_2", {"CC"}}, {"CC", {"SCADA", "substation_1", "substation_2"}}});
@@ -232,6 +315,14 @@ int main(int argc, char** argv) {
                 result["completions"][partial] = {{"suggestions", completions.suggestions},
                                                  {"replace_from", completions.replace_from}};
             }
+            for (auto& statement : spec.rejected) {
+                try {
+                    engine->loadScript(statement, "dsl_terminal");
+                    result["rejections"][statement] = "accepted";
+                } catch (const std::exception& e) {
+                    result["rejections"][statement] = e.what();
+                }
+            }
             schedule_measurements(0.0, spec.reload_at.value_or(spec.duration));
             if (spec.cancel_at) {
                 Orchestrator::get().run(spec.cancel_at);  // Leaves the queue intact, so the run below resumes it
@@ -256,8 +347,16 @@ int main(int argc, char** argv) {
     if (loaded && spec.reload_at) {
         // Create a fresh Orchestrator (with empty event queue as in a real dump/reload cycle) and reload the DSLEngine from dump
         result["reloaded_at"] = *spec.reload_at;
+        scenario_handler.checkWith(nullptr);
+        model_handler.reset();
+        model.reset();
         Orchestrator::create(case_dir, config, *spec.reload_at, spec.duration, "dsl_test");
         try {
+            if (has_network) {
+                model = std::make_unique<InformationFlowModel>(*model_logger, *spec.reload_at);
+                model_handler = std::make_unique<ScenarioHandler>(*model, *spec.reload_at, true);
+                scenario_handler.checkWith(model_handler.get());
+            }
             DSLEngine reloaded(scenario_handler, dynawo_interface, logger, *spec.reload_at);
             schedule_measurements(*spec.reload_at, spec.duration);
             Orchestrator::get().run(std::nullopt);
@@ -266,6 +365,10 @@ int main(int argc, char** argv) {
         }
     }
     result["applied"] = scenario_handler.applied();
+    for (auto& element : spec.read_back) {
+        result["read_back"][element] = model_handler ? readBack(*model_handler, element)
+                                                     : nlohmann::json{{"error", "the case has no cyber_config.json"}};
+    }
 
     auto expected_path = case_dir / "expected.json";
     if (update) {
