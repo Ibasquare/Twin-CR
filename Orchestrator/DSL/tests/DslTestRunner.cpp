@@ -17,7 +17,8 @@ co-simulation of power systems.
  *                  iidm_id, or by dynamic_model for an output on a purely dynamic model), and a
  *                  reload_at / cancel_at / replace_at point, partial statements to complete, statements that
  *                  must be refused (rejected), elements whose characteristics are read at the end (read_back),
- *                  and events whose status is read at the end (status_of)
+ *                  events whose status is read at the end (status_of), and whether the golden holds the
+ *                  replay log of the run (replay)
  *   cyber_config.json  optional: the communication network of the case. With it, the commands that change the
  *                  network go through the real ScenarioHandler and the real information flow model, which check
  *                  them when the statement is loaded and apply them when it comes due. Without it, they are
@@ -86,6 +87,8 @@ struct CaseSpec {
     std::vector<std::string> read_back;
     // Events whose status is read at the end of the run: each entry is a text that one event shows, and no other
     std::vector<std::string> status_of;
+    // Whether the golden holds the replay log: the statements the engine recorded as applied, in order
+    bool replay = false;
     std::vector<Measurement> measurements;
 };
 
@@ -105,6 +108,7 @@ CaseSpec readCaseSpec(const std::filesystem::path& case_dir) {
     spec.replace_with = table["replace_with"].value_or(std::string());
     if (auto command_at = table["command_at"].value<double>()) spec.command_at = *command_at;
     spec.command = table["command"].value_or(std::string());
+    spec.replay = table["replay"].value_or(false);
     if (auto* completions = table["completions"].as_array()) {
         for (auto& node : *completions) {
             if (auto partial = node.value<std::string>()) spec.completions.push_back(*partial);
@@ -254,7 +258,19 @@ int main(int argc, char** argv) {
     if (has_network) config_text += "cyber_config_file = \"cyber_config.json\"\n";
     toml::table config = toml::parse(config_text);
 
-    Orchestrator::create(case_dir, config, 0.0, spec.duration, "dsl_test");
+    // One simulation name per run: the engine writes its replay log in a directory of that name, so that a run reads
+    // its own log and no other. The logger archives the log in its own directory when the engine ends.
+    TmpDirClickHouseLogger logger("dsl_test_" + case_dir.filename().string());
+    const std::string simulation_name = logger.directory().filename().string() + "_run";
+    struct RemovedAtTheEnd {
+        std::filesystem::path directory;
+        ~RemovedAtTheEnd() {
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
+        }
+    } replay_directory{std::filesystem::path("/tmp") / simulation_name};
+
+    Orchestrator::create(case_dir, config, 0.0, spec.duration, simulation_name);
 
     ExampleDynawoInterface dynawo_interface(NORDIC_NETWORK_FILE, NORDIC_OUTPUTS_FILE, NORDIC_INPUTS_FILE);
 
@@ -293,7 +309,6 @@ int main(int argc, char** argv) {
         }
         return "OK";
     });
-    TmpDirClickHouseLogger logger("dsl_test_" + case_dir.filename().string());
 
     // Only the measurements inside a phase's window, so a reload's second half does not replay the first's
     auto schedule_measurements = [&](double from, double to) {
@@ -363,7 +378,7 @@ int main(int argc, char** argv) {
         scenario_handler.checkWith(nullptr);
         model_handler.reset();
         model.reset();
-        Orchestrator::create(case_dir, config, *spec.reload_at, spec.duration, "dsl_test");
+        Orchestrator::create(case_dir, config, *spec.reload_at, spec.duration, simulation_name);
         try {
             if (has_network) {
                 model = std::make_unique<InformationFlowModel>(*model_logger, *spec.reload_at);
@@ -379,6 +394,12 @@ int main(int argc, char** argv) {
         }
     }
     result["applied"] = scenario_handler.applied();
+    if (spec.replay) {
+        // Every engine of the run has ended by now, and the logger holds the log they wrote one after the other
+        result["replayed"] = nlohmann::json::array();
+        std::ifstream replay(logger.directory() / "dsl_replay.dsl");
+        for (std::string line; std::getline(replay, line);) result["replayed"].push_back(line);
+    }
     for (auto& element : spec.read_back) {
         result["read_back"][element] = model_handler ? readBack(*model_handler, element)
                                                      : nlohmann::json{{"error", "the case has no cyber_config.json"}};
