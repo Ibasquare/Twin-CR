@@ -12,10 +12,11 @@ import {
   buildContingencyRequest,
   buildDirectionRequests,
   contingencyForm,
+  destinationChoices,
   requestsAtAction,
   type DirectionRead,
 } from "@/features/ifl-diagram/model/contingencyRequest";
-import { catalog } from "@/features/ifl-diagram/types/contingencyPatterns";
+import { catalog, contingenciesFor } from "@/features/ifl-diagram/types/contingencyPatterns";
 import { failureText } from "@/services/backend/failureText";
 import { HttpError, parseGmError, replyErrorMessage } from "@/services/game-master/error";
 
@@ -751,5 +752,112 @@ describe("reply carried by a refused characteristics command", () => {
       expect(failureText(exit.cause)).toBe(queueMessage);
       expect(Cause.pretty(exit.cause)).toContain(queueMessage);
     }
+  });
+});
+
+describe("forged messages", () => {
+  const NODES = ["ARP_1", "SCADA", "substation_1", "substation_2"];
+  const entry = () => catalog.patterns.find((pattern) => pattern.id === "forged_messages")!;
+  const rateSpec = () => entry().parameters.find((spec) => spec.name === "rate")!;
+  const request = (values: Record<string, unknown>, more: Record<string, unknown> = {}) => buildContingencyRequest({
+    patternId: "forged_messages", elementKind: "node", hasQueue: false, elementName: "substation_2", nodeNames: NODES,
+    values, ...more,
+  });
+  const errorsOf = (result: ReturnType<typeof buildContingencyRequest>) => (result.ok ? {} : result.errors);
+
+  it("is an entry for nodes only, with a destination, a rate and a credibility, and says what happens to the messages", () => {
+    const pattern = entry();
+    expect(pattern.label).toBe("Forged messages");
+    expect(pattern.elementKinds).toEqual(["node"]);
+    expect(pattern.pattern).toBe("forged_messages");
+    expect(pattern.functionKey).toBe("corruption_functions");
+    expect(pattern.timing).not.toBe(false);
+    expect(pattern.withBackup).toBeUndefined();
+    expect(pattern.parameters.map((spec) => [spec.name, spec.type])).toEqual([
+      ["destination", "node"], ["rate", "double"], ["credibility", "choice"],
+    ]);
+    expect(pattern.parameters.find((spec) => spec.name === "credibility")).toMatchObject({ default: "non_credible", choices: ["non_credible", "credible"] });
+    expect(pattern.help).toContain("did not receive");
+    expect(pattern.help).toContain("every element on the way");
+    expect(pattern.help).toContain("integrity check");
+    expect(pattern.help).toContain("None is delivered to the destination");
+    expect(contingenciesFor("node").map((p) => p.id)).toContain("forged_messages");
+    expect(contingenciesFor("edge").map((p) => p.id)).not.toContain("forged_messages");
+  });
+
+  it("sends filler messages: one entry of the corruption functions, without a list of messages", () => {
+    expect(request({ destination: "SCADA", rate: "2000" }, { delay: 10, duration: 30 })).toEqual({
+      ok: true,
+      confirmation: "Applied: Forged messages, 30 s",
+      body: {
+        corruption_functions: [{
+          type: "pattern", pattern: "forged_messages", destination: "SCADA", rate: 2000, credibility: "non_credible", delay: 10, duration: 30,
+        }],
+      },
+    });
+    const credible = request({ destination: " SCADA ", rate: 0.5, credibility: "credible" });
+    expect(credible.ok && credible.body).toEqual({
+      corruption_functions: [{ type: "pattern", pattern: "forged_messages", destination: "SCADA", rate: 0.5, credibility: "credible" }],
+    });
+    expect(credible.ok && credible.confirmation).toBe("Applied: Forged messages");
+  });
+
+  it("asks for a rate above 0 and at most the bound of the model, kept in the catalogue alone", () => {
+    const max = rateSpec().max!;
+    expect(rateSpec().exclusiveMin).toBe(0);
+    expect(max).toBeGreaterThan(0);
+    expect(max).toBeLessThanOrEqual(20000);
+    expect(request({ destination: "SCADA", rate: max }).ok).toBe(true);
+    expect(request({ destination: "SCADA", rate: 1e-3 }).ok).toBe(true);
+    expect(errorsOf(request({ destination: "SCADA", rate: max + 0.5 }))).toEqual({ rate: `Must be in (0, ${max}]` });
+    expect(errorsOf(request({ destination: "SCADA", rate: 0 }))).toEqual({ rate: `Must be in (0, ${max}]` });
+    expect(errorsOf(request({ destination: "SCADA", rate: -5 }))).toEqual({ rate: `Must be in (0, ${max}]` });
+    expect(errorsOf(request({ destination: "SCADA", rate: "" }))).toEqual({ rate: "Must be a number" });
+    expect(errorsOf(request({ destination: "SCADA", rate: "fast" }))).toEqual({ rate: "Must be a number" });
+    expect(errorsOf(request({ destination: "SCADA", rate: 10, credibility: "maybe" }))).toEqual({ credibility: "Must be one of non_credible, credible" });
+    expect(errorsOf(request({ destination: "SCADA", rate: 10 }, { delay: -1, duration: 0 }))).toEqual({
+      delay: "Must be greater than or equal to 0", duration: "Must be greater than 0",
+    });
+  });
+
+  it("asks for another node of the network as the destination", () => {
+    expect(errorsOf(request({ rate: 10 }))).toEqual({ destination: "Must name a node" });
+    expect(errorsOf(request({ destination: "  ", rate: 10 }))).toEqual({ destination: "Must name a node" });
+    expect(errorsOf(request({ destination: "substation_2", rate: 10 }))).toEqual({ destination: "Must be another node than this one" });
+    expect(errorsOf(request({ destination: "scada", rate: 10 }))).toEqual({ destination: "Must be a node of the network" });
+    // Without the list of the nodes, any other name: the orchestrator checks it
+    expect(request({ destination: "scada", rate: 10 }, { nodeNames: null }).ok).toBe(true);
+    expect(errorsOf(request({ destination: "substation_2", rate: 10 }, { nodeNames: null }))).toEqual({ destination: "Must be another node than this one" });
+  });
+
+  it("offers as destinations the nodes of the network except this one", () => {
+    expect(destinationChoices(NODES, "substation_2")).toEqual(["ARP_1", "SCADA", "substation_1"]);
+    expect(destinationChoices(null, "substation_2")).toEqual([]);
+  });
+
+  it("is refused on a link, in one direction or both", () => {
+    const onLink = { patternId: "forged_messages", elementKind: "edge" as const, hasQueue: true, values: { destination: "SCADA", rate: 10 } };
+    expect(errorsOf(buildContingencyRequest(onLink))).toEqual({ pattern: "Not available for this element" });
+    const both = buildDirectionRequests(onLink, { hasQueue: true });
+    expect(both.ok ? {} : both.errors).toEqual({ pattern: "Not available for this element" });
+  });
+
+  it("is sent the same on a node with a backup path, as the other integrity contingencies are", () => {
+    const backup = { switchover: 5, delay_function: { type: "queue", servers: 1 } };
+    const without = request({ destination: "SCADA", rate: 10 });
+    expect(request({ destination: "SCADA", rate: 10 }, { backup })).toEqual(without);
+    const falsified = (more: Record<string, unknown>) =>
+      buildContingencyRequest({ patternId: "falsified_bias", elementKind: "node", hasQueue: false, values: { bias: 1 }, ...more });
+    expect(falsified({ backup })).toEqual(falsified({}));
+    expect(contingencyForm("forged_messages", [{ hasQueue: false, backup }])?.parameters.map((spec) => spec.name)).toEqual(["destination", "rate", "credibility"]);
+  });
+
+  it("checks the destination again when applied, against the list it is given then", () => {
+    const here: DirectionRead = { ok: true, has: { hasQueue: false } };
+    const input = { patternId: "forged_messages", elementKind: "node" as const, values: { destination: "SCADA", rate: 10 }, elementName: "substation_2" };
+    expect(requestsAtAction({ ...input, nodeNames: NODES }, here, null)).toMatchObject({ ok: true, confirmation: "Applied: Forged messages" });
+    expect(requestsAtAction({ ...input, nodeNames: ["substation_2"] }, here, null)).toEqual({
+      ok: false, message: "Not applied. Destination: Must be a node of the network",
+    });
   });
 });

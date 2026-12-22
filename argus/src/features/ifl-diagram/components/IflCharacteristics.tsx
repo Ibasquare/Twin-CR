@@ -406,6 +406,7 @@ export const IflCharacteristics: Component<Props> = (props) => {
           </button>
           <ContingencySection
             elementKind={props.selected.elementType}
+            elementName={props.selected.elementType === "node" ? props.selected.nodeId : undefined}
             hasQueue={loaded().delay_function?.type === "queue"}
             backup={backup()}
             reverse={reverse()}

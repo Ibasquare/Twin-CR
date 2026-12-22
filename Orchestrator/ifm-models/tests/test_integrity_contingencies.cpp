@@ -418,6 +418,7 @@ TEST(IntegrityPattern, TheContingenciesOfTheArgusCardAreAccepted) {
             if (spec.value("optional", false) && !spec.contains("default")) continue;
             if (type == "double") put(opened, spec, number(spec));
             else if (type == "choice") put(opened, spec, spec.at("default"));
+            else if (type == "node") put(opened, spec, "SCADA");  // a name: the graph checks it when the command is applied
             else ADD_FAILURE() << entry.at("id") << ": a field of type " << type << " that is not optional";
         }
         EXPECT_EQ(refusal(opened, 10.0, true), "") << opened.dump();
@@ -445,8 +446,8 @@ TEST(IntegrityPattern, TheContingenciesOfTheArgusCardAreAccepted) {
             }
         }
     }
-    EXPECT_EQ(patterns, 10u);
-    EXPECT_GE(requests, 30u);
+    EXPECT_EQ(patterns, 11u);
+    EXPECT_GE(requests, 33u);
 
     // What "Clear contingencies" sends in the list
     bool clears = false;

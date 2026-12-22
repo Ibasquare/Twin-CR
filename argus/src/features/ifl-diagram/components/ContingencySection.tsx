@@ -6,11 +6,13 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { Component, createEffect, createSignal, For, Match, on, Show, Switch } from "solid-js";
+import { Component, createEffect, createResource, createSignal, createUniqueId, For, Match, on, Show, Switch } from "solid-js";
+import { backendGet } from "@/services/backend";
 import { useIflContext } from "../hooks/useIflContext";
 import {
   buildDirectionRequests,
   contingencyForm,
+  destinationChoices,
   requestsAtAction,
   variantOf,
   type DirectionInfo,
@@ -26,6 +28,8 @@ import {
 
 interface Props {
   elementKind: ElementKind;
+  /** The name of the node, for a contingency that names another node; absent on a link. */
+  elementName?: string;
   hasQueue: boolean;
   /** The backup path of the element as its characteristics give it back; null when it has none. */
   backup: Record<string, unknown> | null;
@@ -71,6 +75,16 @@ export const ContingencySection: Component<Props> = (props) => {
   const patterns = () => contingenciesFor(props.elementKind);
   const selected = () => patterns().find((pattern) => pattern.id === patternId());
 
+  // The nodes of the network, read once a contingency that names a node is chosen; null when they could not be read,
+  // and the orchestrator then checks the name
+  const namesNode = () => selected()?.parameters.some((param) => param.type === "node") === true;
+  const [nodeList] = createResource(
+    () => namesNode() || undefined,
+    () => backendGet<string[]>("/ifl-nodes").then((names) => (Array.isArray(names) ? names.map(String) : null)).catch(() => null),
+  );
+  const nodeNames = () => (nodeList.loading ? null : nodeList() ?? null);
+  const listId = createUniqueId();
+
   const both = () => props.elementKind === "edge" && bothDirections();
   const here = (): DirectionInfo => ({ hasQueue: props.hasQueue, backup: props.backup });
   // The form shows what each direction had when the card read it, an unread opposite direction taken as this one;
@@ -88,6 +102,8 @@ export const ContingencySection: Component<Props> = (props) => {
       values: values(),
       delay: delay(),
       duration: duration(),
+      elementName: props.elementName,
+      nodeNames: nodeNames(),
     }, opposite());
   };
 
@@ -125,7 +141,15 @@ export const ContingencySection: Component<Props> = (props) => {
     try {
       const read = await props.readDirections(both());
       const result = requestsAtAction(
-        { patternId: id, elementKind: props.elementKind, values: values(), delay: delay(), duration: duration() },
+        {
+          patternId: id,
+          elementKind: props.elementKind,
+          values: values(),
+          delay: delay(),
+          duration: duration(),
+          elementName: props.elementName,
+          nodeNames: nodeNames(),
+        },
         read.here,
         read.reverse,
       );
@@ -182,6 +206,9 @@ export const ContingencySection: Component<Props> = (props) => {
             <Show when={form()?.note}>
               {(note) => <p class="text-xs text-text-muted">{note()}</p>}
             </Show>
+            <Show when={namesNode() && !nodeList.loading && nodeList() === null}>
+              <p class="text-xs text-text-muted">The nodes of the network could not be read: the orchestrator checks the name.</p>
+            </Show>
             <For each={form()?.parameters ?? []}>
               {(param) => (
                 <div class="flex items-center gap-2 pl-2">
@@ -193,6 +220,19 @@ export const ContingencySection: Component<Props> = (props) => {
                         checked={values()[param.name] === "true"}
                         onChange={(event) => setField(param.name, String(event.currentTarget.checked))}
                       />
+                    </Match>
+                    <Match when={param.type === "node"}>
+                      <input
+                        class={inputClass(param.name)}
+                        title={fieldError(param.name) ?? ""}
+                        placeholder={param.placeholder ?? ""}
+                        list={listId}
+                        value={values()[param.name] ?? ""}
+                        onInput={(event) => setField(param.name, event.currentTarget.value)}
+                      />
+                      <datalist id={listId}>
+                        <For each={destinationChoices(nodeNames(), props.elementName)}>{(name) => <option value={name} />}</For>
+                      </datalist>
                     </Match>
                     <Match when={param.type === "choice"}>
                       <select
