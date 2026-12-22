@@ -528,6 +528,22 @@ describe("forged messages in the state of a node", () => {
     expect(markOf(forged(FORGED), TIME)).toBe("contingency");
   });
 
+  it("prints a rate below one thousandth with its significant digits", () => {
+    expect(inForce(forged({ ...FORGED, rate: 0.0005 }))[0].value).toContain("to SCADA, 0.0005 per s,");
+    expect(inForce(forged({ ...FORGED, rate: 0.000123456 }))[0].value).toContain("to SCADA, 0.000123 per s,");
+    expect(inForce(forged({ ...FORGED, rate: 2.5 }))[0].value).toContain("to SCADA, 2.5 per s,");
+    expect(inForce(forged({ ...FORGED, rate: 12345.5 }))[0].value).toContain("to SCADA, 12,345.5 per s,");
+  });
+
+  it("prints nothing for a field the state does not give", () => {
+    const { destination: _d, rate: _r, credibility: _c, messages: _m, sent: _s, ...bare } = FORGED;
+    const value = inForce(forged(bare))[0].value;
+    expect(value).not.toContain("undefined");
+    expect(value).not.toContain("null");
+    expect(value).toBe("forged_messages (9,000 rejected, 400 lost), ends in 25 s");
+    expect(inForce(forged({ ...bare, rejected: 0, lost: 0 }))[0].value).toBe("forged_messages, ends in 25 s");
+  });
+
   it("leaves the line of an integrity function as it was next to it", () => {
     const both: ElementState = { available: true, integrity_contingencies: [FALSIFIED_LINK.integrity_contingencies![0], FORGED] };
     expect(inForce(both).map((l) => l.value)).toEqual([

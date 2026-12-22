@@ -135,21 +135,31 @@ function lossProcesses(state: Json, into: Json[]): void {
  * then those sent and, among those whose path ended, those that reached the destination, were rejected or were lost
  * (a part of 0 is not named).
  */
-function forgedDetail(entry: Json): string {
-  const count = (value: unknown) => (numberOf(value) ?? 0).toLocaleString("en-US");
-  const credibility = entry.credibility === "non_credible" ? "non-credible" : String(entry.credibility);
-  const listed = numberOf(entry.messages) ?? 0;
-  const kind = listed > 0 ? `${count(listed)} listed message${listed === 1 ? "" : "s"}` : "filler messages";
+function forgedDetail(entry: Json): string | null {
+  const count = (n: number) => n.toLocaleString("en-US");
+  // A rate below one: its significant digits, so that a slow one does not read 0
+  const rateOf = (n: number) => (n < 1 ? n.toLocaleString("en-US", { maximumSignificantDigits: 3 }) : count(n));
+  const rate = numberOf(entry.rate);
+  const listed = numberOf(entry.messages);
+  const sent = numberOf(entry.sent);
+  const head = [
+    typeof entry.destination === "string" ? `to ${entry.destination}` : "",
+    rate !== null ? `${rateOf(rate)} per s` : "",
+    entry.credibility === "non_credible" ? "non-credible" : entry.credibility === "credible" ? "credible" : "",
+    listed === null ? "" : listed > 0 ? `${count(listed)} listed message${listed === 1 ? "" : "s"}` : "filler messages",
+  ].filter((part) => part !== "");
   const parts = [
-    `${count(entry.sent)} sent`,
-    ...([["reached_destination", "reached the destination"], ["rejected", "rejected"], ["lost", "lost"]] as const)
-      .filter(([key]) => (numberOf(entry[key]) ?? 0) > 0)
-      .map(([key, words]) => `${count(entry[key])} ${words}`),
-  ];
-  return `to ${String(entry.destination)}, ${count(entry.rate)} per s, ${credibility}, ${kind}: ${parts.join(", ")}`;
+    sent !== null ? `${count(sent)} sent` : "",
+    ...([["reached_destination", "reached the destination"], ["rejected", "rejected"], ["lost", "lost"]] as const).map(([key, words]) => {
+      const n = numberOf(entry[key]);
+      return n !== null && n > 0 ? `${count(n)} ${words}` : "";
+    }),
+  ].filter((part) => part !== "");
+  if (head.length === 0) return parts.length === 0 ? null : parts.join(", ");
+  return parts.length === 0 ? head.join(", ") : `${head.join(", ")}: ${parts.join(", ")}`;
 }
 
-function integrityDetail(entry: Json): string {
+function integrityDetail(entry: Json): string | null {
   if (entry.pattern === "forged_messages") return forgedDetail(entry);
   const changed = numberOf(entry.corrupted) ?? 0;
   return `${String(entry.effect)}, ${changed.toLocaleString("en-US")} values changed`;
