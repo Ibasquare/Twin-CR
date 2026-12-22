@@ -34,16 +34,19 @@ co-simulation of power systems.
  *
  * The source of a message is its topic. A second is the whole second of the time the message was sent. For each pair
  * and each second, among the last kWindowSeconds seconds seen (the latest second of emission seen and the 119 before
- * it), the record counts:
+ * it), the record counts, for the messages of the source:
  *   rejected         non-credible messages lost at an element (an integrity check that drops them, or another
- *                    function that loses them), with the elements that rejected them (the kElementsPerSecond first
- *                    ones by name, the others together under kOtherElements);
+ *                    function that loses them);
  *   flagged          non-credible messages delivered with the validity invalid by an integrity check;
  *   delivered        non-credible messages delivered to their destination, flagged ones included;
  *   lost_in_reset    messages lost in the reset of a session that an integrity check ended;
- *   forged_rejected, forged_delivered: the same for messages injected at a node (message_mark::kForged, the integrity
- *                    contingency "forged_messages" with a list of messages; its filler messages are never recorded),
- *                    whatever their credibility; a non-credible one is counted under rejected or delivered as well.
+ * with the elements where the messages were rejected or lost in a reset (the kElementsPerSecond first ones of the
+ * second by name, the others together under kOtherElements), and apart, for the messages injected at a node under
+ * the topic of the source (message_mark::kForged, the integrity contingency "forged_messages" with a list of
+ * messages; its filler messages are never recorded), whatever their credibility:
+ *   forged_rejected  forged messages lost at an element (a check, a reset, another function);
+ *   forged_delivered forged messages delivered to their destination.
+ * A forged message is counted there only and names no element.
  * A message without a mark never touches the record. A pair is kept from the first message recorded for it; when
  * kMaxPairs pairs are kept, the messages of a new pair are counted under "overflow" only. The record is part of the
  * dump of the network graph.

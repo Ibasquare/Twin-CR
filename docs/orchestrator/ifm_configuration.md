@@ -1237,17 +1237,18 @@ the messages, a substation) and a destination, and per second of emission:
 
 Each row of `seconds` is `[second, rejected, flagged, delivered, lost_in_reset, forged_rejected, forged_delivered]`:
 
-| Column | Messages sent in that second |
+| Column | Messages of the source sent in that second |
 |---|---|
 | `rejected` | non-credible messages lost at an element (an `integrity_check` with `"drop"`, or another function that loses them) |
 | `flagged` | non-credible messages delivered with their validity set to `invalid` by an `integrity_check` |
 | `delivered` | non-credible messages delivered to their destination as non-credible, the flagged ones included (a message that a check with `"trust"` let go is credible from there on and not counted) |
 | `lost_in_reset` | messages lost in the reset of a session that a check ended (`session_reset`), credible or not |
-| `forged_rejected`, `forged_delivered` | the same for the listed messages of `forged_messages` (section 7.3), credible or not: lost at an element (not in a reset), delivered. A non-credible one is counted under `rejected` or `delivered` too. Filler messages are not recorded |
+| `forged_rejected`, `forged_delivered` | the listed messages of `forged_messages` sent under the topic of the source (section 7.3), credible or not: lost at an element (a check, a reset, another function), delivered. A forged message is not a message of the source: it is counted in these two columns only. Filler messages are not recorded |
 
 Only the seconds with a count other than zero are listed, in increasing order. `rejected_at` gives, for the seconds
-returned, the rejected messages per element that rejected them: a node by its name, a link as `"<from> -> <to>"`;
-beyond three elements in one second, the others are counted under `"(other elements)"`.
+returned, the messages of the source rejected or lost in a reset, per element where they were: a node by its name, a
+link as `"<from> -> <to>"`; beyond three elements in one second, the others are counted under `"(other elements)"`.
+Its counts add up to `rejected` and `lost_in_reset` of the seconds returned.
 
 Rules of `get_integrity_record`:
 

@@ -459,7 +459,7 @@ TEST_F(Forged, ListedMessagesAreDeliveredWithTheirValueAndRecorded) {
             delivered += row.at(3).get<uint64_t>();
         }
     EXPECT_EQ(forged_delivered, 4u) << record.dump();
-    EXPECT_EQ(delivered, 4u) << record.dump();  // non-credible as well
+    EXPECT_EQ(delivered, 0u) << record.dump();  // not a message of the source: counted as forged only
     EXPECT_TRUE(contingencies("RTU_1").empty());  // over
 }
 

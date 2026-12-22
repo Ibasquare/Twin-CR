@@ -1140,33 +1140,45 @@ TEST(IntegrityRecord, ItCountsPerPairAndPerSecondWhatBecameOfTheMarkedMessages) 
     record.delivered(sentAt("substation_2", "SCADA", 114.5), mark::kNonCredible);
     record.lost(sentAt("substation_2", "RTU", 115.0), mark::kForged | mark::kLost, "ARP_2");
     record.delivered(sentAt("substation_2", "RTU", 115.0), mark::kForged);
-    EXPECT_EQ(record.pairs(), 3u);
+    // A forged message is not a message of the source: non-credible, lost in a reset or flagged, it is counted as
+    // forged only, and names no element
+    record.lost(sentAt("substation_3", "SCADA", 115.1), mark::kForged | mark::kNonCredible | mark::kLost, "ARP_2");
+    record.lost(sentAt("substation_3", "SCADA", 115.2), mark::kForged | mark::kLost | mark::kLostInReset, "ARP_2");
+    record.lost(sentAt("substation_3", "SCADA", 115.3), mark::kForged | mark::kNonCredible | mark::kLost | mark::kLostInReset, "ARP_2");
+    record.delivered(sentAt("substation_3", "SCADA", 115.4), mark::kForged | mark::kNonCredible);
+    record.delivered(sentAt("substation_3", "SCADA", 115.5), mark::kForged | mark::kNonCredible | mark::kFlagged);
+    EXPECT_EQ(record.pairs(), 4u);
 
     const json all = record.reply(116.0, {}, std::nullopt, std::nullopt, 500);
     EXPECT_EQ(all.at("from"), 115 - 119);
     EXPECT_EQ(all.at("to"), 115);
     EXPECT_EQ(all.at("overflow"), 0);
     EXPECT_EQ(all.at("omitted"), 0);
-    ASSERT_EQ(all.at("sources").size(), 3u);  // in the order of the pairs: (source, destination)
+    ASSERT_EQ(all.at("sources").size(), 4u);  // in the order of the pairs: (source, destination)
     EXPECT_EQ(all.at("sources").at(0).at("source"), "substation_1");
     EXPECT_EQ(all.at("sources").at(0).at("destination"), "SCADA");
     //                       second rej flag deliv reset f_rej f_deliv
     EXPECT_EQ(rows(all, 0), json::parse("[[112, 3, 0, 0, 0, 0, 0], [113, 0, 0, 0, 2, 0, 0], [114, 0, 1, 2, 0, 0, 0]]"));
-    EXPECT_EQ(all.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 2, "GW -> SCADA": 1})"));
+    // The elements of the rejections and of the losses in a reset
+    EXPECT_EQ(all.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 4, "GW -> SCADA": 1})"));
     EXPECT_EQ(all.at("sources").at(1).at("destination"), "RTU");
     EXPECT_EQ(rows(all, 1), json::parse("[[115, 0, 0, 0, 0, 1, 1]]"));
+    EXPECT_EQ(all.at("sources").at(1).at("rejected_at"), json::object());
     EXPECT_EQ(rows(all, 2), json::parse("[[114, 0, 0, 1, 0, 0, 0]]"));
+    EXPECT_EQ(all.at("sources").at(3).at("source"), "substation_3");
+    EXPECT_EQ(rows(all, 3), json::parse("[[115, 0, 0, 0, 0, 3, 2]]"));
+    EXPECT_EQ(all.at("sources").at(3).at("rejected_at"), json::object());
 
     // Asked by source and by seconds, both ends included
     const json some = record.reply(116.0, {"substation_1"}, 113, 114, 500);
     ASSERT_EQ(some.at("sources").size(), 1u);
     EXPECT_EQ(rows(some), json::parse("[[113, 0, 0, 0, 2, 0, 0], [114, 0, 1, 2, 0, 0, 0]]"));
-    EXPECT_EQ(some.at("sources").at(0).at("rejected_at"), json::object());
+    EXPECT_EQ(some.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 2})"));
     EXPECT_TRUE(record.reply(116.0, {"substation_9"}, std::nullopt, std::nullopt, 500).at("sources").empty());
     // At most so many pairs: the others are counted
     const json bounded = record.reply(116.0, {}, std::nullopt, std::nullopt, 2);
     EXPECT_EQ(bounded.at("sources").size(), 2u);
-    EXPECT_EQ(bounded.at("omitted"), 1);
+    EXPECT_EQ(bounded.at("omitted"), 2);
 }
 
 TEST(IntegrityRecord, ItKeepsTheLast120SecondsAFewElementsPerSecondAndABoundedNumberOfPairs) {
@@ -1215,7 +1227,7 @@ TEST_F(Network, TheRecordCountsWhatTheChecksDidAndOnlyMarkedMessagesTouchIt) {
     ASSERT_EQ(reply.at("sources").size(), 2u);
     EXPECT_EQ(reply.at("sources").at(0).at("source"), "RTU_1");
     EXPECT_EQ(rows(reply, 0), json::parse("[[10, 1, 0, 0, 1, 0, 0]]"));
-    EXPECT_EQ(reply.at("sources").at(0).at("rejected_at"), json::parse(R"({"GW": 1})"));
+    EXPECT_EQ(reply.at("sources").at(0).at("rejected_at"), json::parse(R"({"GW": 2})"));  // the rejection and the loss in its reset
     EXPECT_EQ(rows(reply, 1), json::parse("[[20, 1, 0, 0, 0, 0, 0]]"));  // D2 trusted: delivered as credible, not recorded
 
     // Flagged at the SCADA, delivered with its mark; through a dump
@@ -1302,12 +1314,15 @@ TEST_F(Network, TheExampleOfTheIntegrityCheck) {
     EXPECT_EQ(count(check, "lost_in_reset"), 24 + 3 + 10);
     const json record = graph_->integrityRecord()->reply(now(), {"substation_1"}, 55, 64, 500);
     EXPECT_EQ(rows(record), json::parse("[[55, 1, 0, 0, 0, 0, 0], [56, 0, 0, 0, 1, 0, 0], [57, 0, 0, 0, 1, 0, 0], [58, 0, 0, 0, 1, 0, 0], [59, 0, 0, 0, 1, 0, 0]]"));
-    EXPECT_EQ(record.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 1})"));
-    // [second, rejected, flagged, delivered, lost_in_reset, forged_rejected, forged_delivered]
+    EXPECT_EQ(record.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 5})"));  // 1 rejected, 4 lost in the reset
+    // [second, rejected, flagged, delivered, lost_in_reset, forged_rejected, forged_delivered]: the genuine voltage of
+    // each second is lost in a reset; the forged ones (70, 72, ..., 78) are counted as forged only, rejected by the
+    // check (70, 76) or lost in the reset it started
     const json forged = graph_->integrityRecord()->reply(now(), {"substation_2"}, 70, 80, 500);
-    EXPECT_EQ(rows(forged), json::parse("[[70, 1, 0, 0, 1, 1, 0], [71, 0, 0, 0, 1, 0, 0], [72, 0, 0, 0, 2, 0, 0], [73, 0, 0, 0, 1, 0, 0], "
-                                        "[74, 0, 0, 0, 2, 0, 0], [76, 1, 0, 0, 1, 1, 0], [77, 0, 0, 0, 1, 0, 0], [78, 0, 0, 0, 2, 0, 0], "
+    EXPECT_EQ(rows(forged), json::parse("[[70, 0, 0, 0, 1, 1, 0], [71, 0, 0, 0, 1, 0, 0], [72, 0, 0, 0, 1, 1, 0], [73, 0, 0, 0, 1, 0, 0], "
+                                        "[74, 0, 0, 0, 1, 1, 0], [76, 0, 0, 0, 1, 1, 0], [77, 0, 0, 0, 1, 0, 0], [78, 0, 0, 0, 1, 1, 0], "
                                         "[79, 0, 0, 0, 1, 0, 0], [80, 0, 0, 0, 1, 0, 0]]"));
+    EXPECT_EQ(forged.at("sources").at(0).at("rejected_at"), json::parse(R"({"ARP_1": 10})"));
 }
 
 // Every example of the schema of the corruption functions is accepted by the model

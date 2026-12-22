@@ -58,26 +58,35 @@ IntegrityRecord::Second* IntegrityRecord::row(const InformationReceived& info) {
 void IntegrityRecord::lost(const InformationReceived& info, uint8_t mark, const std::string& element) {
     Second* s = row(info);
     if (!s) return;
+    // A forged message is not a message of the source: it is counted apart, wherever it is lost
+    if (mark & message_mark::kForged) {
+        s->counts[kForgedRejected]++;
+        return;
+    }
     if (mark & message_mark::kLostInReset) {
         s->counts[kLostInReset]++;
     } else if (mark & message_mark::kNonCredible) {
         s->counts[kRejected]++;
-        // The first elements of the second by name; the others together
-        bool listed = false;
-        for (const auto& [name, n] : s->rejected_at) listed = listed || name == element;
-        const std::string& name = listed || s->rejected_at.size() < kElementsPerSecond ? element : std::string(kOtherElements);
-        add(s->rejected_at, name, 1);
+    } else {
+        return;
     }
-    if ((mark & message_mark::kForged) && !(mark & message_mark::kLostInReset)) s->counts[kForgedRejected]++;
+    // The first elements of the second by name; the others together
+    bool listed = false;
+    for (const auto& [name, n] : s->rejected_at) listed = listed || name == element;
+    const std::string& name = listed || s->rejected_at.size() < kElementsPerSecond ? element : std::string(kOtherElements);
+    add(s->rejected_at, name, 1);
 }
 
 void IntegrityRecord::delivered(const InformationReceived& info, uint8_t mark) {
     if (!(mark & (message_mark::kNonCredible | message_mark::kFlagged | message_mark::kForged))) return;
     Second* s = row(info);
     if (!s) return;
+    if (mark & message_mark::kForged) {
+        s->counts[kForgedDelivered]++;
+        return;
+    }
     if (mark & message_mark::kNonCredible) s->counts[kDelivered]++;
     if (mark & message_mark::kFlagged) s->counts[kFlagged]++;
-    if (mark & message_mark::kForged) s->counts[kForgedDelivered]++;
 }
 
 std::optional<std::pair<int64_t, int64_t>> IntegrityRecord::window() const {
