@@ -1103,3 +1103,123 @@ TEST(Schema, EveryExampleOfACorruptionFunctionIsAccepted) {
     EXPECT_GE(examples, 20u);
     EXPECT_TRUE(check);
 }
+
+// --- Sweep: the integrity check against a reference written from the documentation ----------------------------------
+
+namespace {
+
+struct SweepCase {
+    std::string action;  // drop, flag, count, trust
+    bool marked;         // A and C non-credible, B and D credible; else all four credible
+    bool on_queue;       // the check on the link GW -> SCADA (a queue), else on RTU_1 -> GW (a fixed delay)
+    bool held;           // GW -> SCADA stalled from t = 10 to t = 13: the four messages are held, then released
+    bool dumped;         // the model is dumped and restored at t = 12, while they are on their way or held
+    bool backup;         // the checking link is carried by a backup path (a fixed delay of 0.2 s), its primary failed
+
+    std::string name() const {
+        return action + (marked ? " marked" : " credible") + (on_queue ? " on the queue" : " before the queue") + (held ? " held" : "") +
+               (dumped ? " dumped" : "") + (backup ? " backup" : "");
+    }
+};
+
+// What the documentation says a check does with a message: a credible one passes as it came; a non-credible one that
+// it covers is lost ("drop"), delivered invalid and marked flagged ("flag"), delivered as it came ("count"), or
+// delivered as a credible one ("trust")
+struct Expected {
+    bool delivered;
+    uint8_t mark;
+    bool invalid;
+};
+
+Expected reference(const std::string& action, bool non_credible) {
+    if (!non_credible) return {true, 0, false};
+    if (action == "drop") return {false, 0, false};
+    if (action == "flag") return {true, static_cast<uint8_t>(mark::kNonCredible | mark::kFlagged), true};
+    if (action == "count") return {true, mark::kNonCredible, false};
+    return {true, 0, false};  // trust
+}
+
+}  // namespace
+
+TEST_F(Network, SweepOfTheIntegrityCheckAgainstTheReference) {
+    std::vector<SweepCase> cases;
+    for (const char* action : {"drop", "flag", "count", "trust"})
+        for (bool marked : {false, true})
+            for (bool on_queue : {false, true})
+                for (bool held : {false, true})
+                    for (bool dumped : {false, true})
+                        for (bool backup : {false, true}) cases.push_back({action, marked, on_queue, held, dumped, backup});
+    // The delivery times of a run whose messages are all credible, per case without the action and the marks
+    std::map<std::string, std::map<std::string, double>> credible_times;
+    for (const SweepCase& c : cases) {
+        SCOPED_TRACE(c.name());
+        graph_.reset();
+        marks_.clear();
+        delivered_.clear();
+        start(0.0);
+        graph_ = std::make_unique<NetworkGraph>(dir_ / "cyber_config.json", "SCADA", std::nullopt, 20261216);
+        const std::string from = c.on_queue ? "GW" : "RTU_1";
+        const std::string to = c.on_queue ? "SCADA" : "GW";
+        if (c.backup) linkCommand(from, to, {{"backup", {{"switchover", 0.0}, {"delay_function", {{"type", "fixed"}, {"delay", 0.2}}}}}});
+        linkCommand(from, to, {{"corruption_functions", {{{"type", "integrity_check"}, {"action", c.action}}}}});
+        at(5.0);
+        if (c.backup) linkCommand(from, to, {{"drop_function", pattern("failure")}});
+        at(10.0);
+        if (c.held) linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 3.0}})}});
+        const std::vector<std::string> ids = {"A", "B", "C", "D"};
+        for (size_t i = 0; i < ids.size(); i++) {
+            at(11.0 + 0.2 * static_cast<double>(i));
+            const bool non_credible = c.marked && (i % 2 == 0);
+            send("RTU_1", ids[i], 1.0 + static_cast<double>(i), non_credible ? mark::kNonCredible : 0);
+        }
+        at(12.0);
+        if (c.dumped) restore(dump(), 12.0);
+        at(20.0);
+
+        // The reference
+        std::vector<std::string> expected_ids;
+        for (size_t i = 0; i < ids.size(); i++) {
+            const Expected e = reference(c.action, c.marked && (i % 2 == 0));
+            if (e.delivered) expected_ids.push_back(ids[i]);
+        }
+        const auto got = received();
+        std::vector<std::string> got_ids;
+        for (const auto& d : got) got_ids.push_back(d.id);
+        EXPECT_EQ(got_ids, expected_ids);
+        for (const auto& d : got) {
+            const size_t i = static_cast<size_t>(d.id[0] - 'A');
+            const Expected e = reference(c.action, c.marked && (i % 2 == 0));
+            EXPECT_EQ(d.mark, e.mark) << d.id;
+            EXPECT_EQ(d.invalid, e.invalid) << d.id;
+            EXPECT_EQ(d.value, 1.0 + static_cast<double>(i)) << d.id;
+            // A check never changes a time: a message delivered has the time it has when every message is credible,
+            // unless a message lost before the queue no longer delays it there (four messages released at once)
+            const std::string key = std::string(c.on_queue ? "q" : "l") + (c.held ? "h" : "") + (c.dumped ? "d" : "") + (c.backup ? "b" : "");
+            if (!c.marked) {
+                credible_times[key][d.id] = d.time_received;
+            } else if (!(c.action == "drop" && !c.on_queue && c.held) && credible_times[key].count(d.id)) {
+                EXPECT_EQ(d.time_received, credible_times[key][d.id]) << d.id;
+            }
+            // Held, the messages leave the stalled queue when it ends, not before
+            if (c.held && !(c.backup && c.on_queue)) EXPECT_GE(d.time_received, 13.0) << d.id;
+            if (c.held && c.backup && c.on_queue) EXPECT_LT(d.time_received, 13.0) << d.id;  // the backup carries them: not held
+        }
+        // The counters of the check
+        const json state = graph_->getLinkState(from, to).at("corruption_functions").at(0);
+        const int non_credible = c.marked ? 2 : 0;
+        EXPECT_EQ(count(state, "verified"), 4);
+        EXPECT_EQ(count(state, "rejected"), c.action == "drop" ? non_credible : 0);
+        EXPECT_EQ(count(state, "flagged"), c.action == "flag" ? non_credible : 0);
+        EXPECT_EQ(count(state, "counted"), c.action == "count" ? non_credible : 0);
+        EXPECT_EQ(count(state, "trusted"), c.action == "trust" ? non_credible : 0);
+        // The record: a rejected message at the element, a delivered one with its mark
+        if (!c.marked || c.action == "trust") {
+            EXPECT_TRUE(graph_->integrityRecord() == nullptr || graph_->integrityRecord()->reply(20.0, {}, std::nullopt, std::nullopt, 500).at("sources").empty());
+        } else {
+            ASSERT_NE(graph_->integrityRecord(), nullptr);
+            const json row = rows(graph_->integrityRecord()->reply(20.0, {"RTU_1"}, std::nullopt, std::nullopt, 500)).at(0);
+            EXPECT_EQ(row, json::array({11, c.action == "drop" ? 2 : 0, c.action == "flag" ? 2 : 0, c.action == "drop" ? 0 : 2, 0, 0, 0}));
+        }
+    }
+    EXPECT_EQ(cases.size(), 128u);
+}
