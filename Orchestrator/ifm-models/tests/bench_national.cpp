@@ -27,8 +27,10 @@ co-simulation of power systems.
 // meant to keep the results must keep it, for the same scenario and duration. A scenario with corruption functions
 // has the delivery times of the same scenario without them (a corruption function never changes a time), and prints a
 // checksum of the values delivered through the falsified links. A scenario that gives the same functions as integrity
-// contingencies, by a live command, has both checksums of the scenario that configures them.
+// contingencies, by a live command, has both checksums of the scenario that configures them. A scenario with an
+// integrity check prints what the check verified and rejected and, on a tree, the messages that entered the ARP links.
 
+#include "IntegrityCheck.h"
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
 #include "QueueDelayFunction.h"
@@ -89,6 +91,8 @@ struct Scenario {
     int corrupted_links = 0; // number of RTU links whose signals are falsified from t = 5 s (0: none)
     bool contingency = false; // they are falsified by integrity contingencies, sent at t = 5 s as a live command and removed at their end
     bool stall = false; // the live command is a stall of 10 s (the links forward nothing and keep what their buffer holds) instead of a flood
+    bool non_credible = false; // the falsified links falsify the measurements non-credibly, without a plausibility check (a bias)
+    int check = 0; // an integrity check ("drop") on the node every path ends with (1), or on each ARP node, the middle of the paths of a tree (2)
 };
 
 Function make(const json& config, uint64_t seed) {
@@ -109,6 +113,8 @@ struct Result {
     uint64_t crossed_corrupted_links = 0;  // messages that crossed a link with corruption functions
     uint64_t corrupted = 0;                // those delivered with another value
     uint64_t value_checksum = 0;           // of every value delivered through those links, bit for bit
+    uint64_t verified = 0, rejected = 0;   // by the integrity checks
+    uint64_t arp_entered = 0;              // messages that entered an ARP link (tree)
 };
 
 Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s = 500000, double period = 1.0, int rtus_per_arp = 100) {
@@ -182,12 +188,27 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
         }
         if (s.contingency) continue;  // nothing on the link until the command
         const uint64_t seed = 9000 + static_cast<uint64_t>(r);
+        if (s.non_credible) {
+            corruption[static_cast<size_t>(r)] = {ifm::IntegrityFunction::fromJson(
+                {{"type", "bias"}, {"value", 0.5}, {"credibility", "non_credible"}, {"start", 5.0}, {"duration", 10.0}}, ifm::splitmix64(seed + 3), 0.0)};
+            continue;
+        }
         corruption[static_cast<size_t>(r)] = {
             ifm::IntegrityFunction::fromJson({{"type", "noise"}, {"stddev", 0.02}, {"credibility", "credible"},
                                               {"plausibility", {{"abs_tolerance", 0.05}, {"max_rate", 0.01}}}, {"start", 5.0}, {"duration", 10.0}}, ifm::splitmix64(seed + 3), 0.0),
             ifm::IntegrityFunction::fromJson({{"type", "frozen"}, {"kinds", {"status"}}, {"share", 0.5}, {"start", 5.0}, {"duration", 10.0}}, ifm::splitmix64(seed + 4), 0.0),
         };
     }
+
+    // Integrity checks: one on the node every path ends with, or one per ARP node
+    std::vector<std::shared_ptr<ifm::IntegrityCheckFunction>> checks(s.check == 1 ? 1 : s.check == 2 ? static_cast<size_t>(arps) : 0);
+    for (size_t c = 0; c < checks.size(); c++) checks[c] = ifm::IntegrityCheckFunction::fromJson({{"type", "integrity_check"}}, ifm::FunctionContext{70 + c, 0.0});
+    uint64_t arp_entered = 0;
+    // As an element does after its delay function: the check, and the message is lost when it loses it
+    const auto checked = [](ifm::IntegrityCheckFunction& check, InformationReceived& m) {
+        check.applyTo(m, false);
+        return (m.mark & message_mark::kLost) != 0;
+    };
 
     const double rss_before = rssMb();
     uint64_t messages = 0, lost = 0, checksum = 0;
@@ -202,6 +223,7 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
             const double sent_value = m.value.to_double();
             m.time_sent = t;
             m.time_received = t;
+            m.mark = 0;
             messages++;
             if (rtu_links[static_cast<size_t>(r)]->applyWithLoss(m)) { lost++; return; }
             for (auto& function : corruption[static_cast<size_t>(r)]) function->apply(m);
@@ -211,7 +233,13 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
             uint64_t value_bits;
             std::memcpy(&value_bits, &value, sizeof value_bits);
             value_checksum ^= value_bits + 0x9e3779b97f4a7c15ULL + (value_checksum << 6) + (value_checksum >> 2);
+            if (s.check == 2 && checked(*checks[static_cast<size_t>(r / rtus_per_arp)], m)) { lost++; return; }
+            if (s.tree) {
+                arp_entered++;
+                if (arp_links[static_cast<size_t>(r / rtus_per_arp)]->applyWithLoss(m)) { lost++; return; }
+            }
             if (scada && scada->applyWithLoss(m)) { lost++; return; }
+            if (s.check == 1 && checked(*checks[0], m)) { lost++; return; }
             double d = m.time_received - t;
             uint64_t bits;
             std::memcpy(&bits, &m.time_received, sizeof bits);
@@ -225,8 +253,13 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
         m.time_received = t;
         messages++;
         if (rtu_links[static_cast<size_t>(r)]->applyWithLoss(m)) { lost++; return; }
-        if (s.tree && arp_links[static_cast<size_t>(r / rtus_per_arp)]->applyWithLoss(m)) { lost++; return; }
+        if (s.check == 2 && checked(*checks[static_cast<size_t>(r / rtus_per_arp)], m)) { lost++; return; }
+        if (s.tree) {
+            arp_entered++;
+            if (arp_links[static_cast<size_t>(r / rtus_per_arp)]->applyWithLoss(m)) { lost++; return; }
+        }
         if (scada && scada->applyWithLoss(m)) { lost++; return; }
+        if (s.check == 1 && checked(*checks[0], m)) { lost++; return; }
         double d = m.time_received - t;
         uint64_t bits;
         std::memcpy(&bits, &m.time_received, sizeof bits);
@@ -294,6 +327,12 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     result.crossed_corrupted_links = crossed_corrupted_links;
     result.corrupted = corrupted;
     result.value_checksum = value_checksum;
+    for (const auto& check : checks) {
+        const json state = check->state(seconds);
+        result.verified += state.at("verified").get<uint64_t>();
+        result.rejected += state.at("rejected").get<uint64_t>();
+    }
+    result.arp_entered = arp_entered;
     return result;
 }
 
@@ -346,6 +385,10 @@ std::vector<Scenario> scenarios() {
         {"star-queue-live-stall", "star, queue with a 2 s buffer on every RTU link, 600 of them stalled for 10 s by a live command at t = 5 s", false, false, rtu_queue_backlog, nullptr, nullptr, 600, true, false, false, 0, false, true},
         {"tree-queue-steady-stall", "tree, queues in steady state, 600 RTU links stalled for 10 s by a live command at t = 5 s and simulated meanwhile", true, false, rtu_queue_backlog, arp_queue, nullptr, 600, true, true, false, 0, false, true},
         {"tree-queue-spread-stall", "tree, arrivals spread over the step, 600 RTU links stalled for 10 s by a live command at t = 5 s", true, false, rtu_queue_backlog, arp_queue, nullptr, 600, true, false, true, 0, false, true},
+        {"star-queue-check", "star, queue on every RTU link, an integrity check on the SCADA node, nothing non-credible", false, false, rtu_queue, nullptr, nullptr, 0, false, false, false, 0, false, false, false, 1},
+        {"star-queue-check-falsified", "same, the measurements of 600 RTU links falsified non-credibly from t = 5 s for 10 s", false, false, rtu_queue, nullptr, nullptr, 0, false, false, false, 600, false, false, true, 1},
+        {"tree-queue-falsified", "tree, queue on every RTU and ARP link, the measurements of 600 RTU links falsified non-credibly from t = 5 s for 10 s", true, false, rtu_queue, arp_queue, nullptr, 0, false, false, false, 600, false, false, true, 0},
+        {"tree-queue-check-middle", "same, an integrity check on each ARP node, before the ARP link", true, false, rtu_queue, arp_queue, nullptr, 0, false, false, false, 600, false, false, true, 2},
     };
 }
 
@@ -372,6 +415,10 @@ int main(int argc, char** argv) {
                 std::printf("%-30s corruption: %llu values changed of %llu through the falsified links, value checksum %016llx\n", "",
                             static_cast<unsigned long long>(r.corrupted), static_cast<unsigned long long>(r.crossed_corrupted_links),
                             static_cast<unsigned long long>(r.value_checksum));
+            if (s.check)
+                std::printf("%-30s integrity check: %llu verified, %llu rejected\n", "", static_cast<unsigned long long>(r.verified), static_cast<unsigned long long>(r.rejected));
+            if (s.tree && (s.check || s.non_credible))
+                std::printf("%-30s ARP links: %llu messages entered\n", "", static_cast<unsigned long long>(r.arp_entered));
             return 0;
         }
         std::fprintf(stderr, "unknown scenario %s (see --list)\n", argv[1]);

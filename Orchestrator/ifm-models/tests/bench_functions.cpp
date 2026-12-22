@@ -12,6 +12,7 @@ co-simulation of power systems.
 
 #include "CommunicationLinks.h"
 #include "ContingencyPatterns.h"
+#include "IntegrityCheck.h"
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
 #include "NetworkGraph.h"
@@ -256,6 +257,13 @@ int main() {
         element_with("Element: queue, idle backup", true, same_queue, false);
         element_with("Element: queue, carried by the backup", true, same_queue, true);
         element_with("Element: queue, failed, no backup", true, nullptr, true);
+        {
+            // What a message without a mark costs where the model delivers it: the test of its mark (NetworkGraph::delivered)
+            NetworkGraph graph(dir / "cyber_config.json", "SCADA", std::nullopt, 1);
+            MeasurementReceived m(MeasurementSent("SUBSTATION_12_BAY_1_P_value", Value(100.0), 0.0, "SCADA", graph.getPath("SUBSTATION_12", "SCADA"), "substation_12", tm), 0.0);
+            bench("Delivery: the loop alone", [&](double t) { m.time_received = t; return m.time_received; });
+            bench("Delivery: the test of the mark, no mark", [&](double t) { m.time_received = t; graph.delivered(m); return m.time_received; });
+        }
         std::filesystem::remove_all(dir);
     }
 
@@ -327,6 +335,7 @@ int main() {
     integrity("bias, credible (tolerance and rate)", {{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}, {"plausibility", tolerance_and_rate}});
     integrity("noise, credible (tolerance and rate)", {{"type", "noise"}, {"stddev", 0.5}, {"credibility", "credible"}, {"plausibility", tolerance_and_rate}});
     integrity("bias, non-credible (tolerance)", {{"type", "bias"}, {"value", 0.1}, {"credibility", "non_credible"}, {"plausibility", tolerance}});
+    integrity("bias, non-credible, no plausibility (marks)", {{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}});
 
     // Integrity contingencies, as an element applies them: each message crosses its list of corruption functions, the
     // configured ones then the contingencies laid over them. The first row is an element that has neither; the last
@@ -421,6 +430,41 @@ int main() {
         checked_many("131072 signals: check, range only", {check(range)});
         checked_many("131072 signals: check, range and rate", {check(range_and_rate, {{"max_signals", 131072}})});
         checked_many("131072 signals: check, rate, hold_last", {check(range_and_rate, {{"max_signals", 131072}, {"action", "hold_last"}})});
+    }
+
+    // Integrity checks applied by a link of the core: the 64 measurements in turn, credible or all non-credible. The
+    // first row is the link without a function, to subtract from the others.
+    {
+        auto integrity_checked = [&](const char* name, const nlohmann::json& config, uint8_t mark, bool reset = false) {
+            BenchCheckLink link;
+            auto function = config.is_null() ? nullptr : ifm::IntegrityCheckFunction::fromJson(config, ifm::FunctionContext{80, 0.0});
+            if (reset) {
+                // A rejection that starts a reset of every message of the neighbour for the whole run
+                MeasurementReceived first = pool[0];
+                first.mark = message_mark::kNonCredible;
+                function->apply(first);
+            }
+            if (function) link.add(function);
+            next = 0;
+            bench(name, [&](double t) {
+                MeasurementReceived& m = pool[static_cast<size_t>(next++ & 63)];
+                const bool status = std::holds_alternative<bool>(m.value.value);
+                m.value = status ? Value(true) : Value(100.0 + 1e-3 * t);
+                m.tase2_data->validity = tase2::QUALITY_VALIDITY_GOOD;
+                m.mark = mark;
+                m.time_received = t;
+                return link.apply(m) ? -1.0 : m.value.to_double() + m.tase2_data->validity + m.mark;
+            });
+        };
+        const nlohmann::json integrity_check = {{"type", "integrity_check"}};
+        integrity_checked("Element: no corruption function, a mark", nullptr, 0);
+        integrity_checked("Integrity check, a credible message", integrity_check, 0);
+        integrity_checked("Integrity check, non-credible, drop", integrity_check, message_mark::kNonCredible);
+        integrity_checked("Integrity check, non-credible, flag", {{"type", "integrity_check"}, {"action", "flag"}}, message_mark::kNonCredible);
+        integrity_checked("Integrity check, non-credible, count", {{"type", "integrity_check"}, {"action", "count"}}, message_mark::kNonCredible);
+        integrity_checked("Integrity check, non-credible, trust", {{"type", "integrity_check"}, {"action", "trust"}}, message_mark::kNonCredible);
+        integrity_checked("Integrity check, non-credible, not covered", {{"type", "integrity_check"}, {"kinds", {"control"}}}, message_mark::kNonCredible);
+        integrity_checked("Integrity check, credible, reset in progress", {{"type", "integrity_check"}, {"session_reset", 1e12}}, 0, true);
     }
 
     return 0;

@@ -91,6 +91,9 @@ class IntegrityCheckFunction: public CorruptionFunction {
         void apply(MeasurementReceived& info) override;
         void apply(ControlReceived& info) override;
 
+        /** What apply() does, for a message of any type (a benchmark gives the check messages of its own type). */
+        void applyTo(InformationReceived& info, bool is_control);
+
         nlohmann::json state(double now) const override;
 
         Action action() const { return action_; }

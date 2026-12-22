@@ -71,7 +71,7 @@ target_include_directories(ifm_bench_functions PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_bench_functions PRIVATE informationflowmodel tomlplusplus::tomlplusplus nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
 
 # 5. National-scale benchmark (not a test, not built by default): make ifm_bench_national && ./ifm-models/tests/ifm_bench_national
-add_executable(ifm_bench_national EXCLUDE_FROM_ALL bench_national.cpp)
+add_executable(ifm_bench_national EXCLUDE_FROM_ALL bench_national.cpp ${MODELS_DIR}/IntegrityCheck.cpp)
 target_include_directories(ifm_bench_national PRIVATE ${ALL_INCLUDES})
 target_link_libraries(ifm_bench_national PRIVATE nlohmann_json::nlohmann_json ser20 fmt::fmt-header-only)
 

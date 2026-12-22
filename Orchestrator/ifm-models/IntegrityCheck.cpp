@@ -97,16 +97,18 @@ void IntegrityCheckFunction::configure(const json& config, const FunctionContext
 
 // --- Message path ----------------------------------------------------------------------------------------------------
 
-void IntegrityCheckFunction::apply(MeasurementReceived& info) {
+void IntegrityCheckFunction::applyTo(InformationReceived& info, bool is_control) {
     verified_++;
-    if (!(info.mark & message_mark::kNonCredible) && resets_.empty()) return;
-    verifyMarked(info, false);
+    if (!(info.mark & message_mark::kNonCredible) && resets_.empty()) return;  // a credible message, no reset in progress
+    verifyMarked(info, is_control);
+}
+
+void IntegrityCheckFunction::apply(MeasurementReceived& info) {
+    applyTo(info, false);
 }
 
 void IntegrityCheckFunction::apply(ControlReceived& info) {
-    verified_++;
-    if (!(info.mark & message_mark::kNonCredible) && resets_.empty()) return;
-    verifyMarked(info, true);
+    applyTo(info, true);
 }
 
 bool IntegrityCheckFunction::covers(const InformationReceived& info, bool is_control) const {
