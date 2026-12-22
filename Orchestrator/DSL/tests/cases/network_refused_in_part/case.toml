@@ -1,0 +1,32 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+duration = 15
+period = 1.0
+
+status_of = ['pattern latency', 'stagger 30', 'node "ARP_2"', 'pattern stall', 'node "ARP_1"']
+read_back = ["link ARP_1 SCADA", "link substation_1 ARP_1", "link substation_2 ARP_1"]
+
+# The replay log holds what was applied, so it does not hold the refused statement nor the refused firing
+replay = true
+
+[[measurements]]      # first firing, on a link without a queue
+time = 3.5
+iidm_id = "01_1"
+attribute = "P"
+value = 240.0
+[[measurements]]      # falls back: the trigger arms again
+time = 6.5
+iidm_id = "01_1"
+attribute = "P"
+value = 100.0
+[[measurements]]      # second firing, on a link with a queue
+time = 10.5
+iidm_id = "01_1"
+attribute = "P"
+value = 240.0

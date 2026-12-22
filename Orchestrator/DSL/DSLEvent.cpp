@@ -14,6 +14,9 @@ co-simulation of power systems.
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <optional>
+#include <string>
+#include <vector>
 
 DSLStatus aggregateChildStatus(const std::vector<DSLStatus>& children) {
     bool any_progress = false;
@@ -40,19 +43,45 @@ void assertUntimedPayload(const nlohmann::json& payload) {
     }
 }
 
+namespace {
+
+bool isNetworkCommand(const nlohmann::json& payload) {
+    const std::string command = payload.value("command", std::string());
+    return command == "change_network_characteristics" || command == "clear_network_contingencies";
+}
+
+/**
+ * A statement on the communication network was checked when it was loaded, against the network of that moment. What
+ * it acts on can have changed since (a link that has lost its queue refuses a delay pattern), so the model checks it
+ * again when it comes due, the whole of it before any of it is applied: a statement on several elements is applied
+ * to all of them or to none. Returns what the model answers when it refuses.
+ */
+std::optional<std::string> refusalOfNetworkCommands(ScenarioHandlerInterface& scenario_handler, const std::vector<nlohmann::json>& payloads) {
+    for (auto& payload : payloads) {
+        if (!isNetworkCommand(payload)) continue;
+        try {
+            const nlohmann::json reply = scenario_handler.applyScenario(payload, Mode::Validate);
+            const std::string status = reply.is_object() ? reply.value("status", std::string("OK")) : std::string("OK");
+            if (status != "OK") return status;
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
 void ActionEvent::execute(ScenarioHandlerInterface& scenario_handler) {
     if (status_ == DSLStatus::Interrupted) return;
-    try {
-        for (auto& payload : payloads_) {
-            scenario_handler.applyScenario(payload, Mode::Execute);
-        }
-    } catch (const std::exception& e) {
-        // The statement was checked when it was loaded, against the state of that moment. What it acts on has changed
-        // since (a link that has lost its queue refuses a delay pattern): the event ends as interrupted, so that what
-        // waits for its tag does not start, and the simulation goes on.
-        spdlog::error("DSL event {} is refused when it comes due and is not applied: {} (statement: {})", id_, e.what(), dsl_text_);
+    if (auto refusal = refusalOfNetworkCommands(scenario_handler, payloads_)) {
+        // The event ends as interrupted, so that what waits for its tag does not start, and the simulation goes on
+        spdlog::error("DSL event {} is refused when it comes due and is not applied: {} (statement: {})", id_, *refusal, dsl_text_);
         status_ = DSLStatus::Interrupted;
         return;
+    }
+    for (auto& payload : payloads_) {
+        scenario_handler.applyScenario(payload, Mode::Execute);
     }
     status_ = DSLStatus::Completed;
 }
@@ -181,15 +210,19 @@ bool ConditionalEvent::evaluate(ScenarioHandlerInterface& scenario_handler, bool
     switch (rearm_state_) {
         case RearmState::Armed:
             if (condition_is_true) {
-                try {
-                    for (auto& payload : action_payloads_) {
-                        scenario_handler.applyScenario(payload, Mode::Execute);
-                    }
-                } catch (const std::exception& e) {
+                if (auto refusal = refusalOfNetworkCommands(scenario_handler, action_payloads_)) {
                     // As for an action that comes due: what the action acts on has changed since the statement was checked
-                    spdlog::error("DSL trigger {} fired but its action is refused and is not applied: {} (statement: {})", id_, e.what(), dsl_text_);
-                    status_ = DSLStatus::Interrupted;
+                    spdlog::error("DSL trigger {} fired but its action is refused and is not applied: {} (statement: {})", id_, *refusal, dsl_text_);
+                    if (kind_ == TriggerKind::WhenRearming) {
+                        // This firing is lost and no other: the trigger arms again when its condition falls back
+                        rearm_state_ = RearmState::Disarmed;
+                    } else {
+                        status_ = DSLStatus::Interrupted;
+                    }
                     return false;
+                }
+                for (auto& payload : action_payloads_) {
+                    scenario_handler.applyScenario(payload, Mode::Execute);
                 }
                 activation_count_++;
                 rearm_state_ = RearmState::Disarmed;
