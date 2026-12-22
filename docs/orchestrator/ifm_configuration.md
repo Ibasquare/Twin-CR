@@ -947,8 +947,9 @@ element delivers for a time, over the corruption functions the element is config
 | `forged_messages` | `destination` and `rate` (mandatory), `credibility`, `messages` | messages that nobody sent, injected at a node (below) | none: the node sends them |
 | `clear` | none | ends every integrity contingency of the element, at the moment the command takes effect | |
 
-Every pattern except `clear` and `forged_messages` takes `delay`, `duration`, the keys that select the signals (`signals`, `topics`,
-`kinds`, `share`, `selection_seed`, `max_signals`) and `credibility`, and, except `bad_quality`, `plausibility`. They
+Every pattern except `clear` takes `delay`, `duration` and `credibility`. Every pattern except `clear` and
+`forged_messages` also takes the keys that select the signals (`signals`, `topics`, `kinds`, `share`,
+`selection_seed`, `max_signals`) and, except `bad_quality`, `plausibility`. They
 have the meaning, the defaults and the limits of the integrity function the pattern applies (section 5.2). With
 `"credibility": "non_credible"` and no `plausibility`, every pattern accepts it: the values are those of the pattern
 without credibility, and every message it changes is a non-credible message, which an `integrity_check` detects
@@ -1016,7 +1017,7 @@ From that node, messages that nobody sent go to the node `destination`, on the r
 | Key | Meaning |
 |---|---|
 | `destination` | mandatory: another node, with a route from the node that crosses no node of the co-simulated network |
-| `rate` | mandatory: messages per second, more than 0 and at most 20 000 |
+| `rate` | mandatory: messages per second, more than 0 and at most 20 000; the bound holds for all the forged messages of the model together (below) |
 | `credibility` | `"non_credible"` (default) or `"credible"` |
 | `messages` | the messages sent, in turn: 1 to 1000 entries `{"id", "topic", "value"}`, with `"kind"` (`"measurement"`, the default, or `"control"`) and `"validity"` (`"good"`, `"invalid"` or `"questionable"`); absent: filler messages |
 | `delay`, `duration` | the window, as for the other patterns |
@@ -1026,17 +1027,28 @@ end of the window: `rate` x `duration` messages to one message, the first at the
 at its own time. Above 20 000 messages per second, a volume of messages is the load of a queue, which the delay
 pattern `ddos` gives (section 7.2).
 
+**Bound of the model.** The rates of the `forged_messages` of the whole model that are not over, in force or to come,
+add up to 20 000 messages per second at most; the nodes of one command count together. A command whose contingencies
+would go beyond is refused, with the sum, the bound, and that a larger volume is a flood (`ddos`); a refused command
+changes nothing. The end of a window, a `clear` (one written before it in the same list included) and
+`clear_network_contingencies` give the room back. A command for a later time is checked when it is received, with the
+contingencies of the model then; at its time, a node whose contingencies would go beyond the bound is left as it is,
+and the log says why. A scenario file is checked at load the same way, at the time of each command, with the
+contingencies in force then and those of the file before it.
+
 From its node on, a forged message is a message of the model: it crosses the drop, delay and corruption functions of
 the node and of every element after it, as a message sent there would. A queue makes it wait and its buffer can
 lose it; it delays the messages behind it, and a buffer that it fills loses them. A failed element loses it, a
-backup path carries it, a stalled queue holds it.
+backup path carries it, a stalled queue holds it. Only the elements it reaches see it: those after the element that
+loses it (a check, a failure, a full buffer) do not, and those after an element that holds it see it when it leaves.
 
 - **Credibility.** A non-credible forged message is a non-credible message for an `integrity_check`: a check with
   `"drop"` loses it, and the elements after the check do not see it; with a `session_reset`, its rejection ends the
-  session of the node it comes from, and the genuine messages of that node that reach the check in the reset are lost
-  as well. A credible forged message passes the checks: it has the protection of the messages.
+  session of the element the check receives it from, the one before it on the path, and the genuine messages that
+  reach the check from that element in the reset are lost as well: after a gateway, the whole traffic of the gateway.
+  A credible forged message passes the checks: it has the protection of the messages.
 - **Filler messages.** Without `messages`, each message is a filler message: the identifier and topic
-  `forged_messages_filler`, a measurement without TASE.2 data that no receiver knows. It loads the elements on its
+  `forged_filler`, a measurement without TASE.2 data that no receiver knows. It loads the elements on its
   path; it is never delivered, never published by a node that publishes the messages crossing it, and never in the
   integrity record (section 7.4). Where its path ends, it is discarded.
 - **Listed messages.** With `messages`, the messages of the list are sent in turn, the first one first. Each one is
@@ -1044,16 +1056,18 @@ backup path carries it, a stalled queue holds it.
   `validity` is given, TASE.2 data with that validity (type `TM` for a measurement, `TC` for a control). The integrity
   record counts them under `forged_rejected` and `forged_delivered` (section 7.4).
 - **Queues in their steady state.** A queue given its load (`offered_messages_per_second`, section 4.1) on the path
-  is simulated message by message from the first forged message that crosses it until one second after the last,
-  then until what they left has drained, as during a flood; then it is in its steady state again.
+  is simulated message by message from the first forged message that reaches it until one second after the last,
+  then until what they left has drained, as during a flood; then it is in its steady state again. On a link with a
+  backup path, the queue of the backup is simulated in the same way.
 
 **State of forged messages.** The state of the node lists the contingency under `integrity_contingencies` (section
 7.4) with `type` (`forged_messages`), `destination`, `rate`, `credibility`, `from`, `to` (absent without an end),
-`messages` (the number of listed messages, 0 for filler messages) and four counters: `sent`, then, among the messages
-whose path ended while the contingency is on the node, `reached_destination`, `rejected` (by a function of an
-element, an integrity check) and `lost` (by a drop function, a full buffer, an element out of service, or in the
-reset of a session that a check ended). The model applies the whole path of a message when it is sent: a message is
-counted then, and a message that a stalled queue holds when it is released.
+`messages` (the number of listed messages, 0 for filler messages) and four counters: `sent`, then, among its messages
+whose path ended, `reached_destination`, `rejected` (by a function of an element, an integrity check) and `lost` (by a
+drop function, a full buffer, an element out of service, or in the reset of a session that a check ended). The model
+applies the whole path of a message when it is sent: a message is counted then, and a message that an element holds
+when its path ends after it leaves, for the contingency that sent it: `sent` is the sum of the three others plus the
+messages held on the way. A message whose contingency is over when its path ends goes on and is counted nowhere.
 
 Several `forged_messages` on one node each send their own messages; two messages due at the same time are sent in
 the order the contingencies were sent. The end of the window, a `clear` in the list of the node and
@@ -1062,11 +1076,10 @@ taken during the window sends the same messages at the same times, with the same
 
 Limits:
 
-- A message whose path ends after its contingency has ended is not counted: `sent` can then be more than the sum of
-  the three other counters.
-- Two `forged_messages` of one node that send a message with the same identifier and topic to the same destination,
-  or two that send filler messages to the same destination: what became of such a message is counted for the first
-  of them in the list.
+- A queue that leaves its steady state starts empty: the first genuine messages that reach it then meet no backlog of
+  the load its steady state stood for.
+- Below about one forged message per second, a queue goes back to its steady state between two of them: each forged
+  message meets an empty queue.
 - A route through a node that forwards its messages to the co-simulated network is refused: the model does not
   follow a message there.
 - A forged message has no TASE.2 type `TS`: an RTU on its path does not keep it to send it again after a general
@@ -1358,8 +1371,9 @@ The check covers:
   stops the staggered changes in progress (the elements that such a change no longer reaches are not checked). A
   file that gives an element a queue and later a pattern loads; a pattern on an element that has no queue at that
   time is refused;
-- for `forged_messages` (section 7.3): a node, not a link, and a route from it to `destination` that crosses no node
-  of the co-simulated network;
+- for `forged_messages` (section 7.3): the bound of 20 000 messages per second on the forged messages of the model,
+  with the contingencies in force and those of the file before it at the time of the command; a node, not a link,
+  and a route from it to `destination` that crosses no node of the co-simulated network;
 - the `backup` of a command (section 3.1): the block, its functions as above, and what a block needs on its element.
   The check follows whether each element has a backup, and the delay function of that backup: a block without
   `switchover` on an element that has no backup at that time is refused, and so is a delay pattern on a backup

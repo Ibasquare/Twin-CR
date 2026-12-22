@@ -946,7 +946,7 @@
         "type": {"const": "pattern"},
         "pattern": {"const": "forged_messages"},
         "destination": {"type": "string", "minLength": 1, "description": "The node the messages go to: another node, with a route from the node that crosses no node of the co-simulated network"},
-        "rate": {"type": "number", "exclusiveMinimum": 0, "maximum": 20000, "description": "Messages per second; a larger volume is the load of a queue (the delay pattern ddos)"},
+        "rate": {"type": "number", "exclusiveMinimum": 0, "maximum": 20000, "description": "Messages per second. The forged messages of the whole model that are not over, in force or to come, total 20000 messages per second at most: a contingency that would go beyond is refused, by command and in a scenario file. A larger volume is a flood, the load of a queue (the delay pattern ddos)"},
         "credibility": {"description": "non_credible (the default): an integrity_check rejects them; credible: they pass it", "enum": ["credible", "non_credible"], "default": "non_credible"},
         "messages": {
           "type": "array",
@@ -956,7 +956,7 @@
           "items": {
             "type": "object",
             "properties": {
-              "id": {"type": "string", "minLength": 1, "maxLength": 127, "not": {"const": "forged_messages_filler"}},
+              "id": {"type": "string", "minLength": 1, "maxLength": 127, "not": {"const": "forged_filler"}},
               "topic": {"type": "string", "minLength": 1, "maxLength": 127},
               "value": {"type": ["number", "boolean"]},
               "kind": {"enum": ["measurement", "control"], "default": "measurement"},
