@@ -165,6 +165,11 @@ bool CommunicationElement::keepIfHeld(const ControlReceived& info) {
     return 1;
 }
 
+bool CommunicationElement::lostHere(const InformationReceived& info) {
+    (void) info;
+    return 1;
+}
+
 uint32_t CommunicationElement::positionIn(const std::vector<graaf::vertex_id_t>& path) const {
     for (size_t i = 0; i < path.size(); i++) {
         if (path[i] != vertex_from_) continue;
@@ -288,13 +293,13 @@ void CommunicationElement::carryOn(HeldMessage& m) {
     if (m.control) {
         ControlReceived info(ControlSent(none, m.value, m.time_sent, none, {}, none, std::nullopt), m.time_received);
         fill(info);
-        for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
+        if (applyCorruptionFunctions(info)) return;  // lost at the element: it goes no further
         afterRelease(info);
         graph_->carryOn(info, m.hop, link_);
     } else {
         MeasurementReceived info(MeasurementSent(none, m.value, m.time_sent, none, {}, none, std::nullopt), m.time_received);
         fill(info);
-        for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
+        if (applyCorruptionFunctions(info)) return;  // lost at the element: it goes no further
         afterRelease(info);
         graph_->carryOn(info, m.hop, link_);
     }
@@ -393,14 +398,12 @@ void CommunicationElement::onBackupCheck(uint64_t generation) {
 
 bool CommunicationElement::applyThroughBackup(MeasurementReceived& info) {
     if (backup_->apply(info, false)) return 1;
-    for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
-    return 0;
+    return applyCorruptionFunctions(info);
 }
 
 bool CommunicationElement::applyThroughBackup(ControlReceived& info) {
     if (backup_->apply(info, true)) return 1;
-    for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
-    return 0;
+    return applyCorruptionFunctions(info);
 }
 
 nlohmann::json CommunicationElement::getElementState() const {

@@ -923,8 +923,8 @@
           "additionalProperties": false
         },
         "action": {
-          "description": "What is done with a rejected value: count it only; set its validity to invalid (flag); deliver the last accepted value of the signal, flagged (hold_last)",
-          "enum": ["count", "flag", "hold_last"],
+          "description": "What is done with a rejected value: count it only; set its validity to invalid (flag); deliver the last accepted value of the signal, flagged (hold_last); lose the message at the element (drop)",
+          "enum": ["count", "flag", "hold_last", "drop"],
           "default": "flag"
         },
         "signals": {"$ref": "#/definitions/integritySignals"},

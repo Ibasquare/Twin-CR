@@ -262,12 +262,25 @@ class CommunicationElement {
                 assert(info.time_received >= time_before && "A delay function must never move time_received backwards");
             }
 
+            return applyCorruptionFunctions(info);
+        }
+
+        /**
+         * The corruption functions, in the order of the list. One of them may lose the message at the element
+         * (message_mark::kLost): no later function sees it, and the element returns 1 (lost) as for its drop function.
+         * An element without corruption functions runs nothing of this.
+         */
+        template <typename T>
+        [[gnu::always_inline]] inline bool applyCorruptionFunctions(T& info) {
             for (auto& corruption_function : corruption_functions_) {
                 corruption_function->apply(info);
+                if (info.mark & message_mark::kLost) [[unlikely]] return lostHere(info);
             }
-
             return 0;
         }
+
+        /** A message that a corruption function lost at the element. Returns 1 (lost). */
+        [[gnu::noinline, gnu::cold]] bool lostHere(const InformationReceived& info);
 
         std::optional<std::shared_ptr<DelayFunction>> delay_function_;
         std::optional<std::shared_ptr<DropFunction>> drop_function_;

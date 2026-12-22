@@ -45,7 +45,8 @@ void PlausibilityCheckFunction::configure(const json& config, uint64_t seed) {
         if (name == "count") action_ = Action::Count;
         else if (name == "flag") action_ = Action::Flag;
         else if (name == "hold_last") action_ = Action::HoldLast;
-        else fail("'action' must be \"count\", \"flag\" or \"hold_last\" (what is done with a rejected value)");
+        else if (name == "drop") action_ = Action::Drop;
+        else fail("'action' must be \"count\", \"flag\", \"hold_last\" or \"drop\" (what is done with a rejected value)");
     }
 
     // Selection
@@ -107,6 +108,10 @@ void PlausibilityCheckFunction::judge(InformationReceived& info, bool is_control
     }
     rejected_by_[!verdict.finite ? kFinite : !verdict.quality ? kQuality : !verdict.range ? kRange : kRate]++;
     if (action_ == Action::Count) return;
+    if (action_ == Action::Drop) {
+        info.mark |= message_mark::kLost;  // lost at the element (CommunicationElement): no later function, no later element
+        return;
+    }
     // The last accepted value, unless it leaves the element after this message
     if (action_ == Action::HoldLast && o.has_last && !older) info.value.update(signal->last_value);
     if (!info.tase2_data) {

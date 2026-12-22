@@ -301,3 +301,95 @@ TEST_F(Network, AMarkedMessageHeldByAStalledQueueKeepsItsMarkWhenItIsReleased) {
     EXPECT_EQ(got[1].mark, 0);
 }
 
+// --- A corruption function loses a message: "drop" of plausibility_check ---------------------------------------------
+
+namespace {
+
+json rangeCheck(const std::string& action, double max = 100.0) {
+    return {{"type", "plausibility_check"}, {"plausibility", {{"min", 0.0}, {"max", max}}}, {"action", action}};
+}
+
+int64_t judged(const json& state) { return state.at("judged").get<int64_t>(); }
+
+}  // namespace
+
+TEST(PlausibilityCheckDrop, ARejectedValueIsLostAtTheElementAndAnAcceptedOneIsNot) {
+    auto check = CorruptionFunctionRegistry::get().create(rangeCheck("drop"), FunctionContext{1, 0.0});
+    MeasurementReceived in_range = measurement("X", Value(50.0), 1.0);
+    check->apply(in_range);
+    EXPECT_EQ(in_range.mark, 0);
+    MeasurementReceived out = measurement("X", Value(150.0), 2.0);
+    check->apply(out);
+    EXPECT_EQ(out.mark, mark::kLost);
+    EXPECT_EQ(out.value.to_double(), 150.0);  // not changed, not flagged: lost
+    EXPECT_EQ(out.tase2_data->validity, tase2::QUALITY_VALIDITY_GOOD);
+    const json s = check->state(2.0);
+    EXPECT_EQ(s.at("rejected"), 1);
+    EXPECT_EQ(s.at("rejected_by").at("range"), 1);
+    // A command is dropped like a measurement
+    json on_orders = rangeCheck("drop", 1.0);
+    on_orders["kinds"] = {"control"};
+    auto orders = CorruptionFunctionRegistry::get().create(on_orders, FunctionContext{1, 0.0});
+    ControlReceived order = control("BREAKER_1", Value(2), 1.0);
+    orders->apply(order);
+    EXPECT_EQ(order.mark, mark::kLost);
+    ControlReceived good = control("BREAKER_1", Value(1), 2.0);
+    orders->apply(good);
+    EXPECT_EQ(good.mark, 0);
+}
+
+TEST_F(Network, AValueThatTheCheckDropsGoesNoFurtherAndTheQueueBeforeServedIt) {
+    // At the SCADA node: a check that drops, then one that counts what reaches it
+    nodeCommand("SCADA", {{"corruption_functions", {rangeCheck("drop"), rangeCheck("count", 1000.0)}}});
+    at(1.0);
+    send("RTU_1", "A", 50.0);
+    send("RTU_1", "B", 150.0);
+    send("RTU_2", "C", 60.0);
+    at(2.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 2u);
+    EXPECT_EQ(got[0].id, "A");
+    EXPECT_EQ(got[1].id, "C");
+    const json functions = graph_->getNodeState("SCADA").at("corruption_functions");
+    EXPECT_EQ(functions.at(0).at("rejected"), 1);
+    EXPECT_EQ(judged(functions.at(1)), 2);  // the later function of the list never saw B
+    // B crossed the queue of the link before the node: it was served there
+    EXPECT_EQ(graph_->getLinkState("GW", "SCADA").at("delay_function").at("served"), 3);
+}
+
+TEST_F(Network, AHeldMessageThatTheCheckOfItsElementDropsAtItsReleaseGoesNoFurther) {
+    // The check is on the stalled link itself: it acts when the link lets the message go
+    linkCommand("GW", "SCADA", {{"corruption_functions", {rangeCheck("drop")}}});
+    nodeCommand("SCADA", {{"corruption_functions", {rangeCheck("count", 1000.0)}}});
+    at(10.0);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 5.0}})}});
+    at(11.0);
+    send("RTU_1", "A", 50.0);
+    send("RTU_1", "B", 150.0);
+    send("RTU_1", "C", 70.0);
+    at(14.0);
+    EXPECT_TRUE(received().empty());
+    at(16.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 2u);
+    EXPECT_EQ(got[0].id, "A");
+    EXPECT_EQ(got[1].id, "C");
+    EXPECT_EQ(graph_->getLinkState("GW", "SCADA").at("corruption_functions").at(0).at("rejected"), 1);
+    EXPECT_EQ(judged(graph_->getNodeState("SCADA").at("corruption_functions").at(0)), 2);
+}
+
+TEST_F(Network, AMessageThatABackupCarriesIsDroppedByTheCheckOfItsElement) {
+    linkCommand("GW", "SCADA", {{"corruption_functions", {rangeCheck("drop")}},
+                                {"backup", {{"switchover", 0.0}, {"delay_function", {{"type", "fixed"}, {"delay", 0.2}}}}}});
+    at(1.0);
+    linkCommand("GW", "SCADA", {{"drop_function", pattern("failure")}});
+    at(2.0);
+    ASSERT_TRUE(graph_->getLinkState("GW", "SCADA").at("backup").at("carrying").get<bool>());
+    send("RTU_1", "A", 50.0);
+    send("RTU_1", "B", 150.0);
+    at(3.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, "A");
+    EXPECT_NEAR(got[0].time_received, 2.25, 1e-9);  // 50 ms, then 200 ms on the backup
+}

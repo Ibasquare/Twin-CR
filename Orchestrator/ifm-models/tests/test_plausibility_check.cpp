@@ -582,8 +582,8 @@ TEST(PlausibilityCheckFunction, AWrongDescriptionIsRefusedWithWhatToWrite) {
     expectRefused(check({{"rel_tolerance", 0.02}, {"max_rate", 1}}), "'abs_tolerance' and 'rel_tolerance' need the true value");
     expectRefused(check({{"min", 5}, {"max", 1}}), "'min' of 'plausibility' must not be above 'max'");
     expectRefused(check({{"maximum", 1}}), "unknown parameter 'maximum' in 'plausibility'");
-    expectRefused(check(range, {{"action", "drop"}}), "'action' must be \"count\", \"flag\" or \"hold_last\"");
-    expectRefused(check(range, {{"action", true}}), "'action' must be \"count\", \"flag\" or \"hold_last\"");
+    expectRefused(check(range, {{"action", "reject"}}), "'action' must be \"count\", \"flag\", \"hold_last\" or \"drop\"");
+    expectRefused(check(range, {{"action", true}}), "'action' must be \"count\", \"flag\", \"hold_last\" or \"drop\"");
     expectRefused(check(range, {{"start", 10}}), "unknown parameter 'start' (action, kinds, max_signals, plausibility, selection_seed, share, signals, topics)");
     expectRefused(check(range, {{"credibility", "credible"}}), "unknown parameter 'credibility'");
     expectRefused(check(range, {{"kinds", json::array()}}), "'kinds' must not be empty");
@@ -596,7 +596,7 @@ TEST(PlausibilityCheckFunction, AWrongDescriptionIsRefusedWithWhatToWrite) {
     expectRefused(check(range, {{"selection_seed", -1}}), "'selection_seed' must be a non-negative integer");
     expectRefused(check(range, {{"max_signals", 0}}), "'max_signals' must be a positive integer");
     // The owner of a refusal is named
-    EXPECT_EQ(refusal(check(range, {{"action", "drop"}})).rfind("Corruption function 'plausibility_check': ", 0), 0u);
+    EXPECT_EQ(refusal(check(range, {{"action", "reject"}})).rfind("Corruption function 'plausibility_check': ", 0), 0u);
 }
 
 // --- What a check on a later element does to each kind of falsification ------------------------------------------------

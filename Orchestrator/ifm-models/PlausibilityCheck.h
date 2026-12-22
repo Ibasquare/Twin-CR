@@ -57,8 +57,10 @@ co-simulation of power systems.
  *   "flag"       (default) set the validity of the message to invalid, keep its value. A message without quality
  *                information cannot be flagged: it is left as it is and counted under "not_flagged";
  *   "hold_last"  deliver the reference (the last value of the signal that this check accepted), flagged as with
- *                "flag"; without a reference yet, or for a message that leaves before it, as "flag". A corruption function cannot drop a message: "reject and keep the last
- *                good value" is what this models. A command has no last value to repeat: refused with kind "control".
+ *                "flag"; without a reference yet, or for a message that leaves before it, as "flag": "reject and keep
+ *                the last good value". A command has no last value to repeat: refused with kind "control";
+ *   "drop"       the message is lost at the element (message_mark::kLost): no later function of the list, no later
+ *                element.
  *
  * State: the description as given; "judged", "accepted", "rejected", "rejected_by" (finite, quality, range, rate),
  * "not_flagged", "over_max_signals" and, when a state can be kept per signal, "signals". A state per signal (the
@@ -72,7 +74,7 @@ namespace ifm {
 
 class PlausibilityCheckFunction: public CorruptionFunction {
     public:
-        enum class Action : int32_t { Count = 0, Flag = 1, HoldLast = 2 };
+        enum class Action : int32_t { Count = 0, Flag = 1, HoldLast = 2, Drop = 3 };
 
         PlausibilityCheckFunction() = default;  // Default constructor needed for deserialization
 
