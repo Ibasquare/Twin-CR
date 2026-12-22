@@ -17,14 +17,12 @@ co-simulation of power systems.
 #include <vector>
 
 /**
- * Interface of the ScenarioHandler. Currently implemented by the ScenarioHandler itself and by a mock (testing/RecordingScenarioHandler.h)
- */
-/**
  * An element that a staggered change passed over: the element got its turn after the command was answered, the model
  * refused the change for it then, and the simulation went on without it.
  */
 struct PassedOverElement {
     double started_at = 0;     // when the first element of the change got it
+    double stagger = 0;        // the time between two elements of the change
     double time = 0;           // when this element's turn came
     bool is_link = false;
     std::string name;          // the node, or the origin of the link
@@ -33,6 +31,9 @@ struct PassedOverElement {
     std::string text;          // the whole of it, as a sentence
 };
 
+/**
+ * Interface of the ScenarioHandler. Currently implemented by the ScenarioHandler itself and by a mock (testing/RecordingScenarioHandler.h)
+ */
 class ScenarioHandlerInterface {
     public:
         virtual ~ScenarioHandlerInterface() = default;

@@ -723,25 +723,35 @@ void ScenarioHandler::applyStaggeredElement(uint64_t id, size_t rank) {
     scenario_file::Element element;
     std::shared_ptr<const nlohmann::json> functions;
     double started_at = 0;
+    double stagger = 0;
     {
         std::lock_guard<std::mutex> lock(staggered_mutex_);
         auto it = staggered_.find(id);
         if (it == staggered_.end()) return;  // stopped by clear_network_contingencies
         element = it->second.elements[rank];
         started_at = it->second.t_start;
+        stagger = it->second.stagger;
         functions = it->second.functions;
         it->second.applied++;
         if (rank + 1 == it->second.elements.size()) staggered_.erase(it);
     }
     try {
+        // Checked as a whole first, as when the command was received: the functions go to the element one after the
+        // other, so that without this check an element that refuses one of them would keep those given before it
+        nlohmann::json checked = *functions;
+        for (const char* function : {"delay_function", "drop_function"}) {
+            if (checked.contains(function) && checked[function].empty()) checked.erase(function);
+        }
+        changeElement(element, checked, Mode::Validate);
         changeElement(element, *functions, Mode::Execute);
     } catch (const std::exception& e) {
         // The command was checked on every element when it was received. This element has changed since (it has lost
         // the queue that a delay pattern needs). Nobody waits for an answer at this point, so the refusal would end
-        // the simulation: the element is passed over, the elements after it still get the change, and the refusal
-        // is kept for whoever asks.
+        // the simulation: the element is passed over and gets nothing of the command, the elements after it still
+        // get the change, and the refusal is kept for whoever asks.
         PassedOverElement passed;
         passed.started_at = started_at;
+        passed.stagger = stagger;
         passed.time = Orchestrator::get().getCurrentTime();
         passed.is_link = element.is_link;
         passed.name = element.name;

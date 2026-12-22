@@ -599,7 +599,9 @@ TEST(StaggeredChange, AnElementThatRefusesTheChangeAtItsTurnIsPassedOverAndTheSe
     // A delay pattern goes to three links, 10 s apart from 10 s on. The command is accepted: the three links have a
     // queue. At 15 s the second link gets a fixed delay, so that it has no queue when its turn comes at 20 s and the
     // model refuses the pattern for it. Nobody waits for an answer then: the link is passed over and the refusal is
-    // kept, the first link keeps the pattern, the third one gets it at 30 s, and the session runs to its end.
+    // kept, the first link keeps the pattern, the third one gets it at 30 s, and the session runs to its end. The
+    // command also has a corruption function and a backup path, which the model would accept for the second link:
+    // a link that is passed over gets nothing of the command.
     SessionDirectory directory;
     Session session(directory, SessionOptions{});
     session.run(5);
@@ -607,6 +609,10 @@ TEST(StaggeredChange, AnElementThatRefusesTheChangeAtItsTurnIsPassedOverAndTheSe
                                                          linkBetween("ARP_1", "SCADA")})}},
                               {{"type", "pattern"}, {"pattern", "latency"}, {"extra_delay", 0.2}, {"duration", 100}});
     staggered["stagger"] = 10;
+    staggered["corruption_functions"] = json::array({{{"type", "drift"}, {"rate", 0.001}, {"cap", 0.03}, {"start", 30}, {"duration", 120},
+                                                      {"signals", json::array({"NETWORK_B1_U_value"})}}});
+    staggered["backup"] = {{"switchover", 5}};
+    const json untouched = session.model().getLinkConfig("substation_2", "ARP_1");
     ASSERT_EQ(session.sendLive(staggered).at("status"), "OK");
     session.run(15);
     EXPECT_TRUE(session.handler().passedOverByStaggeredChanges().empty());
@@ -630,7 +636,11 @@ TEST(StaggeredChange, AnElementThatRefusesTheChangeAtItsTurnIsPassedOverAndTheSe
 
     EXPECT_TRUE(contains(session.model().getLinkConfig("substation_1", "ARP_1").at("delay_function").dump(), "latency"));
     EXPECT_TRUE(contains(session.model().getLinkConfig("ARP_1", "SCADA").at("delay_function").dump(), "latency"));
-    EXPECT_EQ(session.model().getLinkConfig("substation_2", "ARP_1").at("delay_function").at("type"), "fixed");
+    EXPECT_TRUE(session.model().getLinkConfig("substation_1", "ARP_1").contains("backup"));
+    // The second link: the fixed delay it was given at 15 s, and for the rest what it had before the command
+    json expected = untouched;
+    expected["delay_function"] = {{"type", "fixed"}, {"delay", 0.1}};
+    EXPECT_EQ(session.model().getLinkConfig("substation_2", "ARP_1"), expected);
 }
 
 TEST(ScenarioFile, AStaggeredChangeThatAClearStoppedBeforeTheRestartIsNotChecked) {
