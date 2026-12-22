@@ -76,15 +76,18 @@ co-simulation of power systems.
  *                 for the rest of it (at most 'max_samples' values per signal, default 32). When
  *                 the window opened before the function takes effect, the recording starts then.
  *   wrong_state   another valid state: the opposite boolean; for a position, the next one of the     status
- *                 declared range (both bounds, or neither: the positions are then 0 and 1)
- *   invalid_state a position out of the declared range: 'value' (a whole number), by default the      status
- *                 first one after its "max"
+ *                 valid positions (both bounds, or neither: the positions are then 0 and 1)
+ *   invalid_state a position out of the valid positions: 'value' (a whole number), by default the     status
+ *                 first one after their "max"
+ * The valid positions of wrong_state and invalid_state are the range of "plausibility", or "positions": {"min": ...,
+ * "max": ...}, which declares them without a plausibility check (not both). With "credibility": "non_credible", a
+ * wrong_state with "positions" delivers another valid state whose protection fails.
  *   quality       the quality information of the message: "validity": "questionable" or "invalid";   analogue, status
  *                 the value is not touched
  * The arithmetic effects (bias, gain, drift, noise, spikes, out_of_range) accept the kinds analogue and control, the
  * others all three. A state effect (wrong_state, invalid_state) acts on analogue signals only when "analogue" is
  * written in "kinds", for the states that travel as real numbers: it then needs "signals" (their identifiers) and
- * both bounds of the declared range, takes the real number as a position, and delivers a real number. A message the
+ * both bounds of the valid positions, takes the real number as a position, and delivers a real number. A message the
  * effect cannot act on (a boolean for an arithmetic effect, a real set-point or a real number that is not a whole
  * number for a state effect, a message without quality information for "quality", a message already invalid for
  * quality "questionable") is left as it is and counted. So
@@ -110,6 +113,8 @@ co-simulation of power systems.
  *                   as without credibility, for every effect.
  *   absent          the effect as configured; "plausibility" then only declares the range used by out_of_range,
  *                   wrong_state and invalid_state.
+ * "credible" needs a "plausibility". An effect non-credible by nature without "plausibility" needs its range only
+ * (out_of_range in "plausibility", invalid_state in "plausibility" or "positions").
  * With a "plausibility", frozen, replay, wrong_state and quality "questionable" can be credible only; out_of_range and
  * invalid_state are non-credible by nature, as is quality "invalid" (quality "questionable" passes the check). A
  * message the function leaves as it is is never marked. A frozen value without "credibility" stays plausible
@@ -634,12 +639,12 @@ class IntegrityFunction: public CorruptionFunction {
                     break;
                 }
                 case Effect::WrongState:
-                    checkKeys(config, owner, {});
+                    checkKeys(config, owner, {"positions"});
                     default_kinds = kStatus;
                     allowed_kinds = kAnalogue | kStatus | kControl;  // analogue: only when written, see below
                     break;
                 case Effect::InvalidState:
-                    checkKeys(config, owner, {"value"});
+                    checkKeys(config, owner, {"value", "positions"});
                     default_kinds = kStatus;
                     allowed_kinds = kAnalogue | kStatus | kControl;
                     needs_range = needs_both_bounds = true;
@@ -698,6 +703,19 @@ class IntegrityFunction: public CorruptionFunction {
 
             // Credibility
             if (config.contains("plausibility")) check_ = Plausibility::fromJson(config.at("plausibility"), owner);
+            if (config.contains("positions")) {
+                // The valid positions of a state effect, without a check for the credibility: the declared range only
+                if (config.contains("plausibility"))
+                    fail(owner, "give the valid positions once: in 'positions', or as the range of 'plausibility' when the values are also checked");
+                const json& positions = config.at("positions");
+                const bool numbers = positions.is_object() && positions.size() == 2 && positions.contains("min") && positions.contains("max") &&
+                                     positions.at("min").is_number() && positions.at("max").is_number();
+                if (!numbers) fail(owner, "'positions' must be {\"min\": ..., \"max\": ...}: the first and the last valid position");
+                check_.min = positions.at("min").get<double>();
+                check_.max = positions.at("max").get<double>();
+                if (!(std::isfinite(check_.min) && std::isfinite(check_.max) && check_.min <= check_.max))
+                    fail(owner, "'positions' must be {\"min\": ..., \"max\": ...} with 'min' not above 'max'");
+            }
             if (config.contains("credibility")) {
                 const std::string credibility = config.at("credibility").is_string() ? config.at("credibility").get<std::string>() : "";
                 if (credibility != "credible" && credibility != "non_credible") fail(owner, "'credibility' must be \"credible\" or \"non_credible\"; leave it out for the effect as configured");
@@ -715,15 +733,18 @@ class IntegrityFunction: public CorruptionFunction {
                     fail(owner, "cannot be \"non_credible\" with a 'plausibility': it delivers values that were or could be true and pass the check; use constant, "
                                 "out_of_range, invalid_state or quality \"invalid\", or leave 'plausibility' out for a message that only fails the verification of "
                                 "its protection");
-                if (effect_ != Effect::Quality && credibility_ != Credibility::NonCredibleMark) {
-                    if (!check_.testsAnything()) fail(owner, "'credibility' needs a 'plausibility' check (abs_tolerance, rel_tolerance, max_rate, min, max)");
+                // An effect non-credible by nature without "plausibility" needs its range only (below), not a check
+                const bool range_only = by_nature_non_credible && !config.contains("plausibility");
+                if (effect_ != Effect::Quality && credibility_ != Credibility::NonCredibleMark && !range_only) {
+                    if (!config.contains("plausibility") || !check_.testsAnything())
+                        fail(owner, "'credibility' needs a 'plausibility' check (abs_tolerance, rel_tolerance, max_rate, min, max)");
                     if (credibility_ == Credibility::NonCredible && !check_.tests_deviation && !check_.testsRange())
                         fail(owner, "\"non_credible\" needs a tolerance (abs_tolerance, rel_tolerance) or a range (min, max) in 'plausibility': a rate alone cannot always be broken");
                 }
             }
             if (needs_range) {
                 if (needs_both_bounds && !(std::isfinite(check_.min) && std::isfinite(check_.max)))
-                    fail(owner, "give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
+                    fail(owner, "give the valid positions as \"positions\": {\"min\": ..., \"max\": ...} (or as the range of \"plausibility\" when the values are also checked)");
                 if (effect_ == Effect::OutOfRange && !std::isfinite(low_side_ ? check_.min : check_.max))
                     fail(owner, std::string("give the range to leave as \"plausibility\": {\"") + (low_side_ ? "min" : "max") + "\": ...}");
             }
@@ -741,10 +762,10 @@ class IntegrityFunction: public CorruptionFunction {
             if (effect_ == Effect::InvalidState) {
                 a_ = config.contains("value") ? numberOf(config, "value", owner) : std::floor(check_.max) + 1.0;
                 if (a_ != std::round(a_)) fail(owner, "'value' must be a whole number (a position)");
-                if (a_ >= check_.min && a_ <= check_.max) fail(owner, "'value' must be out of the valid positions given in 'plausibility'");
+                if (a_ >= check_.min && a_ <= check_.max) fail(owner, "'value' must be out of the valid positions");
             }
             if (effect_ == Effect::WrongState && std::isfinite(check_.min) != std::isfinite(check_.max))
-                fail(owner, "give both bounds of the valid positions, \"plausibility\": {\"min\": ..., \"max\": ...}, or neither (the positions are then 0 and 1)");
+                fail(owner, "give both bounds of the valid positions ('min' and 'max' of 'positions' or of 'plausibility'), or neither (the positions are then 0 and 1)");
 
             deriveFromCredibility();
             const bool tracks_last = credibility_ == Credibility::Credible && check_.testsRate() && effect_ != Effect::Quality;

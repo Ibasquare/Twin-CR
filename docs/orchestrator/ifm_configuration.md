@@ -278,8 +278,8 @@ acts on it: with a likelihood below 1 a signal alternates between true and falsi
 | `out_of_range` | a value beyond the range declared in `plausibility` | `side`: `"high"` (default: above `max`) or `"low"` (below `min`); `margin`: distance to the bound as a fraction of the width of the range (default 0.1); for a range with one bound, a fraction of the magnitude of the bound, counted as at least 1. A margin too small to leave the range is refused | analogue |
 | `frozen` | the first value the signal shows in the window, for the rest of the window | | analogue, status |
 | `replay` | the values of the first `record` seconds of the window, played again in a loop for the rest of it. When the window opened before the function takes effect, the recording starts when it takes effect | `record`, shorter than `duration`; `max_samples`: values kept per signal, 1 to 4096 (default 32) | analogue, status |
-| `wrong_state` | another valid state: the opposite boolean; for a position, the next one of the range declared in `plausibility`, the first one after the last. The range has both bounds, or neither: the positions are then 0 and 1 | | status |
-| `invalid_state` | a position out of the range declared in `plausibility` (`min` and `max` are mandatory) | `value`: a whole number out of the range (default: the first one after `max`) | status |
+| `wrong_state` | another valid state: the opposite boolean; for a position, the next one of the valid positions, the first one after the last. The valid positions have both bounds, or neither: they are then 0 and 1 | `positions` (below) | status |
+| `invalid_state` | a position out of the valid positions (`min` and `max` are mandatory) | `value`: a whole number out of the valid positions (default: the first one after `max`); `positions` | status |
 | `quality` | the validity carried with the message; the value is not changed | `validity`: `"questionable"` or `"invalid"` | analogue, status |
 
 A stuck state is `frozen` on the signal of the state. A set-point that no longer follows is `frozen` with
@@ -308,14 +308,19 @@ or 2.0 (closed). On such a platform:
 - a state is judged by the plausibility check as a measurement (tolerance and rate apply), except by `wrong_state`
   and `invalid_state`.
 
+The valid positions of `wrong_state` and `invalid_state` are the range declared in `plausibility`, or
+`"positions": {"min": ..., "max": ...}`, which declares them without a plausibility check: the two are not given
+together. `positions` is what a non-credible valid state needs (`credibility`, below): with `plausibility`, a
+non-credible function must deliver values that fail the check, and a valid state passes it.
+
 A state that travels as a real number is falsified by `wrong_state` and `invalid_state` when `"analogue"` is written
-in their `kinds`. `signals` (the identifiers of these states) and both bounds of the range in `plausibility` are then
+in their `kinds`. `signals` (the identifiers of these states) and both bounds of the valid positions are then
 mandatory. The real number is taken as a position of the range and a real number is delivered; a real number that
 is not a whole number is left as it is.
 
 ```json
 {"type": "wrong_state", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"],
- "plausibility": {"min": 1, "max": 2}}
+ "positions": {"min": 1, "max": 2}}
 ```
 
 A control whose value is an integer is an order, a state, for `wrong_state` and `invalid_state`; for every other
@@ -379,9 +384,10 @@ a position) is judged on its range and its validity only: a wrong but valid stat
 
 With `plausibility`, `frozen`, `replay`, `wrong_state` and `quality` with `"questionable"` deliver values that were or
 could be true: they accept `"credible"` only. Without `plausibility` they accept `"non_credible"` too: a replayed or
-frozen message whose protection fails. `out_of_range`, `invalid_state` and `quality` with `"invalid"` fail the check by
-nature: they accept `"non_credible"` only, and `out_of_range` and `invalid_state` still need their range in
-`plausibility`. Without `credibility`, a frozen value passes the check until the true value has moved away from it by
+frozen message whose protection fails, or another valid state whose protection fails (`wrong_state` with its valid
+positions in `positions`). `out_of_range`, `invalid_state` and `quality` with `"invalid"` fail the check by nature:
+they accept `"non_credible"` only, and `out_of_range` and `invalid_state` still need their range (`out_of_range` in
+`plausibility`, `invalid_state` in `plausibility` or `positions`); `"credible"` needs `plausibility`. Without `credibility`, a frozen value passes the check until the true value has moved away from it by
 more than the tolerance; with `"credible"` it then follows the true value at the edge of the tolerance. A message
 that the function leaves as it is (outside the window, not selected, or one the effect cannot act on) is never
 non-credible.
@@ -553,14 +559,20 @@ effect until it is replaced. It acts on a message after the delay of its element
 element, and in the order of the list of the element: put it after a `plausibility_check` to judge the values of the
 messages it lets go, before to judge the values of every message.
 
+A node that forwards its messages to a network simulator (a Cycosim node) does not carry the mark: a non-credible
+message that enters such a node comes out of the simulator as a credible one: the checks after it do not see it as
+non-credible, and the record (section 7.4) counts it neither as rejected nor as delivered.
+
 `session_reset`. A protocol whose session ends at the first message that fails its verification loses the messages
 that follow until the session is set up again. After a rejection, every message that the check covers and that comes
 from the same neighbour (the element before the check on the path of the message: for a link, the node it starts
 from; for a node, the node the message comes from) and leaves the element less than `session_reset` seconds after the
-rejected one is lost too, credible or not. The model applies the whole path of a message when it is sent, so the check
-sees the messages in the order they are sent: a message sent before the rejected one is never lost by its reset, nor
-is one sent after it that leaves the element before it. A non-credible message lost by a reset does not start another
-one: under a falsification that lasts, the first non-credible message after the end of a reset is rejected and starts
+rejected one is lost too, credible or not. The rule is the time a message leaves the element, not the time it was
+sent: a message sent before the rejected one but held on its way (a stalled queue on another branch) and leaving the
+element within the reset is lost in it, and one sent after the rejected one but leaving the element before it is not.
+The model applies the whole path of a message when it is sent, and a held message the rest of its path when it is let
+go, so the check sees the messages in the order they are sent or let go, not always in the order they leave it. A
+non-credible message lost by a reset does not start another one: under a falsification that lasts, the first non-credible message after the end of a reset is rejected and starts
 the next one. A rejection at the end of a reset, or within a reset that rejections out of order left open, joins it.
 
 What a check stands for. One check on the element where a protection ends:
@@ -930,7 +942,7 @@ element delivers for a time, over the corruption functions the element is config
 | `replayed_values` | `record` (mandatory, seconds), `max_samples` | the values of the first `record` seconds, played again in a loop | `replay` |
 | `sensor_drift` | `rate` (mandatory, per second), `cap`, `relative` | a bias that grows from the start of the window | `drift` |
 | `noisy_values` | `stddev` (mandatory), `relative` | Gaussian noise | `noise` |
-| `wrong_states` | with `"credibility": "non_credible"` and `plausibility`: `value` | another valid state; non-credible with the valid positions in `plausibility`, a position that does not exist | `wrong_state`, `invalid_state` |
+| `wrong_states` | `positions`; with `"credibility": "non_credible"` and `plausibility`: `value` | another valid state; non-credible with the valid positions in `plausibility`, a position that does not exist | `wrong_state`, `invalid_state` |
 | `bad_quality` (alias `invalid_quality`) | `validity`: `"invalid"` (default) or `"questionable"` | the validity carried with the message; the value is not changed | `quality` |
 | `clear` | none | ends every integrity contingency of the element, at the moment the command takes effect | |
 
@@ -939,7 +951,8 @@ Every pattern except `clear` takes `delay`, `duration`, the keys that select the
 have the meaning, the defaults and the limits of the integrity function the pattern applies (section 5.2). With
 `"credibility": "non_credible"` and no `plausibility`, every pattern accepts it: the values are those of the pattern
 without credibility, and every message it changes is a non-credible message, which an `integrity_check` detects
-(`wrong_states` then delivers another valid state). With a `plausibility`, `frozen_values` and `replayed_values`
+(`wrong_states` then delivers another valid state, among the valid positions given in `positions` for the states
+that travel as real numbers). With a `plausibility`, `frozen_values` and `replayed_values`
 accept `"credible"` only, and the non-credible `wrong_states` needs both bounds of the valid positions. `bad_quality`
 with `"invalid"` is non-credible by nature: it refuses `"credible"`. A key that the pattern does not take is refused with the list of those it
 takes. `relative_times` is refused as well: the window of a pattern is always counted from the command. `clear` takes
@@ -997,6 +1010,14 @@ file: its `delay` and `duration` are then counted from the start of the simulati
 ```json
 {"type": "pattern", "pattern": "wrong_states", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"],
  "plausibility": {"min": 1, "max": 2}, "duration": 60}
+```
+
+With `plausibility`, `"credibility": "non_credible"` makes it a position that does not exist (3 here). Another valid
+position whose protection fails is written with the valid positions in `positions`:
+
+```json
+{"type": "pattern", "pattern": "wrong_states", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"],
+ "positions": {"min": 1, "max": 2}, "credibility": "non_credible", "duration": 60}
 ```
 
 In Argus, the **Contingency** list of a node or a link offers these contingencies after the delay and drop patterns:

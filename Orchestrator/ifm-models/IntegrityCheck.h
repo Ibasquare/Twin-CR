@@ -45,11 +45,16 @@ co-simulation of power systems.
  * "session_reset" (seconds, with "drop" only; default 0): after a rejection, every message that the check covers and
  * that comes from the same neighbour (the element before this one on the path of the message: for a link, the node it
  * starts from; for a node, the node the message comes from) and leaves the element within that time from the rejected
- * one is lost too, credible or not (message_mark::kLostInReset). A message that leaves before the rejected one is not
- * lost. The model applies the whole path of a message when it is sent, so the check sees the messages in the order
- * they are sent: a message sent before the rejected one is never lost by its reset. A non-credible message that is
+ * one is lost too, credible or not (message_mark::kLostInReset). The rule is the time a message leaves the element: one
+ * that leaves before the rejected one is not lost, even if it was sent after it; one sent before it but held on its way
+ * (a stalled queue on another branch) that leaves within the reset is lost. The model applies the whole path of a
+ * message when it is sent, and a held message the rest of its path when it is let go: the check sees the messages in
+ * that order, not always in the order they leave the element. A non-credible message that is
  * lost by a reset does not start another one. A rejection that leaves the element within or next to a reset of the
  * same neighbour extends it (the two times join).
+ *
+ * A node that forwards its messages to a network simulator (CycosimNode) does not carry the mark: a message that comes
+ * back from the simulator starts a new path, credible.
  *
  * Cost. Every message is counted under "verified"; a credible message costs that and the test of its mark, and while a
  * reset is in progress its selection and its neighbour. The selection of a non-credible message is matched.

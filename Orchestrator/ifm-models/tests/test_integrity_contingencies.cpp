@@ -370,7 +370,7 @@ TEST(IntegrityPattern, AWrongPatternIsRefusedWithWhatToWrite) {
                   "Pattern 'replayed_values' cannot be \"non_credible\"");
     expectRefused(pattern("wrong_states", {{"value", 7}}), "'value' is the position delivered with \"credibility\": \"non_credible\"");
     expectRefused(pattern("wrong_states", {{"credibility", "non_credible"}, {"plausibility", {{"min", 0}}}}),
-                  "Pattern 'wrong_states': give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
+                  "Pattern 'wrong_states': give the valid positions as \"positions\": {\"min\": ..., \"max\": ...} (or as the range of \"plausibility\" when the values are also checked)");
     expectRefused(pattern("wrong_states", {{"kinds", {"analogue"}}}), "Pattern 'wrong_states': with kind 'analogue' give 'signals'");
 
     // The selection keys are checked like those of a function, under the name of the pattern

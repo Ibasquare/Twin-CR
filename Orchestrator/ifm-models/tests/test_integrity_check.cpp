@@ -362,6 +362,24 @@ TEST_F(Network, EachMessageStartsItsPathWithoutAMark) {
     EXPECT_EQ(counted(), 2);  // A and E
 }
 
+// The reset goes by the time a message leaves the element, not by the time it was sent: a message sent before the
+// rejected one, held on its way on another branch, reaches the check within the reset and is lost in it
+TEST_F(Network, AMessageSentBeforeTheRejectedOneIsLostInItsResetWhenItLeavesWithinIt) {
+    nodeCommand("SCADA", {{"corruption_functions", {{{"type", "integrity_check"}, {"session_reset", 5}}}}});
+    linkCommand("RTU_1", "GW", {{"delay_function", kQueue}});
+    at(10.0);
+    linkCommand("RTU_1", "GW", {{"delay_function", pattern("stall", {{"duration", 4.0}})}});  // until t = 14
+    at(10.5);
+    send("RTU_1", "A", 1.0);  // credible, held on RTU_1 -> GW
+    at(12.0);
+    send("RTU_2", "C", 2.0, mark::kNonCredible);  // rejected at the SCADA, which comes from GW as A will: reset until t = 17
+    at(20.0);
+    EXPECT_TRUE(received().empty());
+    const json check = graph_->getNodeState("SCADA").at("corruption_functions").at(0);
+    EXPECT_EQ(check.at("rejected"), 1);
+    EXPECT_EQ(check.at("lost_in_reset"), 1);  // A
+}
+
 // Two models used in turn on one thread: the marks of one never reach the other
 TEST_F(Network, TwoModelsUsedInTurnDoNotSeeEachOthersMark) {
     NetworkGraph other(dir_ / "cyber_config.json", "SCADA", std::nullopt, 7);
@@ -634,11 +652,66 @@ TEST(NonCredibleWithPlausibility, TodaysRefusalsStayWhenPlausibilityIsGiven) {
     EXPECT_NE(refusal({{"type", "bias"}, {"value", 1.0}, {"credibility", "non_credible"}, {"plausibility", {{"max_rate", 1.0}}}}).find("a rate alone"),
               std::string::npos);
     EXPECT_NE(refusal({{"type", "bias"}, {"value", 1.0}, {"credibility", "credible"}}).find("needs a 'plausibility' check"), std::string::npos);
-    // An effect that is non-credible by nature needs its range, as before
+    // An effect that is non-credible by nature needs its range, and the refusal says so
     const std::string invalid_state = refusal({{"type", "invalid_state"}, {"credibility", "non_credible"}});
-    EXPECT_NE(invalid_state.find("needs a 'plausibility' check"), std::string::npos) << invalid_state;
+    EXPECT_NE(invalid_state.find("give the valid positions as \"positions\""), std::string::npos) << invalid_state;
     const std::string out_of_range = refusal({{"type", "out_of_range"}, {"credibility", "non_credible"}});
-    EXPECT_NE(out_of_range.find("needs a 'plausibility' check"), std::string::npos) << out_of_range;
+    EXPECT_NE(out_of_range.find("give the range to leave as \"plausibility\""), std::string::npos) << out_of_range;
+    EXPECT_EQ(refusal({{"type", "invalid_state"}, {"credibility", "non_credible"}, {"positions", {{"min", 0}, {"max", 2}}}}), "");
+    EXPECT_EQ(refusal({{"type", "out_of_range"}, {"credibility", "non_credible"}, {"plausibility", {{"max", 10}}}}), "");
+}
+
+// A state that travels as a real number takes another valid position, non-credible: the valid positions are given
+// in "positions", which asks no value to fail a check; with "plausibility" the meaning stays (a position that does not
+// exist, for the pattern)
+TEST(NonCredibleWithoutPlausibility, AValidWrongStateOfAStateThatTravelsAsARealNumber) {
+    const std::string breaker = "NETWORK_G1_breaker_state_value";
+    const json positions = {{"min", 1}, {"max", 2}};
+    const json function = {{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {breaker}}, {"positions", positions}, {"credibility", "non_credible"}};
+    ASSERT_EQ(refusal(function), "");
+    auto wrong = make(function);
+    Marked<MeasurementReceived> open = measurement(breaker, Value(2.0), 1.0);
+    pass(*wrong, open);
+    EXPECT_EQ(open.value.to_double(), 1.0);  // another valid position
+    EXPECT_TRUE(std::holds_alternative<double>(open.value.value));
+    EXPECT_EQ(open.mark, mark::kNonCredible);
+    Marked<MeasurementReceived> other = measurement("NETWORK_B1_U_value", Value(225.0), 1.0);
+    pass(*wrong, other);
+    EXPECT_EQ(other.mark, 0);
+
+    // The same, laid as a contingency
+    auto laid = make(pattern("wrong_states", {{"kinds", {"analogue"}}, {"signals", {breaker}}, {"positions", positions}, {"credibility", "non_credible"}}));
+    Marked<MeasurementReceived> closed = measurement(breaker, Value(1.0), 1.0);
+    pass(*laid, closed);
+    EXPECT_EQ(closed.value.to_double(), 2.0);
+    EXPECT_EQ(closed.mark, mark::kNonCredible);
+    // Without credibility, the positions only: no mark
+    auto plain = make(pattern("wrong_states", {{"kinds", {"analogue"}}, {"signals", {breaker}}, {"positions", positions}}));
+    Marked<MeasurementReceived> unmarked = measurement(breaker, Value(1.0), 1.0);
+    pass(*plain, unmarked);
+    EXPECT_EQ(unmarked.value.to_double(), 2.0);
+    EXPECT_EQ(unmarked.mark, 0);
+
+    // With "plausibility", as before: the pattern delivers a position that does not exist
+    auto invalid = make(pattern("wrong_states", {{"kinds", {"analogue"}}, {"signals", {breaker}}, {"plausibility", positions}, {"credibility", "non_credible"}}));
+    Marked<MeasurementReceived> nowhere = measurement(breaker, Value(1.0), 1.0);
+    pass(*invalid, nowhere);
+    EXPECT_EQ(nowhere.value.to_double(), 3.0);
+    EXPECT_EQ(nowhere.mark, mark::kNonCredible);
+
+    // What to write
+    json both = function;
+    both["plausibility"] = positions;
+    EXPECT_NE(refusal(both).find("give the valid positions once"), std::string::npos) << refusal(both);
+    json credible = function;
+    credible["credibility"] = "credible";
+    EXPECT_NE(refusal(credible).find("'credibility' needs a 'plausibility' check"), std::string::npos) << refusal(credible);
+    for (const json& wrong_positions : {json{{"min", 1}}, json{{"min", 2}, {"max", 1}}, json{{"min", "1"}, {"max", 2}}, json::array({1, 2})}) {
+        json f = function;
+        f["positions"] = wrong_positions;
+        EXPECT_NE(refusal(f).find("'positions' must be {\"min\": ..., \"max\": ...}"), std::string::npos) << f.dump() << ": " << refusal(f);
+    }
+    EXPECT_NE(refusal({{"type", "bias"}, {"value", 1.0}, {"positions", positions}}).find("unknown parameter 'positions'"), std::string::npos);
 }
 
 TEST(NonCredibleWithoutPlausibility, ADumpInTheMiddleKeepsTheMarking) {

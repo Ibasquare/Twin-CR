@@ -100,11 +100,26 @@
         "required": ["kinds"]
       },
       "then": {
-        "required": ["signals", "plausibility"],
-        "properties": {
-          "plausibility": {"required": ["min", "max"]}
-        }
+        "required": ["signals"],
+        "anyOf": [
+          {"required": ["plausibility"], "properties": {"plausibility": {"required": ["min", "max"]}}},
+          {"required": ["positions"]}
+        ]
       }
+    },
+    "integrityPositions": {
+      "type": "object",
+      "description": "The valid positions of a state, first and last, declared without a plausibility check (with credibility non_credible, wrong_state then delivers another valid state whose protection fails)",
+      "properties": {
+        "min": {"type": "number", "description": "First valid position"},
+        "max": {"type": "number", "description": "Last valid position, not below min"}
+      },
+      "required": ["min", "max"],
+      "additionalProperties": false
+    },
+    "integrityPositionsOnce": {
+      "description": "The valid positions are given once: in positions, or as the range of plausibility",
+      "not": {"required": ["positions", "plausibility"]}
     }
   },
   "oneOf": [
@@ -546,7 +561,7 @@
     {
       "title": "WrongStateIntegrityFunction",
       "type": "object",
-      "description": "Integrity function that delivers another valid state; the valid positions are given by both bounds of plausibility, or are 0 and 1",
+      "description": "Integrity function that delivers another valid state; the valid positions are given by both bounds of positions or of plausibility, or are 0 and 1",
       "properties": {
         "type": {"const": "wrong_state"},
         "signals": {"$ref": "#/definitions/integritySignals"},
@@ -571,6 +586,7 @@
             }
           ]
         },
+        "positions": {"$ref": "#/definitions/integrityPositions"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type"],
@@ -578,15 +594,17 @@
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"},
         {"$ref": "#/definitions/integrityRealStates"},
-        {"$ref": "#/definitions/integrityNonCredibleWithoutCheck"}
+        {"$ref": "#/definitions/integrityNonCredibleWithoutCheck"},
+        {"$ref": "#/definitions/integrityPositionsOnce"}
       ],
       "additionalProperties": false,
-      "examples": [{"type": "wrong_state", "kinds": ["status"], "duration": 30}, {"type": "wrong_state", "kinds": ["status"], "duration": 30, "credibility": "non_credible"}]
+      "examples": [{"type": "wrong_state", "kinds": ["status"], "duration": 30}, {"type": "wrong_state", "kinds": ["status"], "duration": 30, "credibility": "non_credible"},
+                   {"type": "wrong_state", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"], "positions": {"min": 1, "max": 2}, "credibility": "non_credible"}]
     },
     {
       "title": "InvalidStateIntegrityFunction",
       "type": "object",
-      "description": "Integrity function that delivers a position out of the valid positions declared in plausibility (min and max)",
+      "description": "Integrity function that delivers a position out of the valid positions, declared in positions or in plausibility (min and max)",
       "properties": {
         "type": {"const": "invalid_state"},
         "value": {"type": "integer", "description": "Position delivered, out of the valid ones (default: the first one after max)"},
@@ -610,13 +628,16 @@
             {"required": ["min", "max"]}
           ]
         },
+        "positions": {"$ref": "#/definitions/integrityPositions"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
-      "required": ["type", "plausibility"],
+      "required": ["type"],
       "allOf": [
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"},
-        {"$ref": "#/definitions/integrityRealStates"}
+        {"$ref": "#/definitions/integrityRealStates"},
+        {"$ref": "#/definitions/integrityPositionsOnce"},
+        {"description": "The valid positions are mandatory", "anyOf": [{"required": ["plausibility"]}, {"required": ["positions"]}]}
       ],
       "additionalProperties": false,
       "examples": [{"type": "invalid_state", "value": 3, "kinds": ["status"], "duration": 30, "credibility": "non_credible", "plausibility": {"min": 0, "max": 1}}]
@@ -864,12 +885,14 @@
         "duration": {"$ref": "#/definitions/integrityPatternDuration"},
         "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "positions": {"$ref": "#/definitions/integrityPositions"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "pattern"],
       "allOf": [
         {"$ref": "#/definitions/integrityNeedsACheck"},
         {"$ref": "#/definitions/integrityRealStates"},
+        {"$ref": "#/definitions/integrityPositionsOnce"},
         {
           "description": "The non-credible form with a plausibility check delivers a position that does not exist: it needs both bounds of the valid positions, and value belongs to it. Without a check, the non-credible form delivers another valid state",
           "if": {"properties": {"credibility": {"const": "non_credible"}}, "required": ["credibility", "plausibility"]},
@@ -878,7 +901,8 @@
         }
       ],
       "additionalProperties": false,
-      "examples": [{"type": "pattern", "pattern": "wrong_states", "value": 5, "kinds": ["status"], "duration": 10, "credibility": "non_credible", "plausibility": {"min": 0, "max": 1}}]
+      "examples": [{"type": "pattern", "pattern": "wrong_states", "value": 5, "kinds": ["status"], "duration": 10, "credibility": "non_credible", "plausibility": {"min": 0, "max": 1}},
+                   {"type": "pattern", "pattern": "wrong_states", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"], "duration": 10, "credibility": "non_credible", "positions": {"min": 1, "max": 2}}]
     },
     {
       "title": "BadQualityIntegrityContingency",

@@ -10,6 +10,7 @@ co-simulation of power systems.
 #define IFM_INTEGRITY_PATTERNS_H
 
 #include "ContingencyPatterns.h"
+#include "FunctionRegistry.h"
 
 #include <nlohmann/json.hpp>
 
@@ -42,7 +43,8 @@ co-simulation of power systems.
  *                     of the magnitude of the value)
  *   noisy_values      Gaussian noise of deviation 'stddev' ("relative": true: a fraction of the magnitude of the value)
  *   wrong_states      another valid state; with "credibility": "non_credible" and the valid positions in "plausibility",
- *                     a position that does not exist ('value', by default the first one after the valid positions)
+ *                     a position that does not exist ('value', by default the first one after the valid positions);
+ *                     with the valid positions in 'positions' (no check), another valid state, non-credible if asked
  *   bad_quality       the validity carried with the messages: 'validity' "invalid" (the default) or "questionable";
  *                     the values are not changed. Alias: invalid_quality.
  *   clear             ends every integrity contingency of the element, at once: it takes no parameter
@@ -173,7 +175,7 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
         f = {{"type", "noise"}, {"stddev", numberOf(pattern, "stddev", p.name)}};
         copyKeys(pattern, f, {"relative"});
     } else if (p.name == "wrong_states") {
-        checkKeys(pattern, p.name, {"value"});
+        checkKeys(pattern, p.name, {"value", "positions"});
         if (credibility == "non_credible" && pattern.contains("plausibility")) {
             // A state that fails the check of a receiver is a position that does not exist
             f = {{"type", "invalid_state"}};
@@ -183,6 +185,7 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
                 fail(p.name, "'value' is the position delivered with \"credibility\": \"non_credible\" and the valid positions in 'plausibility' (a position that does not exist)");
             f = {{"type", "wrong_state"}};
         }
+        copyKeys(pattern, f, {"positions"});
     } else if (p.name == "bad_quality" || p.name == "invalid_quality") {
         checkKeys(pattern, p.name, {"validity", "credibility"}, false);  // no plausibility: the validity says it
         const nlohmann::json validity = pattern.value("validity", nlohmann::json("invalid"));
@@ -192,6 +195,8 @@ inline IntegrityPattern expandIntegrityPattern(const nlohmann::json& pattern, do
         throw std::invalid_argument("Pattern '" + p.name + "' loses messages: send it as \"drop_function\", not in \"corruption_functions\"");
     } else if (patterns::isQueuePattern(p.name)) {
         throw std::invalid_argument("Pattern '" + p.name + "' acts on the queue of an element: send it as \"delay_function\", not in \"corruption_functions\"");
+    } else if (CorruptionFunctionRegistry::get().has(p.name)) {
+        throw std::invalid_argument("'" + p.name + "' is a corruption function, not a pattern: write it as {\"type\": \"" + p.name + "\", ...} in \"corruption_functions\"");
     } else {
         throw std::invalid_argument("Unknown integrity pattern '" + p.name + "' (" + kNames + ")");
     }

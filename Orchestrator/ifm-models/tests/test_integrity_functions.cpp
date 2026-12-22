@@ -963,7 +963,7 @@ TEST(IntegrityEffect, AnInvalidStateIsOutOfTheValidPositions) {
     auto chosen = make({{"type", "invalid_state"}, {"value", -1}, {"plausibility", {{"min", 0}, {"max", 2}}}});
     EXPECT_EQ(through(*chosen, "POSITION", Value(1), 0.0), -1.0);
 
-    expectRefused({{"type", "invalid_state"}}, "give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
+    expectRefused({{"type", "invalid_state"}}, "give the valid positions as \"positions\": {\"min\": ..., \"max\": ...} (or as the range of \"plausibility\" when the values are also checked)");
     expectRefused({{"type", "invalid_state"}, {"plausibility", {{"min", 0}}}}, "give the valid positions");
     expectRefused({{"type", "invalid_state"}, {"value", 1}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "'value' must be out of the valid positions");
     expectRefused({{"type", "invalid_state"}, {"kinds", {"analogue"}}, {"plausibility", {{"min", 0}, {"max", 2}}}}, "with kind 'analogue' give 'signals'");
@@ -1049,7 +1049,7 @@ TEST(IntegrityEffect, AStateThatTravelsAsARealNumberIsFalsifiedWhenAskedFor) {
     expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"plausibility", positions}},
                   "with kind 'analogue' give 'signals': the identifiers of the states that travel as real numbers");
     expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"topics", {"substation_1"}}, {"plausibility", positions}}, "with kind 'analogue' give 'signals'");
-    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {breaker}}}, "give the valid positions as \"plausibility\": {\"min\": ..., \"max\": ...}");
+    expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {breaker}}}, "give the valid positions as \"positions\": {\"min\": ..., \"max\": ...} (or as the range of \"plausibility\" when the values are also checked)");
     expectRefused({{"type", "wrong_state"}, {"kinds", {"analogue"}}, {"signals", {breaker}}, {"plausibility", {{"max", 2}}}}, "give the valid positions");
     expectRefused({{"type", "invalid_state"}, {"kinds", {"status", "analogue"}}, {"plausibility", positions}}, "with kind 'analogue' give 'signals'");
     // Unchanged: without "analogue" a wrong state needs neither identifiers nor a range
@@ -1701,7 +1701,7 @@ TEST(IntegrityFunction, AFunctionThatCouldNotDoWhatItSaysIsRefused) {
     EXPECT_GT(through(*smallest, "A", 1.0, 0.0), 420.0);
 
     // A wrong state needs two valid positions to choose from: both bounds or none
-    expectRefused({{"type", "wrong_state"}, {"plausibility", {{"min", 1}}}}, "give both bounds of the valid positions, \"plausibility\": {\"min\": ..., \"max\": ...}, or neither (the positions are then 0 and 1)");
+    expectRefused({{"type", "wrong_state"}, {"plausibility", {{"min", 1}}}}, "give both bounds of the valid positions ('min' and 'max' of 'positions' or of 'plausibility'), or neither (the positions are then 0 and 1)");
     expectRefused({{"type", "wrong_state"}, {"plausibility", {{"max", 3}}}}, "give both bounds of the valid positions");
     EXPECT_EQ(refusal({{"type", "wrong_state"}, {"plausibility", {{"min", 1}, {"max", 3}}}}), "");
     EXPECT_EQ(refusal({{"type", "wrong_state"}, {"credibility", "credible"}, {"plausibility", {{"abs_tolerance", 1.0}}}}), "");
