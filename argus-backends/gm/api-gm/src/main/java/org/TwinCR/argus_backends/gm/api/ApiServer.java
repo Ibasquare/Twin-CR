@@ -738,10 +738,11 @@ public class ApiServer extends ApiServerCommon {
         @Tag(name = "Information Flow")
         @Operation(summary = "What the model says became of the non-credible messages of some sources",
                    description = "Body: {\"sources\": [<topic of measurements>, ...], \"from\": <second>, \"to\": <second>}. "
-                               + "At most " + ClickhouseClient.RECEIVED_MAX_SOURCES + " sources, as for /ifl-received; from and to "
+                               + "1 to " + ClickhouseClient.RECEIVED_MAX_SOURCES + " sources, as for /ifl-received; from and to "
                                + "are seconds of emission, both included, and may be left out. Sends get_integrity_record "
                                + "to the Orchestrator and answers with its reply: per source, destination and second, the "
-                               + "messages rejected by a check, flagged, delivered non-credible, lost in the reset of a session, "
+                               + "non-credible messages lost at an element (by an integrity check or another function), flagged, "
+                               + "delivered non-credible, messages lost in the reset of a session, "
                                + "and the forged ones.")
         @Parameter(name = "requester", in = ParameterIn.QUERY, required = true, description = "Requester identifier")
         @ApiResponse(responseCode = "200", description = "The record: simulation time, seconds covered and one entry per source and destination")
@@ -765,8 +766,10 @@ public class ApiServer extends ApiServerCommon {
                 return;
             }
             JsonNode sources = body != null ? body.get("sources") : null;
-            if (sources == null || !sources.isArray() || sources.size() > ClickhouseClient.RECEIVED_MAX_SOURCES) {
-                respondError(resp, 400, "The body is a JSON object with a list \"sources\" of at most "
+            // An empty list would ask the Orchestrator for every pair it records: it is refused, as on /ifl-received
+            if (sources == null || !sources.isArray() || sources.isEmpty()
+                    || sources.size() > ClickhouseClient.RECEIVED_MAX_SOURCES) {
+                respondError(resp, 400, "The body is a JSON object with a list \"sources\" of 1 to "
                     + ClickhouseClient.RECEIVED_MAX_SOURCES + " names");
                 return;
             }
