@@ -18,11 +18,13 @@ co-simulation of power systems.
  * applied, the message in progress: it is not a field of the message, so that the message keeps its size (each delivery
  * that the event loop schedules allocates it). It is 0 when a message starts its path; the functions of the elements
  * read and change it through message_mark::current(); the end of the path reads it (the integrity record) and sets it
- * back to 0. A message that an element holds keeps its mark (HeldMessage) until it goes on. Nothing of it is written
+ * back to what it was before the path. A message that an element holds keeps its mark (HeldMessage) until it goes on. Nothing of it is written
  * where a message leaves the model (the database, the log, the broker, a co-simulated network).
  *
- * The mark is per thread: a path is applied on one thread, whole. Two models used in turn on one thread do not see
- * each other's mark, since each path starts and ends at 0.
+ * The mark is per thread: a path is applied on one thread, whole. A path may be applied inside another one, on the
+ * same thread: an RTU that answers a general interrogation sends its answers while the interrogation is on its path.
+ * Each path therefore has its scope (message_mark::PathScope): it starts with its own mark and gives back, when it
+ * ends, the mark that was in progress before it. Two models used in turn on one thread do not see each other's mark.
  */
 namespace message_mark {
 inline constexpr uint8_t kNonCredible = 1;   // a non-credible message: its protection fails where it is verified
@@ -51,4 +53,20 @@ namespace message_mark {
 [[gnu::always_inline]] inline uint8_t& current() {
     return ifm::message_in_progress_mark;
 }
+
+/**
+ * The path of one message, from where it is applied to where that ends (delivered, lost, held, or a function that
+ * throws): the message in progress starts with 'mark' (0 for a new message; its own for a held message that goes on),
+ * and the mark that was in progress before is given back at the end.
+ */
+class PathScope {
+    public:
+        [[gnu::always_inline]] explicit PathScope(uint8_t mark = 0) : before_(current()) { current() = mark; }
+        [[gnu::always_inline]] ~PathScope() { current() = before_; }
+        PathScope(const PathScope&) = delete;
+        PathScope& operator=(const PathScope&) = delete;
+
+    private:
+        uint8_t before_;
+};
 }  // namespace message_mark

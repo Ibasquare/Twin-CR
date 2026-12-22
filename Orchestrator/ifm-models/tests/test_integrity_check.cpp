@@ -380,6 +380,26 @@ TEST_F(Network, AMessageSentBeforeTheRejectedOneIsLostInItsResetWhenItLeavesWith
     EXPECT_EQ(check.at("lost_in_reset"), 1);  // A
 }
 
+// A held message that the check of the element that held it rejects when it is released: its path ends there, before
+// the end of a path, and the mark in progress is still given back (the next message starts without it)
+TEST_F(Network, AHeldMessageRejectedWhenItIsReleasedLeavesNoMark) {
+    linkCommand("GW", "SCADA", {{"corruption_functions", {{{"type", "integrity_check"}}}}});
+    at(10.0);
+    linkCommand("GW", "SCADA", {{"delay_function", pattern("stall", {{"duration", 4.0}})}});
+    at(10.5);
+    send("RTU_1", "A", 1.0, mark::kNonCredible);
+    at(16.0);
+    EXPECT_EQ(mark::current(), 0);
+    EXPECT_EQ(graph_->getLinkState("GW", "SCADA").at("corruption_functions").at(0).at("rejected"), 1);
+    send("RTU_2", "B", 2.0);
+    at(20.0);
+    const auto got = received();
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, "B");
+    EXPECT_EQ(got[0].mark, 0);
+    EXPECT_EQ(graph_->getLinkState("GW", "SCADA").at("corruption_functions").at(0).at("rejected"), 1);
+}
+
 // Two models used in turn on one thread: the marks of one never reach the other
 TEST_F(Network, TwoModelsUsedInTurnDoNotSeeEachOthersMark) {
     NetworkGraph other(dir_ / "cyber_config.json", "SCADA", std::nullopt, 7);

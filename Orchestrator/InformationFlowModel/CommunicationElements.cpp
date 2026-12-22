@@ -303,11 +303,7 @@ void CommunicationElement::carryOn(HeldMessage& m) {
     // functions read at the time the message leaves the element; then the rest of its path (NetworkGraph::carryOn).
     // The strings and the path are moved, not copied. The message is the message in progress again, with its mark, until
     // its path ends; the mark in progress before is given back then, whatever happens on the way.
-    struct InProgress {
-        uint8_t before = message_mark::current();
-        ~InProgress() { message_mark::current() = before; }
-    } in_progress;
-    message_mark::current() = m.mark;
+    const message_mark::PathScope path(m.mark);
     const auto fill = [&m](InformationReceived& info) {
         info.id = std::move(m.id);
         info.destination = std::move(m.destination);

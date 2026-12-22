@@ -157,9 +157,9 @@ class NetworkGraph {
 
         /**
          * The end of the path of the message in progress (MessageMark.h): delivered at its destination, or lost or held
-         * on the way ('lost'). A marked message that is delivered goes to the integrity record; the mark is set back to
-         * 0 for the next message. A message without a mark costs the test of its mark. Called under the lock that
-         * applies the path.
+         * on the way ('lost'). A marked message that is delivered goes to the integrity record. A message without a
+         * mark costs the test of its mark. Called under the lock that applies the path, inside the scope of the path
+         * (message_mark::PathScope), which gives back the mark that was in progress before it.
          */
         [[gnu::always_inline]] inline void pathEnded(const InformationReceived& info, bool lost) {
             if (message_mark::current()) [[unlikely]] endMarkedPath(info, lost);

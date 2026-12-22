@@ -2050,6 +2050,62 @@ TEST(IntegrityRecordCommand, AMessageAfterAPathThatFailedStartsWithoutAMark) {
     EXPECT_TRUE(reply.at("reply").at("sources").empty()) << reply.dump();
 }
 
+namespace {
+
+// A corruption function of the tests, as a plugin may write one: it marks every command it sees non-credible
+class MarkingControls : public CorruptionFunction {
+    public:
+        void apply(MeasurementReceived&) override {}
+        void apply(ControlReceived&) override { message_mark::current() |= message_mark::kNonCredible; }
+};
+
+const ifm::CorruptionFunctionRegistration kMarkingControls(
+    "test_marking_controls", [](const nlohmann::json&, const ifm::FunctionContext&) { return std::make_shared<MarkingControls>(); }, "tests");
+
+tase2::Tase2Extension tagged(tase2::SignalisationType type) {
+    return tase2::Tase2Extension("x", type, tase2::getDefaultCause(type), tase2::QUALITY_VALIDITY_GOOD, false);
+}
+
+}  // namespace
+
+// An RTU answers a general interrogation while the interrogation is on its path: each answer is a message of its own,
+// sent and carried inside the path of the interrogation, on the same thread. An answer starts without the mark of the
+// interrogation, and the interrogation has its own mark again once the answers are on their way.
+TEST(IntegrityRecordCommand, TheAnswersToAnInterrogationStartWithoutItsMarkAndItKeepsItsOwn) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    InformationFlowModel& model = session.model();
+    std::vector<std::pair<std::string, int>> marked;
+    model.setMarkedDeliveryObserver([&](const InformationReceived& info, uint8_t m) { marked.push_back({info.id, m}); });
+    // A status of substation_1, which its RTU keeps for the interrogations
+    Orchestrator::get().emitLater(MeasurementSent("TS_1", Value(true), 1.0, "SCADA", model.getPath("substation_1", "SCADA"), "substation_1",
+                                                  tagged(tase2::SignalisationType::TS)), 1.0);
+    session.run(3);
+    ASSERT_TRUE(marked.empty());
+    // The commands are marked on their way down; a check on the way up verifies what the substation sends
+    const json marking = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                           {"links", json::array({linkBetween("ARP_1", "substation_1")})},
+                                           {"corruption_functions", json::array({{{"type", "test_marking_controls"}}})}});
+    ASSERT_EQ(marking.at("status"), "OK") << marking.dump();
+    const json check = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                         {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                         {"corruption_functions", json::array({{{"type", "integrity_check"}}})}});
+    ASSERT_EQ(check.at("status"), "OK") << check.dump();
+    session.run(4);
+    const size_t before = session.receptions().size();
+    Orchestrator::get().emitLater(ControlSent("CG", Value(0.0), 5.0, "substation_1", model.getPath("SCADA", "substation_1"), "CG",
+                                              tagged(tase2::SignalisationType::CG)), 5.0);
+    session.run(10);
+    model.setMarkedDeliveryObserver(nullptr);
+    // The answer, credible, passed the check and reached the SCADA; the interrogation was delivered with its mark
+    EXPECT_EQ(session.receptions().size() - before, 1u);
+    EXPECT_EQ(model.getLinkState("substation_1", "ARP_1").at("corruption_functions").at(0).at("rejected"), 0);
+    ASSERT_EQ(marked.size(), 1u);
+    EXPECT_EQ(marked[0].first, "CG");
+    EXPECT_EQ(marked[0].second, message_mark::kNonCredible);
+    EXPECT_EQ(message_mark::current(), 0);
+}
+
 TEST(IntegrityRecordCommand, AWrongRequestIsRefusedWithWhatToWrite) {
     SessionDirectory directory;
     Session session(directory, SessionOptions{});
