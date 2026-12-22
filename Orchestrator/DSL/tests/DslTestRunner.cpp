@@ -16,7 +16,8 @@ co-simulation of power systems.
  *                  measurements to feed when/when_rearming clauses (keyed by
  *                  iidm_id, or by dynamic_model for an output on a purely dynamic model), and a
  *                  reload_at / cancel_at / replace_at point, partial statements to complete, statements that
- *                  must be refused (rejected), and elements whose characteristics are read at the end (read_back)
+ *                  must be refused (rejected), elements whose characteristics are read at the end (read_back),
+ *                  and events whose status is read at the end (status_of)
  *   cyber_config.json  optional: the communication network of the case. With it, the commands that change the
  *                  network go through the real ScenarioHandler and the real information flow model, which check
  *                  them when the statement is loaded and apply them when it comes due. Without it, they are
@@ -83,6 +84,8 @@ struct CaseSpec {
     // Elements of the communication network whose characteristics are read from the model at the end of the run:
     // "node <name>" or "link <from> <to>". Needs a cyber_config.json.
     std::vector<std::string> read_back;
+    // Events whose status is read at the end of the run: each entry is a text that one event shows, and no other
+    std::vector<std::string> status_of;
     std::vector<Measurement> measurements;
 };
 
@@ -107,7 +110,8 @@ CaseSpec readCaseSpec(const std::filesystem::path& case_dir) {
             if (auto partial = node.value<std::string>()) spec.completions.push_back(*partial);
         }
     }
-    for (auto [key, list] : {std::pair{"rejected", &spec.rejected}, std::pair{"read_back", &spec.read_back}}) {
+    for (auto [key, list] : {std::pair{"rejected", &spec.rejected}, std::pair{"read_back", &spec.read_back},
+                             std::pair{"status_of", &spec.status_of}}) {
         if (auto* entries = table[key].as_array()) {
             for (auto& node : *entries) {
                 if (auto entry = node.value<std::string>()) list->push_back(*entry);
@@ -141,6 +145,14 @@ std::optional<nlohmann::json> findSingleEvent(DSLEngine& engine, const std::stri
     }
     if (matched.size() != 1) return std::nullopt;
     return matched.front();
+}
+
+/** The status of each event that the case names, where the run has left it. */
+void readStatuses(DSLEngine& engine, const CaseSpec& spec, nlohmann::json& result) {
+    for (auto& match : spec.status_of) {
+        auto found = findSingleEvent(engine, match);
+        result["statuses"][match] = found ? found->value("status", std::string()) : "did not match exactly one event";
+    }
 }
 
 nlohmann::json cancelMatchingEvent(DSLEngine& engine, const std::string& match) {
@@ -341,6 +353,7 @@ int main(int argc, char** argv) {
                 result["replacement"] = replaceMatchingEvent(*engine, spec.replace_match, spec.replace_with);
             }
             Orchestrator::get().run(spec.reload_at);
+            if (!spec.reload_at) readStatuses(*engine, spec, result);
         }
     }
 
@@ -360,6 +373,7 @@ int main(int argc, char** argv) {
             DSLEngine reloaded(scenario_handler, dynawo_interface, logger, *spec.reload_at);
             schedule_measurements(*spec.reload_at, spec.duration);
             Orchestrator::get().run(std::nullopt);
+            readStatuses(reloaded, spec, result);
         } catch (const std::exception& e) {
             result["reload_error"] = e.what();
         }
