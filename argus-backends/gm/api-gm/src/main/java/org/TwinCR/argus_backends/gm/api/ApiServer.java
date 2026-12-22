@@ -9,6 +9,7 @@ co-simulation of power systems.
 package org.TwinCR.argus_backends.gm.api;
 
 import org.TwinCR.argus_backends.common.api.ApiServerCommon;
+import org.TwinCR.argus_backends.common.api.ClickhouseClient;
 import org.TwinCR.argus_backends.common.api.ControllableSwitchStyleProvider;
 import org.TwinCR.argus_backends.common.core.bridge.SseNatsBridge;
 import org.TwinCR.argus_backends.common.core.config.ConfigCommon;
@@ -92,6 +93,7 @@ public class ApiServer extends ApiServerCommon {
         registry.add(new GetNodeStateHandler());
         registry.add(new GetNetworkStateHandler());
         registry.add(new IflReceivedHandler());
+        registry.add(new IflIntegrityRecordHandler());
         super.registerEndpoints(registry);
     }
 
@@ -725,6 +727,56 @@ public class ApiServer extends ApiServerCommon {
             } catch (IOException | RuntimeException e) {
                 respondError(resp, 504, e.getMessage());
             }
+        }
+    }
+
+    @Path("/ifl-integrity-record")
+    class IflIntegrityRecordHandler extends RouteHandler {
+        @Override public String path() { return "/ifl-integrity-record"; }
+
+        @POST
+        @Tag(name = "Information Flow")
+        @Operation(summary = "What the model says became of the non-credible messages of some sources",
+                   description = "Body: {\"sources\": [<topic of measurements>, ...], \"from\": <second>, \"to\": <second>}. "
+                               + "At most " + ClickhouseClient.RECEIVED_MAX_SOURCES + " sources, as for /ifl-received; from and to "
+                               + "are seconds of emission, both included, and may be left out. Sends get_integrity_record "
+                               + "to the Orchestrator and answers with its reply: per source, destination and second, the "
+                               + "messages rejected by a check, flagged, delivered non-credible, lost in the reset of a session, "
+                               + "and the forged ones.")
+        @Parameter(name = "requester", in = ParameterIn.QUERY, required = true, description = "Requester identifier")
+        @ApiResponse(responseCode = "200", description = "The record: simulation time, seconds covered and one entry per source and destination")
+        @ApiResponse(responseCode = "400", description = "Missing requester, or a body that is not as described")
+        @ApiResponse(responseCode = "500", description = "Refused by the Orchestrator, or no response from it")
+        @Override
+        public void handle(String target, HttpServletRequest req, HttpServletResponse resp) throws Exception {
+            addCorsHeaders(resp);
+            if (!"POST".equalsIgnoreCase(req.getMethod())) {
+                respondError(resp, 405, "Method Not Allowed");
+                return;
+            }
+            Map<String, String> params = splitQuery(req.getQueryString());
+            String requester = getRequiredParam(params, "requester", resp); if (requester == null) return;
+
+            JsonNode body;
+            try {
+                body = MAPPER.readTree(req.getInputStream());
+            } catch (IOException e) {
+                respondError(resp, 400, "The body is not JSON: " + e.getMessage());
+                return;
+            }
+            JsonNode sources = body != null ? body.get("sources") : null;
+            if (sources == null || !sources.isArray() || sources.size() > ClickhouseClient.RECEIVED_MAX_SOURCES) {
+                respondError(resp, 400, "The body is a JSON object with a list \"sources\" of at most "
+                    + ClickhouseClient.RECEIVED_MAX_SOURCES + " names");
+                return;
+            }
+            // Only the sources and the seconds are passed on; the Orchestrator checks them and says what is wrong
+            ObjectNode scenario = MAPPER.createObjectNode();
+            scenario.put("command", "get_integrity_record");
+            scenario.set("sources", sources);
+            if (body.has("from")) scenario.set("from", body.get("from"));
+            if (body.has("to")) scenario.set("to", body.get("to"));
+            respondState(resp, requestOrchestratorControl(requester, scenario));
         }
     }
 
