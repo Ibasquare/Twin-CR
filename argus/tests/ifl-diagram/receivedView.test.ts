@@ -6,10 +6,14 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   RECEIVED_LIMITS,
   barParts,
+  barStack,
+  integrityRequest,
+  integrityWindow,
+  readIntegrity,
   receivedRows,
   rowsBySource,
   sameSources,
@@ -17,8 +21,13 @@ import {
   sourcesWindow,
   topRow,
   worstRow,
+  type BarSegment,
+  type IntegrityPair,
+  type IntegrityReading,
+  type IntegrityRecordReply,
   type ReceivedReply,
   type ReceivedRow,
+  type ReceivedSecond,
 } from "@/features/ifl-diagram/model/receivedView";
 
 // Read from the database of a 4Bus session at t = 748 s: a stall of 8 s on ARP_1 -> SCADA from t = 737 s
@@ -429,5 +438,333 @@ describe("row of a node in the list that scrolls, where each node has one row", 
   it("is the first of the reply when the destinations fare alike, also when nothing was sent", () => {
     expect(worstRow([row("SCADA", 100, 100), row("BACKUP", 100, 100)]).destination).toBe("SCADA");
     expect(worstRow([row("SCADA", 0, 0), row("BACKUP", 0, 0)]).destination).toBe("SCADA");
+  });
+});
+
+// What the model says became of the non-credible messages (get_integrity_record), read with the database. The
+// window of the database is seconds 10 to 20 (time 20.4: second 20 has only begun); the line sums 10 to 18 up, and
+// the record is asked for those seconds.
+const db = (seconds: ReceivedSecond[], source = "s", destination = "SCADA"): ReceivedReply => ({
+  time: 20.4, from: 10, to: 21, sources: [{ source, destination, seconds }],
+});
+const pair = (seconds: number[][], rejectedAt: Record<string, number> = {}, source = "s", destination = "SCADA"): IntegrityPair => ({
+  source, destination, seconds: seconds as IntegrityPair["seconds"], rejected_at: rejectedAt,
+});
+const record = (pairs: IntegrityPair[], over: Partial<IntegrityRecordReply> = {}): IntegrityRecordReply => ({
+  time: 21.3, from: 10, to: 18, overflow: 0, omitted: 0, sources: pairs, ...over,
+});
+const reading = (rec: IntegrityRecordReply, from = 10, to = 18): IntegrityReading => ({ from, to, record: rec });
+const rowOf = (reply: ReceivedReply, read: IntegrityReading | null) => receivedRows(reply, RECEIVED_LIMITS.settle, read)[0];
+
+describe("seconds of the record, which are those the line sums up", () => {
+  it("run from the first second of the window to the last one before the seconds left out, both included", () => {
+    expect(integrityWindow(REPLY)).toEqual({ from: 734, to: 746 });
+    expect(integrityWindow(db([]))).toEqual({ from: 10, to: 18 });
+    expect(integrityWindow(db([]), 0)).toEqual({ from: 10, to: 20 });
+  });
+
+  it("are none before the first time step, or when the window is no longer than the seconds left out", () => {
+    expect(integrityWindow({ time: null, sources: [] })).toBeNull();
+    expect(integrityWindow({ time: 1.5, from: 0, to: 2, sources: [] })).toBeNull();
+  });
+
+  it("are asked for the sources of the reading, each once", () => {
+    expect(integrityRequest(db([]), ["b", "a", "b"])).toEqual({ sources: ["b", "a"], from: 10, to: 18 });
+    expect(integrityRequest(db([]), [])).toBeNull();
+    expect(integrityRequest({ time: null, sources: [] }, ["a"])).toBeNull();
+  });
+});
+
+describe("reading of the record", () => {
+  afterEach(() => vi.useRealTimers());
+  const rec = record([pair([[12, 1, 0, 0, 0, 0, 0]], { ARP_1: 1 })]);
+
+  it("asks for the seconds the line sums up and keeps them with the record", async () => {
+    const ask = vi.fn(async () => rec);
+    expect(await readIntegrity(ask, db([]), ["s", "s"], 1000)).toEqual({ from: 10, to: 18, record: rec });
+    expect(ask).toHaveBeenCalledWith({ sources: ["s"], from: 10, to: 18 });
+  });
+
+  it("is none when refused: not in Game Master mode, an orchestrator that does not know the command, no answer", async () => {
+    expect(await readIntegrity(async () => { throw new Error("Unknown scenario type: get_integrity_record"); }, db([]), ["s"], 1000)).toBeNull();
+  });
+
+  it("is none when the answer is not a record", async () => {
+    for (const answer of [null, "OK", { status: "error" }, { ...rec, sources: "s" }, { ...rec, time: "x" }]) {
+      expect(await readIntegrity(async () => answer as unknown as IntegrityRecordReply, db([]), ["s"], 1000)).toBeNull();
+    }
+  });
+
+  it("is none after the time limit, and an answer that comes later is not taken", async () => {
+    vi.useFakeTimers();
+    const never = readIntegrity(() => new Promise<IntegrityRecordReply>(() => {}), db([]), ["s"], 2000);
+    const late = readIntegrity(() => new Promise<IntegrityRecordReply>((resolve) => setTimeout(() => resolve(rec), 2500)), db([]), ["s"], 2000);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await never).toBeNull();
+    expect(await late).toBeNull();
+  });
+
+  it("is not asked for without seconds to ask", async () => {
+    const ask = vi.fn(async () => rec);
+    expect(await readIntegrity(ask, { time: null, sources: [] }, ["s"], 1000)).toBeNull();
+    expect(ask).not.toHaveBeenCalled();
+  });
+});
+
+describe("rows of the nodes panel with the record of the model", () => {
+  it("are those of today without a record, or with a record of other seconds", () => {
+    const plain = receivedRows(REPLY);
+    expect(receivedRows(REPLY, RECEIVED_LIMITS.settle, null)).toEqual(plain);
+    const other = record([pair([[740, 5, 0, 0, 0, 0, 0]], { ARP_1: 5 }, "substation_1")], { from: 735, to: 746 });
+    expect(receivedRows(REPLY, RECEIVED_LIMITS.settle, reading(other, 735, 746))).toEqual(plain);
+    // A record that says it covers seconds it was not asked for is not of this reading
+    const wider = record([pair([[740, 5, 0, 0, 0, 0, 0]], { ARP_1: 5 }, "substation_1")], { from: 733, to: 746 });
+    expect(receivedRows(REPLY, RECEIVED_LIMITS.settle, reading(wider, 734, 746))).toEqual(plain);
+    // A record asked for fewer seconds says nothing of the last ones, even when what it covers fits in the window
+    const shorter = record([pair([[740, 5, 0, 0, 0, 0, 0]], { ARP_1: 5 }, "substation_1")], { from: 734, to: 740 });
+    expect(receivedRows(REPLY, RECEIVED_LIMITS.settle, reading(shorter, 734, 745))).toEqual(plain);
+    expect(receivedRows(REPLY, RECEIVED_LIMITS.settle, reading(shorter, 734, 746))[0].integrity).not.toBeNull();
+  });
+
+  it("split what is missing into rejected (by a check, or in the reset of a session) and lost", () => {
+    const row = rowOf(
+      db([[10, 40, 30, 0, 0.02], [11, 40, 40, 0, 0.02], [19, 40, 0, 0, 0]]),
+      reading(record([pair([[10, 6, 0, 0, 2, 0, 0]], { ARP_1: 6 })])),
+    );
+    expect(row.integrity).toMatchObject({ rejected: 8, lost: 2, nonCredible: 0, credible: 0, flagged: 0 });
+    expect(row.text).toBe("88 % received, delay up to 0.02 s, 10 % rejected at ARP_1, 2.5 % lost");
+    expect(row.parts.map((part) => part.tone)).toEqual(["plain", "plain", "rejected", "missing"]);
+    expect(row.bars[0].integrity).toEqual({ rejected: 8, nonCredible: 0, flagged: 0 });
+    expect(row.bars[1].integrity).toEqual({ rejected: 0, nonCredible: 0, flagged: 0 });
+  });
+
+  it("never count more rejected than missing, second by second: the rest is not lost, and nothing is below 0", () => {
+    // The model counts at another instant than the database: 5 rejected where 1 is missing, 3 where none is
+    const row = rowOf(
+      db([[10, 10, 9, 0, 0.02], [11, 10, 10, 0, 0.02]]),
+      reading(record([pair([[10, 5, 0, 0, 0, 0, 0], [11, 3, 0, 0, 0, 0, 0]], { ARP_1: 8 })])),
+    );
+    expect(row.bars[0].integrity!.rejected).toBe(1);
+    expect(row.bars[1].integrity!.rejected).toBe(0);
+    expect(row.integrity).toMatchObject({ rejected: 1, lost: 0 });
+    expect(row.text).toBe("95 % received, delay up to 0.02 s, 5.0 % rejected at ARP_1");
+  });
+
+  it("split what is changed into non-credible (delivered as such, at most the changed count) and credible", () => {
+    const one = (changed: number, delivered: number, flagged = 0, received = 20) =>
+      rowOf(db([[10, 20, received, changed, 0.02]]), reading(record([pair([[10, 0, flagged, delivered, 0, 0, 0]])])));
+    const mixed = one(5, 3);
+    expect(mixed.integrity).toMatchObject({ nonCredible: 3, credible: 2 });
+    expect(mixed.text).toBe("all received, delay up to 0.02 s, 10 % changed credible, 15 % changed non-credible");
+    expect(mixed.parts.map((part) => part.tone)).toEqual(["plain", "plain", "changed", "nonCredible"]);
+    expect(one(5, 8).integrity).toMatchObject({ nonCredible: 5, credible: 0 });
+    expect(one(5, 8).text).toBe("all received, delay up to 0.02 s, 25 % changed non-credible");
+    // More changed values than received ones, which the database should not tell: all of those received
+    expect(rowOf(db([[10, 5, 5, 7, 0.02]]), reading(record([pair([[10, 0, 0, 7, 0, 0, 0]])]))).text)
+      .toBe("all received, delay up to 0.02 s, all changed non-credible");
+  });
+
+  it("say how many non-credible values were flagged invalid, never more than were delivered", () => {
+    const one = (delivered: number, flagged: number) =>
+      rowOf(db([[10, 20, 20, 5, 0.02]]), reading(record([pair([[10, 0, flagged, delivered, 0, 0, 0]])]))).text;
+    expect(one(3, 2)).toBe("all received, delay up to 0.02 s, 10 % changed credible, 15 % changed non-credible (2 flagged invalid)");
+    expect(one(3, 3)).toBe("all received, delay up to 0.02 s, 10 % changed credible, 15 % changed non-credible (all flagged invalid)");
+    expect(one(2, 4)).toBe("all received, delay up to 0.02 s, 15 % changed credible, 10 % changed non-credible (all flagged invalid)");
+    const over = rowOf(db([[10, 20, 20, 5, 0.02]]), reading(record([pair([[10, 0, 4, 2, 0, 0, 0]])])));
+    expect(over.integrity).toMatchObject({ nonCredible: 2, flagged: 2 });
+    expect(over.bars[0].integrity).toEqual({ rejected: 0, nonCredible: 2, flagged: 2 });
+  });
+
+  it("name the element that rejected the most, with the number of the others", () => {
+    const at = (rejectedAt: Record<string, number>, reset = 0) =>
+      rowOf(db([[10, 40, 30, 0, 0.02]]), reading(record([pair([[10, 4, 0, 0, reset, 0, 0]], rejectedAt)])))
+        .parts.find((part) => part.tone === "rejected")!.text;
+    expect(at({ ARP_1: 3, ARP_2: 5, SCADA: 1 })).toBe("10 % rejected at ARP_2 and 2 others");
+    // The same count: the first by name
+    expect(at({ ARP_2: 2, ARP_1: 2 })).toBe("10 % rejected at ARP_1 and 1 other");
+    expect(at({ "ARP_1 -> SCADA": 4 })).toBe("10 % rejected at ARP_1 -> SCADA");
+    // Beyond three elements in a second the model counts the others together: their number is not known
+    expect(at({ ARP_1: 1, "(other elements)": 3 })).toBe("10 % rejected at ARP_1 and others");
+    expect(at({ ARP_1: 0, ARP_2: 4 })).toBe("10 % rejected at ARP_2");
+    // Lost in the reset of a session only: no element is counted
+    expect(rowOf(db([[10, 40, 30, 0, 0.02]]), reading(record([pair([[10, 0, 0, 0, 4, 0, 0]])]))).text)
+      .toBe("75 % received, delay up to 0.02 s, 10 % rejected, 15 % lost");
+  });
+
+  it("say forged messages apart, when there are any", () => {
+    const text = (forgedRejected: number, forgedDelivered: number) =>
+      rowOf(db([[10, 20, 20, 0, 0.02]]), reading(record([pair([[10, 0, 0, 0, 0, forgedRejected, forgedDelivered]])])));
+    expect(text(2, 3).text).toBe("all received, delay up to 0.02 s, forged: 3 delivered, 2 rejected");
+    expect(text(2, 3).parts.at(-1)!.tone).toBe("forged");
+    expect(text(0, 3).text).toBe("all received, delay up to 0.02 s, forged: 3 delivered");
+    expect(text(2, 0).text).toBe("all received, delay up to 0.02 s, forged: 2 rejected");
+    expect(text(0, 0).text).toBe("all received, delay up to 0.02 s");
+  });
+
+  it("take the seconds the line sums up only: not the one before, not those left out at the end", () => {
+    const row = rowOf(
+      db([[10, 10, 8, 0, 0.02], [18, 10, 8, 0, 0.02], [19, 10, 0, 0, 0], [20, 10, 0, 0, 0]]),
+      reading(record([pair([[9, 5, 0, 0, 0, 0, 0], [10, 1, 0, 0, 0, 0, 0], [18, 2, 0, 0, 0, 0, 0], [19, 5, 0, 0, 0, 0, 0], [20, 5, 0, 0, 0, 0, 0]])])),
+    );
+    expect(row.integrity).toMatchObject({ rejected: 3, lost: 1 });
+    expect(row.text).toBe("80 % received, delay up to 0.02 s, 15 % rejected, 5.0 % lost");
+    expect(row.bars.find((bar) => bar.second === 18)!.integrity).toEqual({ rejected: 2, nonCredible: 0, flagged: 0 });
+    // Second 19 is left out, second 20 has only begun: their bars are as today
+    expect(row.bars.find((bar) => bar.second === 19)!.integrity).toBeUndefined();
+    expect(row.bars.find((bar) => bar.second === 20)!.integrity).toBeUndefined();
+  });
+
+  it("take a record whose latest second is before the end of the window: nothing was recorded after it", () => {
+    const row = rowOf(
+      db([[10, 10, 8, 0, 0.02], [17, 10, 8, 0, 0.02]]),
+      reading(record([pair([[10, 2, 0, 0, 0, 0, 0]])], { to: 12 })),
+    );
+    expect(row.integrity).toMatchObject({ rejected: 2, lost: 2 });
+    expect(row.bars.find((bar) => bar.second === 17)!.integrity).toEqual({ rejected: 0, nonCredible: 0, flagged: 0 });
+    // Nothing recorded in the window at all, and the model not so far ahead that the window could be older than its record
+    const none = rowOf(db([[10, 10, 8, 0, 0.02]]), reading(record([], { from: null, to: null })));
+    expect(none.text).toBe("80 % received, delay up to 0.02 s, 20 % lost");
+  });
+
+  it("leave the split out when the record does not cover the first seconds of the window, or may be of later seconds", () => {
+    const seconds: ReceivedSecond[] = [[10, 10, 8, 0, 0.02], [15, 10, 8, 0, 0.02]];
+    const plain = receivedRows(db(seconds));
+    // The model keeps 120 s: when it is so far ahead of the database, the first seconds of the window are forgotten
+    expect(receivedRows(db(seconds), RECEIVED_LIMITS.settle, reading(record([pair([[15, 2, 0, 0, 0, 0, 0]])], { from: 12 })))).toEqual(plain);
+    expect(receivedRows(db(seconds), RECEIVED_LIMITS.settle, reading(record([], { time: 140.2, from: null, to: null })))).toEqual(plain);
+    // 119 s ahead the whole window is still kept
+    expect(rowOf(db(seconds), reading(record([], { time: 137.9, from: null, to: null }))).integrity).not.toBeNull();
+  });
+
+  it("leave the split out for a pair the record may not hold: pairs beyond its limits, or left out of its reply", () => {
+    const two: ReceivedReply = {
+      time: 20.4, from: 10, to: 21,
+      sources: [
+        { source: "s", destination: "SCADA", seconds: [[10, 10, 8, 0, 0.02]] },
+        { source: "t", destination: "SCADA", seconds: [[10, 10, 8, 0, 0.02]] },
+      ],
+    };
+    for (const over of [{ overflow: 3 }, { omitted: 1 }]) {
+      const [s, t] = receivedRows(two, RECEIVED_LIMITS.settle, reading(record([pair([[10, 2, 0, 0, 0, 0, 0]])], over)));
+      expect(s.integrity).toMatchObject({ rejected: 2, lost: 0 });
+      expect(t.integrity).toBeNull();
+      expect(t.text).toBe("80 % received, delay up to 0.02 s");
+      expect(t.bars[0].integrity).toBeUndefined();
+    }
+    const [, t] = receivedRows(two, RECEIVED_LIMITS.settle, reading(record([pair([[10, 2, 0, 0, 0, 0, 0]])])));
+    expect(t.integrity).toMatchObject({ rejected: 0, lost: 2 });
+  });
+
+  it("count a pair the record gives twice once", () => {
+    const row = rowOf(
+      db([[10, 10, 2, 0, 0.02]]),
+      reading(record([pair([[10, 2, 0, 0, 0, 0, 0]], { ARP_1: 2 }), pair([[10, 5, 0, 0, 0, 0, 0]], { ARP_2: 5 })])),
+    );
+    expect(row.integrity).toMatchObject({ rejected: 2, lost: 6 });
+    expect(row.text).toBe("20 % received, delay up to 0.02 s, 20 % rejected at ARP_1, 60 % lost");
+  });
+
+  it("never say 100 % or 0 % for a part while another one is there, and do not name a part of 0", () => {
+    const one = (received: number, rejected: number) =>
+      rowOf(db([[10, 10000, received, 0, received > 0 ? 0.02 : 0]]), reading(record([pair([[10, rejected, 0, 0, 0, 0, 0]], { ARP_1: rejected })]))).text;
+    expect(one(0, 9999)).toBe("nothing received, 99.9 % rejected at ARP_1, <0.1 % lost");
+    expect(one(0, 10000)).toBe("nothing received, all rejected at ARP_1");
+    expect(one(9999, 1)).toBe("99.9 % received, delay up to 0.02 s, <0.1 % rejected at ARP_1");
+    expect(one(5000, 0)).toBe("50 % received, delay up to 0.02 s, 50 % lost");
+    expect(one(10000, 0)).toBe("all received, delay up to 0.02 s");
+  });
+});
+
+describe("bar of a second with the record: from its top, lost, rejected, non-credible, changed credible, received", () => {
+  const H = 16;
+  const bar = (sent: number, received: number, changed: number, rejected: number | null = null, delivered = 0) => {
+    const reply = db([[10, sent, received, changed, 0.02]]);
+    const read = rejected === null ? null : reading(record([pair([[10, rejected, 0, delivered, 0, 0, 0]])]));
+    return receivedRows(reply, RECEIVED_LIMITS.settle, read)[0].bars[0];
+  };
+  const stack = (...args: Parameters<typeof bar>) => barStack(bar(...args), H).map((s) => [s.tone, s.y, s.height]);
+
+  it("is the bar of today without a record", () => {
+    expect(stack(40, 40, 0)).toEqual([["received", 0, 16]]);
+    expect(stack(40, 20, 0)).toEqual([["received", 8, 8]]);
+    expect(stack(40, 30, 10)).toEqual([["changed", 4, 4], ["received", 9, 7]]);
+    expect(stack(40, 40, 40)).toEqual([["changed", 0, 16]]);
+    expect(stack(40, 0, 0)).toEqual([["lost", 0, 16]]);
+    expect(stack(1000, 10, 1)).toEqual([["changed", 14, 1], ["received", 15, 1]]);
+    expect(barStack(receivedRows(db([]))[0].bars[0], H)).toEqual([]);
+  });
+
+  it("draws the rejected part above the part received, apart by a gap; lost stays empty, or pale when nothing arrived", () => {
+    expect(stack(40, 30, 0, 10)).toEqual([["rejected", 0, 3], ["received", 4, 12]]);
+    expect(stack(40, 30, 0, 4)).toEqual([["rejected", 1, 2], ["received", 4, 12]]);
+    expect(stack(40, 0, 0, 40)).toEqual([["rejected", 0, 16]]);
+    expect(stack(40, 0, 0, 10)).toEqual([["lost", 0, 11], ["rejected", 12, 4]]);
+    expect(stack(40, 0, 0, 0)).toEqual([["lost", 0, 16]]);
+  });
+
+  it("gives way to the rejected part, and to a pixel of lost, on a bar nearly full", () => {
+    expect(stack(40, 39, 0, 1)).toEqual([["rejected", 0, 1], ["received", 2, 14]]);
+    expect(stack(40, 38, 0, 1)).toEqual([["rejected", 1, 1], ["received", 3, 13]]);
+  });
+
+  it("splits the changed part: non-credible at its top, apart by a gap from the credible part", () => {
+    expect(stack(40, 40, 20, 0, 10)).toEqual([["nonCredible", 0, 4], ["changed", 5, 3], ["received", 9, 7]]);
+    expect(stack(40, 40, 20, 0, 20)).toEqual([["nonCredible", 0, 8], ["received", 9, 7]]);
+    expect(stack(40, 40, 40, 0, 10)).toEqual([["nonCredible", 0, 4], ["changed", 5, 11]]);
+    expect(stack(40, 30, 10, 4, 5)).toEqual([["rejected", 1, 2], ["nonCredible", 4, 2], ["changed", 7, 1], ["received", 9, 7]]);
+  });
+
+  it("keeps a pixel for each part on a short bar, the non-credible one first", () => {
+    expect(stack(40, 12, 6, 0, 3)).toEqual([["nonCredible", 11, 1], ["changed", 12, 1], ["received", 14, 2]]);
+    expect(stack(40, 8, 4, 0, 2)).toEqual([["nonCredible", 13, 1], ["received", 14, 2]]);
+  });
+
+  it("keeps its rules whatever the counts: parts in order, apart, inside the bar, none for a count of 0", () => {
+    const counts = [0, 1, 2, 3, 5, 9, 20, 39, 40];
+    let checked = 0;
+    for (const sent of [1, 3, 7, 40, 1000]) {
+      for (const received of counts.filter((n) => n <= sent)) {
+        for (const changed of counts.filter((n) => n <= received)) {
+          for (const rejected of counts) {
+            for (const delivered of counts) {
+              const b = bar(sent, received, changed, rejected, delivered);
+              const parts: BarSegment[] = barStack(b, H);
+              const missing = sent - received;
+              const rej = Math.min(rejected, missing);
+              const nc = Math.min(delivered, changed);
+              const tones = parts.map((p) => p.tone);
+              expect(new Set(tones).size).toBe(tones.length);
+              expect(tones.includes("rejected")).toBe(rej > 0);
+              expect(tones.includes("lost")).toBe(received === 0 && missing > rej);
+              expect(tones.includes("nonCredible")).toBe(received > 0 && nc > 0);
+              expect(tones.includes("received")).toBe(received > changed);
+              if (tones.includes("changed")) expect(changed - nc).toBeGreaterThan(0);
+              for (const [i, p] of parts.entries()) {
+                expect(p.height).toBeGreaterThanOrEqual(1);
+                expect(p.y).toBeGreaterThanOrEqual(0);
+                expect(p.y + p.height).toBeLessThanOrEqual(H);
+                if (i === 0) continue;
+                const above = parts[i - 1];
+                const gap = p.y - (above.y + above.height);
+                // On a short bar, as `barParts` draws it, a changed part of one pixel touches the rest, and two
+                // changed parts of one pixel each touch; any other two parts are apart
+                const short = p.tone === "received" && above.height === 1 && p.y + p.height - above.y <= 3;
+                const pair = above.tone === "nonCredible" && p.tone === "changed" && above.height + p.height === 2;
+                if (gap === 0) expect({ short, pair, above, p, args: [sent, received, changed, rejected, delivered] }).toMatchObject({ [short ? "short" : "pair"]: true });
+                else expect(gap).toBeGreaterThanOrEqual(1);
+              }
+              // A bar with something missing never reaches the top in the colour of what was received
+              const top = parts[0];
+              if (missing > 0 && top) expect(top.y > 0 || ["rejected", "lost"].includes(top.tone)).toBe(true);
+              // Two pixels for the colour of the second while a value arrived as sent, unless the bar is shorter
+              const rest = parts.find((p) => p.tone === "received");
+              if (rest && changed > 0) expect(rest.height).toBeGreaterThanOrEqual(Math.min(2, H - rest.y - 1));
+              checked++;
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(1000);
   });
 });
