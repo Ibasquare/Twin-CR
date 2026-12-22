@@ -86,6 +86,12 @@ export const rightSidebarPanels: PanelManifest[] = [
     position: "top",
   },
   {
+    id: "gm-assistant",
+    label: "Assistant",
+    iconId: "lucide:bot",
+    elementTag: "gm-assistant",
+  },
+  {
     id: "network-properties",
     label: "Network properties",
     iconId: "lucide:table",

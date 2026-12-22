@@ -17,6 +17,7 @@ import "@/features/dynawo-timeline";
 import "@/features/dynawo-constraints";
 import "@/features/alarms";
 import "@/features/gm-commands";
+import "@/features/gm-assistant";
 import "@/features/scada-commands";
 import "@/features/clock-simulation";
 import "@/features/dsl-terminal";
