@@ -214,7 +214,9 @@ Result run(const Scenario& s, double seconds, int rtus = 6000, int signals_per_s
     uint64_t messages = 0, lost = 0, checksum = 0;
     uint64_t crossed_corrupted_links = 0, corrupted = 0, value_checksum = 0;
     double delay_sum = 0, delay_max = 0;
-    auto cross = [&](int r, int i, double t) {
+    // Inlined into the loops below, as it was before the checks made it larger: the rows keep times that compare with
+    // those of earlier commits
+    auto cross = [&](int r, int i, double t) __attribute__((always_inline)) {
         if (r < s.corrupted_links) {
             // As in an element: the delay function, then the corruption functions of the link
             MeasurementReceived& m = own_messages[static_cast<size_t>(r)][static_cast<size_t>(i)];
