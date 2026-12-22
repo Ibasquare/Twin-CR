@@ -791,8 +791,12 @@ nlohmann::json ScenarioHandler::integrityRecordReply(const nlohmann::json& scena
     const auto second = [&owner, &scenario](const char* key) -> std::optional<int64_t> {
         if (!scenario.contains(key)) return std::nullopt;
         const nlohmann::json& t = scenario[key];
-        if (!t.is_number_integer()) throw std::invalid_argument(owner + ": '" + key + "' must be a whole second (the time of emission of the messages)");
-        return t.get<int64_t>();
+        if (t.is_number_integer()) return t.get<int64_t>();
+        // A real number that is a whole number (3.0) is that second
+        const double value = t.is_number() ? t.get<double>() : std::nan("");
+        if (!(std::isfinite(value) && value == std::floor(value) && std::fabs(value) < 9e15))
+            throw std::invalid_argument(owner + ": '" + key + "' must be a whole second (the time of emission of the messages), e.g. 112");
+        return static_cast<int64_t>(value);
     };
     const std::optional<int64_t> from = second("from");
     const std::optional<int64_t> to = second("to");

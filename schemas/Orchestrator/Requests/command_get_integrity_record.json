@@ -10,7 +10,7 @@
     },
     "sources": {
       "type": "array",
-      "description": "Sources asked: the topics of the messages (a substation). Empty or absent: every pair recorded, at most 500 in the reply",
+      "description": "Sources asked: the topics of the messages (a substation); a source asked twice is returned once. Empty or absent: every pair recorded, at most 500 in the reply",
       "items": {
         "type": "string"
       },
@@ -18,11 +18,11 @@
     },
     "from": {
       "type": "integer",
-      "description": "First second of emission returned (included); by default the first second kept"
+      "description": "First second of emission returned (included), a whole number (3 or 3.0); by default the first second kept"
     },
     "to": {
       "type": "integer",
-      "description": "Last second of emission returned (included); by default the latest second seen. Not before 'from'"
+      "description": "Last second of emission returned (included), a whole number (3 or 3.0); by default the latest second seen. Not before 'from'"
     }
   },
   "required": [

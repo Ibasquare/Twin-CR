@@ -25,14 +25,14 @@
                 "integer",
                 "null"
               ],
-              "description": "First second returned, as asked or by default; null before the first message recorded"
+              "description": "First second the reply covers: the one asked or by default, not before the first second kept; null when it covers none"
             },
             "to": {
               "type": [
                 "integer",
                 "null"
               ],
-              "description": "Last second returned, as asked or by default; null before the first message recorded"
+              "description": "Last second the reply covers: the one asked or by default, not after the latest second seen; null when it covers none"
             },
             "overflow": {
               "type": "integer",
@@ -42,7 +42,7 @@
             "omitted": {
               "type": "integer",
               "minimum": 0,
-              "description": "Pairs that had seconds to return beyond the 500 returned"
+              "description": "Pairs that had seconds to return but were left out: beyond 500 pairs, or beyond 512 KiB of pairs written without spaces (from the first one that does not fit). Narrow sources, from or to to read them"
             },
             "sources": {
               "type": "array",

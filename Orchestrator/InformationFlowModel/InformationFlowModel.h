@@ -19,6 +19,7 @@ co-simulation of power systems.
 #include <toml++/toml.h>
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -130,6 +131,15 @@ class InformationFlowModel {
         nlohmann::json getLinkState(const std::string& source, const std::string& destination) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getLinkState(source, destination);
+        }
+
+        /**
+         * 'observer' is called for each marked message delivered, at the end of its path, under the lock of the model
+         * (NetworkGraph::setMarkedDeliveryObserver). It is not part of a dump.
+         */
+        void setMarkedDeliveryObserver(std::function<void(const InformationReceived&, uint8_t)> observer) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            network_graph_->setMarkedDeliveryObserver(std::move(observer));
         }
 
         /** The reply of get_integrity_record (IntegrityRecord::reply), from an empty record before the first marked message. */

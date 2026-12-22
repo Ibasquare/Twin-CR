@@ -1130,10 +1130,14 @@ beyond three elements in one second, the others are counted under `"(other eleme
 Rules of `get_integrity_record`:
 
 - The model keeps the last 120 seconds of emission seen (the latest one and the 119 before it). `from` and `to` are
-  whole seconds, both included, `from` not after `to`; by default, the seconds kept, and `from` and `to` of the reply
-  say which seconds it covers (null before any record). A message older than the seconds kept is not recorded.
-- `sources` lists at most 500 sources; empty or absent, every pair is returned. A pair with no second to return is
-  left out, as is a source that has none. At most 500 pairs are returned: `omitted` counts the others.
+  whole seconds (`3` or `3.0`), both included, `from` not after `to`; by default, the seconds kept. `from` and `to`
+  of the reply say which seconds it covers: those asked within those kept, null when there are none (before any
+  record, or a range outside the seconds kept). A message older than the seconds kept is not recorded.
+- `sources` lists at most 500 sources; empty or absent, every pair is returned. A source asked twice is returned once.
+  A pair with no second to return is left out, as is a source that has none.
+- At most 500 pairs are returned, taking at most 512 KiB written without spaces (half of the largest message of a
+  NATS server configured by default): from the first pair that does not fit, `omitted` counts the pairs left out. To
+  read them, narrow the command: fewer `sources`, or a shorter range from `from` to `to`.
 - A pair is kept from its first recorded message, up to 10 000 pairs: `overflow` counts the messages of the pairs
   beyond, which are not recorded.
 - Only a message with a mark is recorded: a run without non-credible messages has no record and its dump is the one of

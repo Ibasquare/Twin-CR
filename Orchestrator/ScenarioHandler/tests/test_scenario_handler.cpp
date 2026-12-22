@@ -13,6 +13,7 @@ co-simulation of power systems.
 
 #include "CommandReply.h"
 #include "FunctionRegistry.h"
+#include "IntegrityRecord.h"
 #include "MessageMark.h"
 #include "NetworkGenerator.h"
 #include "ScenarioHandlerHarness.h"
@@ -21,6 +22,9 @@ co-simulation of power systems.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <future>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
@@ -883,6 +887,7 @@ TEST(ScenarioFile, TheExampleFilesOfTheDocumentationLoad) {
              {"4Bus/cyber_config_generator.json", "4Bus/scenarios_patterns.json", "SCADA"},
              {"4Bus/cyber_config_stochastic.json", "4Bus/scenarios_stochastic.json", "SCADA"},
              {"4Bus/cyber_config.json", "4Bus/scenarios_integrity.json", "SCADA"},
+             {"4Bus/cyber_config.json", "4Bus/scenarios_integrity_check.json", "SCADA"},
              {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_base.json", "CC"},
              {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_MITM.json", "CC"},
              {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_corruption.json", "CC"}}) {
@@ -1895,6 +1900,96 @@ TEST(IntegrityRecordCommand, TheRecordOfEachPairPerSecond) {
     EXPECT_EQ(all.at("reply").at("to"), 9);
     EXPECT_EQ(all.at("reply").at("sources")[0].at("seconds").size(), 9u);
     EXPECT_EQ(all.at("reply").at("sources")[0].at("rejected_at"), json::parse(R"({"ARP_1": 9})"));
+
+    // A source asked twice is returned once
+    const json twice = session.sendLive({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1", "substation_1"})}});
+    EXPECT_EQ(twice.at("reply").at("sources").size(), 1u) << twice.dump();
+    // "from" and "to" of the reply are the seconds it covers: those asked within those kept, as whole real numbers too
+    const json before = session.sendLive({{"command", "get_integrity_record"}, {"from", -1000}, {"to", 3.0}});
+    ASSERT_EQ(before.at("status"), "OK") << before.dump();
+    EXPECT_EQ(before.at("reply").at("from"), 9 - 119);
+    EXPECT_EQ(before.at("reply").at("to"), 3);
+    EXPECT_EQ(before.at("reply").at("sources")[0].at("seconds").size(), 3u);
+    const json after = session.sendLive({{"command", "get_integrity_record"}, {"from", 7}, {"to", 500}});
+    EXPECT_EQ(after.at("reply").at("from"), 7);
+    EXPECT_EQ(after.at("reply").at("to"), 9);
+    const json later = session.sendLive({{"command", "get_integrity_record"}, {"from", 200}});
+    EXPECT_TRUE(later.at("reply").at("from").is_null()) << later.dump();
+    EXPECT_TRUE(later.at("reply").at("to").is_null());
+    EXPECT_TRUE(later.at("reply").at("sources").empty());
+}
+
+// A link that rejects is named from its start to its end
+TEST(IntegrityRecordCommand, ALinkThatRejectsIsNamedFromItsStartToItsEnd) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json checked = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                           {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                           {"corruption_functions", json::array({{{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}},
+                                                                                 {{"type", "integrity_check"}}})}});
+    ASSERT_EQ(checked.at("status"), "OK") << checked.dump();
+    session.sendMeasurement("substation_1", "S1", 1.25, "substation_1");
+    session.run(3);
+    EXPECT_TRUE(session.receptions().empty());
+    const json reply = session.sendLive({{"command", "get_integrity_record"}});
+    ASSERT_EQ(reply.at("reply").at("sources").size(), 1u) << reply.dump();
+    EXPECT_EQ(reply.at("reply").at("sources")[0].at("rejected_at"), json::parse(R"({"substation_1 -> ARP_1": 1})"));
+}
+
+// The delivery of a marked message is recorded under the lock of the model: a reader on another thread (a command)
+// waits for the end of the path
+TEST(IntegrityRecordCommand, TheDeliveryIsRecordedUnderTheLockOfTheModel) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json falsified = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                             {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                             {"corruption_functions", json::array({{{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}}})}});
+    ASSERT_EQ(falsified.at("status"), "OK") << falsified.dump();
+    InformationFlowModel& model = session.model();
+    std::vector<std::future<json>> readers;
+    std::vector<bool> waited;
+    model.setMarkedDeliveryObserver([&](const InformationReceived&, uint8_t) {
+        readers.push_back(std::async(std::launch::async, [&model] { return model.getIntegrityRecord({}, std::nullopt, std::nullopt, 500); }));
+        waited.push_back(readers.back().wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+    });
+    session.sendMeasurement("substation_1", "S1", 1.25, "substation_1");
+    session.run(3);
+    ASSERT_EQ(readers.size(), 1u);
+    EXPECT_TRUE(waited.at(0));  // the reader could not read while the path was being ended
+    const json read = readers.at(0).get();
+    ASSERT_EQ(read.at("sources").size(), 1u) << read.dump();
+    EXPECT_EQ(read.at("sources")[0].at("seconds"), json::parse("[[1, 0, 0, 1, 0, 0, 0]]"));
+    model.setMarkedDeliveryObserver(nullptr);
+}
+
+// The reply is bounded in size: the pairs beyond are counted under "omitted"
+TEST(IntegrityRecordCommand, TheReplyIsBoundedInSize) {
+    // 500 sources, each with 120 seconds of rejections at four elements: about 1.1 MiB without the bound
+    IntegrityRecord record;
+    for (int i = 0; i < 500; i++) {
+        MeasurementReceived m(MeasurementSent("X", Value(1.0), 0.0, "SCADA", {}, "substation_" + std::to_string(i), std::nullopt), 0.0);
+        for (int t = 0; t < 120; t++) {
+            m.time_sent = t + 0.5;
+            for (const char* element : {"ARP_1", "ARP_2", "ARP_3", "ARP_4"}) record.lost(m, message_mark::kNonCredible | message_mark::kLost, element);
+        }
+    }
+    const json unbounded = record.reply(120.0, {}, std::nullopt, std::nullopt, 500, SIZE_MAX);
+    ASSERT_EQ(unbounded.at("sources").size(), 500u);
+    EXPECT_GT(unbounded.dump().size(), IntegrityRecord::kMaxReplyBytes);
+    const json bounded = record.reply(120.0, {}, std::nullopt, std::nullopt, 500);
+    EXPECT_LE(bounded.dump().size(), IntegrityRecord::kMaxReplyBytes + 200);
+    const size_t returned = bounded.at("sources").size();
+    EXPECT_GT(returned, 0u);
+    EXPECT_EQ(returned + bounded.at("omitted").get<size_t>(), 500u);
+    // At the bound: the first pairs that fit, entry by entry (each written compactly, with its separator)
+    size_t two = 0;
+    for (size_t i = 0; i < 2; i++) two += unbounded.at("sources")[i].dump().size() + 1;
+    EXPECT_EQ(record.reply(120.0, {}, std::nullopt, std::nullopt, 500, two).at("sources").size(), 2u);
+    EXPECT_EQ(record.reply(120.0, {}, std::nullopt, std::nullopt, 500, two - 1).at("sources").size(), 1u);
+    EXPECT_EQ(record.reply(120.0, {}, std::nullopt, std::nullopt, 500, two - 1).at("omitted"), 499);
+    EXPECT_EQ(record.reply(120.0, {}, std::nullopt, std::nullopt, 500, 0).at("omitted"), 500);
+    // Through the command, the reply fits the largest NATS message of a server configured by default
+    EXPECT_LE(command_reply::textOf({{"status", "OK"}, {"reply", bounded}}, 1024 * 1024).sent.size(), 1024u * 1024u);
 }
 
 // The record is written where the model ends the path of a message, under the lock of the model: a non-credible
@@ -1970,9 +2065,13 @@ TEST(IntegrityRecordCommand, AWrongRequestIsRefusedWithWhatToWrite) {
     EXPECT_EQ(status({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1", 2})}}),
               "Command 'get_integrity_record', sources[1]: a source is given by its topic");
     EXPECT_EQ(status({{"command", "get_integrity_record"}, {"from", 1.5}}),
-              "Command 'get_integrity_record': 'from' must be a whole second (the time of emission of the messages)");
+              "Command 'get_integrity_record': 'from' must be a whole second (the time of emission of the messages), e.g. 112");
     EXPECT_EQ(status({{"command", "get_integrity_record"}, {"to", "end"}}),
-              "Command 'get_integrity_record': 'to' must be a whole second (the time of emission of the messages)");
+              "Command 'get_integrity_record': 'to' must be a whole second (the time of emission of the messages), e.g. 112");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"to", 1e300}}),
+              "Command 'get_integrity_record': 'to' must be a whole second (the time of emission of the messages), e.g. 112");
+    // A real number that is a whole number is that second
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"from", 3.0}, {"to", 9.0}}), "OK");
     EXPECT_EQ(status({{"command", "get_integrity_record"}, {"from", 10}, {"to", 9}}),
               "Command 'get_integrity_record': 'from' (10) is after 'to' (9)");
     json sources = json::array();

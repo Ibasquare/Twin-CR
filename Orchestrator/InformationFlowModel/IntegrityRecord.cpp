@@ -10,6 +10,8 @@ co-simulation of power systems.
 
 #include <algorithm>
 #include <cmath>
+#include <set>
+#include <string_view>
 
 namespace {
 
@@ -84,20 +86,26 @@ std::optional<std::pair<int64_t, int64_t>> IntegrityRecord::window() const {
 }
 
 nlohmann::json IntegrityRecord::reply(double now, const std::vector<std::string>& sources, std::optional<int64_t> from, std::optional<int64_t> to,
-                                      size_t max_pairs) const {
-    const auto kept = window();
-    const int64_t low = std::max(from.value_or(kept ? kept->first : 0), kept ? kept->first : std::numeric_limits<int64_t>::max());
-    const int64_t high = to.value_or(kept ? kept->second : 0);
+                                      size_t max_pairs, size_t max_bytes) const {
+    // The seconds covered: those asked, within those kept
+    std::optional<std::pair<int64_t, int64_t>> covered;
+    if (const auto kept = window()) {
+        const int64_t low = std::max(from.value_or(kept->first), kept->first);
+        const int64_t high = std::min(to.value_or(kept->second), kept->second);
+        if (low <= high) covered = std::make_pair(low, high);
+    }
     nlohmann::json reply = {{"time", now}, {"overflow", overflow_}};
-    reply["from"] = from ? nlohmann::json(*from) : kept ? nlohmann::json(kept->first) : nlohmann::json(nullptr);
-    reply["to"] = to ? nlohmann::json(*to) : kept ? nlohmann::json(kept->second) : nlohmann::json(nullptr);
+    reply["from"] = covered ? nlohmann::json(covered->first) : nlohmann::json(nullptr);
+    reply["to"] = covered ? nlohmann::json(covered->second) : nlohmann::json(nullptr);
     nlohmann::json entries = nlohmann::json::array();
     size_t omitted = 0;
+    size_t bytes = 0;     // the entries returned, written compactly, each with its separator
+    bool full = false;    // a pair was omitted: so are the ones after it
     const auto take = [&](const std::pair<std::string, std::string>& key, const std::vector<Second>& seconds) {
         nlohmann::json rows = nlohmann::json::array();
         std::vector<std::pair<std::string, uint32_t>> rejected_at;
         for (const Second& s : seconds) {
-            if (s.second < low || s.second > high) continue;
+            if (s.second < covered->first || s.second > covered->second) continue;
             nlohmann::json row = nlohmann::json::array({s.second});
             bool any = false;
             for (uint32_t c : s.counts) {
@@ -109,19 +117,32 @@ nlohmann::json IntegrityRecord::reply(double now, const std::vector<std::string>
             for (const auto& [name, n] : s.rejected_at) add(rejected_at, name, n);
         }
         if (rows.empty()) return;
-        if (entries.size() >= max_pairs) {
+        if (full || entries.size() >= max_pairs) {
+            full = true;
             omitted++;
             return;
         }
         nlohmann::json at = nlohmann::json::object();
         for (const auto& [name, n] : rejected_at) at[name] = n;
-        entries.push_back({{"source", key.first}, {"destination", key.second}, {"seconds", std::move(rows)}, {"rejected_at", std::move(at)}});
+        nlohmann::json entry = {{"source", key.first}, {"destination", key.second}, {"seconds", std::move(rows)}, {"rejected_at", std::move(at)}};
+        const size_t size = entry.dump().size() + 1;
+        if (bytes + size > max_bytes) {
+            full = true;
+            omitted++;
+            return;
+        }
+        bytes += size;
+        entries.push_back(std::move(entry));
     };
-    if (sources.empty()) {
-        for (const auto& [key, seconds] : pairs_) take(key, seconds);
-    } else {
-        for (const auto& source : sources) {
-            for (auto it = pairs_.lower_bound({source, std::string()}); it != pairs_.end() && it->first.first == source; ++it) take(it->first, it->second);
+    if (covered) {
+        if (sources.empty()) {
+            for (const auto& [key, seconds] : pairs_) take(key, seconds);
+        } else {
+            std::set<std::string_view> asked;  // a source asked twice is returned once
+            for (const auto& source : sources) {
+                if (!asked.insert(source).second) continue;
+                for (auto it = pairs_.lower_bound({source, std::string()}); it != pairs_.end() && it->first.first == source; ++it) take(it->first, it->second);
+            }
         }
     }
     reply["sources"] = std::move(entries);

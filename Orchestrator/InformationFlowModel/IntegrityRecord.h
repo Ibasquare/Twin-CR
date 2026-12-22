@@ -51,6 +51,9 @@ class IntegrityRecord {
     public:
         static constexpr int64_t kWindowSeconds = 120;
         static constexpr size_t kMaxPairs = 10000;
+        // The pairs of one reply, written compactly: half of the largest message of a NATS server as configured by
+        // default (1 MiB), which leaves room for the rest of the reply
+        static constexpr size_t kMaxReplyBytes = 512 * 1024;
         static constexpr size_t kElementsPerSecond = 3;
         static constexpr const char* kOtherElements = "(other elements)";
 
@@ -71,12 +74,14 @@ class IntegrityRecord {
 
         /**
          * The reply of get_integrity_record at simulation time 'now': the pairs of the 'sources' asked (every pair when
-         * empty, at most 'max_pairs', the others counted under "omitted"), their seconds from 'from' to 'to' (whole
-         * seconds, both included; by default the seconds kept), the non-zero ones only, in increasing order. A pair with
-         * no second in the range is left out.
+         * empty; a source asked twice once), their seconds from 'from' to 'to' (whole seconds, both included; by default
+         * the seconds kept), the non-zero ones only, in increasing order. A pair with no second in the range is left
+         * out. "from" and "to" of the reply are the seconds it covers: those asked within those kept (null when none).
+         * At most 'max_pairs' pairs, taking at most 'max_bytes' bytes written compactly: from the first pair that does
+         * not fit, the pairs are counted under "omitted".
          */
         nlohmann::json reply(double now, const std::vector<std::string>& sources, std::optional<int64_t> from, std::optional<int64_t> to,
-                             size_t max_pairs) const;
+                             size_t max_pairs, size_t max_bytes = kMaxReplyBytes) const;
 
         template <class Archive>
         void serialize(Archive& ar) {
