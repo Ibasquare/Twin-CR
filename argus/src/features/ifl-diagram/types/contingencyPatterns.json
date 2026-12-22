@@ -376,7 +376,7 @@
         {
             "id": "forged_messages",
             "label": "Forged messages",
-            "help": "This node sends, at the rate given, messages it did not receive towards the destination: they load every element on the way. Non-credible ones are stopped where an integrity check drops what fails it; credible ones pass the checks and go to the end of the path. None is delivered to the destination.",
+            "help": "This node sends, at the rate given, messages it did not receive towards the destination. Non-credible ones are stopped where an integrity check drops what fails it; credible ones pass the checks and go to the end of the path. The destination receives none of them: they only load the elements on the way.",
             "pattern": "forged_messages",
             "functionKey": "corruption_functions",
             "elementKinds": ["node"],

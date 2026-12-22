@@ -92,6 +92,8 @@ interface ResolvedNumber {
   error?: string;
 }
 
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
 function parseDouble(raw: unknown): { ok: true; empty: true } | { ok: true; empty: false; value: number } | { ok: false } {
   if (raw === undefined || raw === null) return { ok: true, empty: true };
   if (typeof raw === "number") {
@@ -100,6 +102,8 @@ function parseDouble(raw: unknown): { ok: true; empty: true } | { ok: true; empt
   if (typeof raw === "string") {
     const trimmed = raw.trim();
     if (trimmed === "") return { ok: true, empty: true };
+    // A plain decimal number, with an exponent or not: not another base ("0x10"), not a word ("Infinity")
+    if (!DECIMAL.test(trimmed)) return { ok: false };
     const value = Number(trimmed);
     return Number.isFinite(value) ? { ok: true, empty: false, value } : { ok: false };
   }
@@ -163,6 +167,21 @@ export function destinationChoices(nodeNames: readonly string[] | null | undefin
   return (nodeNames ?? []).filter((name) => name !== elementName);
 }
 
+/** What the form of a contingency holds: the request it builds, before what the element has is read. */
+export interface FormValues {
+  patternId: string;
+  elementKind: ElementKind;
+  elementName?: string;
+  values: Record<string, unknown>;
+  delay: unknown;
+  duration: unknown;
+}
+
+/** The input of the request of a form, with the nodes of the network it read (null when it could not read them). */
+export function formRequestInput(form: FormValues, nodeNames: readonly string[] | null): Omit<ContingencyRequestInput, "hasQueue" | "backup"> {
+  return { ...form, nodeNames };
+}
+
 /** Where the request goes, for a field that names another node. */
 interface FieldContext {
   elementName?: string;
@@ -175,8 +194,9 @@ function resolveField(spec: ContingencyParamSpec, raw: unknown, context: FieldCo
     const name = textOf(raw);
     if (name === "") return spec.optional ? { omit: true } : { omit: false, error: "Must name a node" };
     if (name === context.elementName) return { omit: false, error: "Must be another node than this one" };
-    // Without the list of the nodes, the orchestrator checks the name
-    if (context.nodeNames && !context.nodeNames.includes(name)) return { omit: false, error: "Must be a node of the network" };
+    // Without the list of the nodes (not read yet, or empty), the orchestrator checks the name
+    const known = context.nodeNames ?? [];
+    if (known.length > 0 && !known.includes(name)) return { omit: false, error: "Must be a node of the network" };
     return { omit: false, value: name };
   }
   if (spec.type === "boolean") {

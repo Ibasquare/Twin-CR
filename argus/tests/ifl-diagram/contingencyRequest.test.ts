@@ -13,6 +13,7 @@ import {
   buildDirectionRequests,
   contingencyForm,
   destinationChoices,
+  formRequestInput,
   requestsAtAction,
   type DirectionRead,
 } from "@/features/ifl-diagram/model/contingencyRequest";
@@ -778,9 +779,8 @@ describe("forged messages", () => {
     ]);
     expect(pattern.parameters.find((spec) => spec.name === "credibility")).toMatchObject({ default: "non_credible", choices: ["non_credible", "credible"] });
     expect(pattern.help).toContain("did not receive");
-    expect(pattern.help).toContain("every element on the way");
     expect(pattern.help).toContain("integrity check");
-    expect(pattern.help).toContain("None is delivered to the destination");
+    expect(pattern.help).toContain("The destination receives none of them: they only load the elements on the way.");
     expect(contingenciesFor("node").map((p) => p.id)).toContain("forged_messages");
     expect(contingenciesFor("edge").map((p) => p.id)).not.toContain("forged_messages");
   });
@@ -814,6 +814,14 @@ describe("forged messages", () => {
     expect(errorsOf(request({ destination: "SCADA", rate: -5 }))).toEqual({ rate: `Must be in (0, ${max}]` });
     expect(errorsOf(request({ destination: "SCADA", rate: "" }))).toEqual({ rate: "Must be a number" });
     expect(errorsOf(request({ destination: "SCADA", rate: "fast" }))).toEqual({ rate: "Must be a number" });
+    // A plain decimal number: no other base, no separator
+    for (const raw of ["0x10", "0b1", "0o7", "1_000", "1,5", "Infinity", "--1", "1e"]) {
+      expect(errorsOf(request({ destination: "SCADA", rate: raw }))).toEqual({ rate: "Must be a number" });
+    }
+    for (const [raw, value] of [[" 12 ", 12], ["0.5", 0.5], [".5", 0.5], ["5.", 5], ["+3", 3], ["1e3", 1000], ["2.5E-1", 0.25]] as const) {
+      const built = request({ destination: "SCADA", rate: raw });
+      expect(built.ok && (built.body.corruption_functions as Record<string, unknown>[])[0].rate).toBe(value);
+    }
     expect(errorsOf(request({ destination: "SCADA", rate: 10, credibility: "maybe" }))).toEqual({ credibility: "Must be one of non_credible, credible" });
     expect(errorsOf(request({ destination: "SCADA", rate: 10 }, { delay: -1, duration: 0 }))).toEqual({
       delay: "Must be greater than or equal to 0", duration: "Must be greater than 0",
@@ -825,8 +833,12 @@ describe("forged messages", () => {
     expect(errorsOf(request({ destination: "  ", rate: 10 }))).toEqual({ destination: "Must name a node" });
     expect(errorsOf(request({ destination: "substation_2", rate: 10 }))).toEqual({ destination: "Must be another node than this one" });
     expect(errorsOf(request({ destination: "scada", rate: 10 }))).toEqual({ destination: "Must be a node of the network" });
-    // Without the list of the nodes, any other name: the orchestrator checks it
+    // Without the list of the nodes, not read yet or empty, any other name: the orchestrator checks it
     expect(request({ destination: "scada", rate: 10 }, { nodeNames: null }).ok).toBe(true);
+    expect(request({ destination: "scada", rate: 10 }, { nodeNames: [] }).ok).toBe(true);
+    expect(request({ destination: "scada", rate: 10 }, { nodeNames: undefined }).ok).toBe(true);
+    expect(errorsOf(request({ destination: "substation_2", rate: 10 }, { nodeNames: [] }))).toEqual({ destination: "Must be another node than this one" });
+    expect(errorsOf(request({ destination: "", rate: 10 }, { nodeNames: [] }))).toEqual({ destination: "Must name a node" });
     expect(errorsOf(request({ destination: "substation_2", rate: 10 }, { nodeNames: null }))).toEqual({ destination: "Must be another node than this one" });
   });
 
@@ -850,6 +862,14 @@ describe("forged messages", () => {
       buildContingencyRequest({ patternId: "falsified_bias", elementKind: "node", hasQueue: false, values: { bias: 1 }, ...more });
     expect(falsified({ backup })).toEqual(falsified({}));
     expect(contingencyForm("forged_messages", [{ hasQueue: false, backup }])?.parameters.map((spec) => spec.name)).toEqual(["destination", "rate", "credibility"]);
+  });
+
+  it("builds the input of the form with the node, its name and the list of the nodes it read", () => {
+    const form = { patternId: "forged_messages", elementKind: "node" as const, elementName: "substation_2", values: { destination: "scada", rate: "10" }, delay: "0", duration: "" };
+    expect(formRequestInput(form, NODES)).toEqual({ ...form, nodeNames: NODES });
+    expect(formRequestInput(form, null)).toEqual({ ...form, nodeNames: null });
+    const built = buildContingencyRequest({ ...formRequestInput(form, NODES), hasQueue: false });
+    expect(errorsOf(built)).toEqual({ destination: "Must be a node of the network" });
   });
 
   it("checks the destination again when applied, against the list it is given then", () => {

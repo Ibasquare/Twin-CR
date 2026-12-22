@@ -13,6 +13,7 @@ import {
   buildDirectionRequests,
   contingencyForm,
   destinationChoices,
+  formRequestInput,
   requestsAtAction,
   variantOf,
   type DirectionInfo,
@@ -92,19 +93,17 @@ export const ContingencySection: Component<Props> = (props) => {
   const opposite = (): DirectionInfo | null => (both() ? props.reverse ?? here() : null);
   const form = () => contingencyForm(patternId(), opposite() ? [here(), opposite()!] : [here()]);
 
+  // What the form holds, with the nodes of the network it read: the draft and Apply build the request from it
+  const formOf = (id: string) =>
+    formRequestInput(
+      { patternId: id, elementKind: props.elementKind, elementName: props.elementName, values: values(), delay: delay(), duration: duration() },
+      nodeNames(),
+    );
+
   const draft = () => {
     const id = patternId();
     if (!id) return null;
-    return buildDirectionRequests({
-      patternId: id,
-      elementKind: props.elementKind,
-      ...here(),
-      values: values(),
-      delay: delay(),
-      duration: duration(),
-      elementName: props.elementName,
-      nodeNames: nodeNames(),
-    }, opposite());
+    return buildDirectionRequests({ ...formOf(id), ...here() }, opposite());
   };
 
   const fieldError = (name: string) => {
@@ -140,19 +139,7 @@ export const ContingencySection: Component<Props> = (props) => {
     setConfirmation(null);
     try {
       const read = await props.readDirections(both());
-      const result = requestsAtAction(
-        {
-          patternId: id,
-          elementKind: props.elementKind,
-          values: values(),
-          delay: delay(),
-          duration: duration(),
-          elementName: props.elementName,
-          nodeNames: nodeNames(),
-        },
-        read.here,
-        read.reverse,
-      );
+      const result = requestsAtAction(formOf(id), read.here, read.reverse);
       if (!result.ok) {
         setFailure(result.message);
         return;
