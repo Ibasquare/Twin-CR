@@ -120,5 +120,8 @@ describe("labels", () => {
       }),
     ).toBe("Run in progress: 84 s of 180 s");
     expect(describeRun({ state: "none" })).toBe("No run in progress");
+    expect(describeRun({ state: "unauthorized" })).toBe(
+      "Access token missing or wrong",
+    );
   });
 });

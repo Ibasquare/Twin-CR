@@ -18,8 +18,10 @@ import {
   applyEvent,
   describeRun,
   fetchRunState,
+  getAssistantToken,
   getAssistantUrl,
   sendMessage,
+  setAssistantToken,
   setAssistantUrl,
   stepLabel,
   stopAnswer,
@@ -111,6 +113,7 @@ export function GmAssistant() {
   const [run, setRun] = createSignal<RunState | null>(null);
   const [showSettings, setShowSettings] = createSignal(false);
   const [url, setUrl] = createSignal(getAssistantUrl());
+  const [token, setToken] = createSignal(getAssistantToken());
   let bottomRef!: HTMLDivElement;
   let inputRef!: HTMLTextAreaElement;
 
@@ -142,6 +145,7 @@ export function GmAssistant() {
 
   const saveUrl = () => {
     setAssistantUrl(url());
+    setAssistantToken(token());
     setUrl(getAssistantUrl());
     setShowSettings(false);
     void refreshRun();
@@ -176,26 +180,36 @@ export function GmAssistant() {
             class="px-2 py-0.5 rounded border border-pre-border text-sidebar-fg hover:text-fg"
             onClick={() => setShowSettings(!showSettings())}
           >
-            Service address
+            Service
           </button>
         </div>
       </div>
 
       <Show when={showSettings()}>
-        <div class="flex items-center gap-2 px-3 py-2 border-b border-pre-border bg-bg text-xs shrink-0">
+        <div class="px-3 py-2 border-b border-pre-border bg-bg text-xs shrink-0 space-y-1">
           <input
-            class="flex-1 bg-transparent outline-none border border-pre-border rounded px-2 py-1 text-fg"
+            class="w-full bg-transparent outline-none border border-pre-border rounded px-2 py-1 text-fg"
             value={url()}
             onInput={(event) => setUrl(event.currentTarget.value)}
             onKeyDown={(event) => event.key === "Enter" && saveUrl()}
-            placeholder="http://localhost:8095"
+            placeholder="Address: http://localhost:8095"
           />
-          <button
-            class="px-2 py-1 rounded bg-links text-white"
-            onClick={saveUrl}
-          >
-            Save
-          </button>
+          <div class="flex items-center gap-2">
+            <input
+              type="password"
+              class="flex-1 min-w-0 bg-transparent outline-none border border-pre-border rounded px-2 py-1 text-fg"
+              value={token()}
+              onInput={(event) => setToken(event.currentTarget.value)}
+              onKeyDown={(event) => event.key === "Enter" && saveUrl()}
+              placeholder="Access token"
+            />
+            <button
+              class="px-2 py-1 rounded bg-links text-white"
+              onClick={saveUrl}
+            >
+              Save
+            </button>
+          </div>
         </div>
       </Show>
 

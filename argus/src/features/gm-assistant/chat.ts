@@ -13,6 +13,7 @@ co-simulation of power systems.
 
 export const DEFAULT_ASSISTANT_URL = "http://localhost:8095";
 const URL_KEY = "gm_assistant_url";
+const TOKEN_KEY = "gm_assistant_token";
 
 export type AssistantEvent =
   | { type: "start"; conversation_id: string | null }
@@ -60,6 +61,24 @@ export function setAssistantUrl(url: string): void {
   const clean = url.trim().replace(/\/+$/, "");
   if (clean) localStorage.setItem(URL_KEY, clean);
   else localStorage.removeItem(URL_KEY);
+}
+
+/** The access token of the assistant service (the service prints where it keeps it). */
+export function getAssistantToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? "";
+}
+
+export function setAssistantToken(token: string): void {
+  const clean = token.trim();
+  if (clean) localStorage.setItem(TOKEN_KEY, clean);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+function headers(json: boolean): Record<string, string> {
+  return {
+    ...(json ? { "Content-Type": "application/json" } : {}),
+    Authorization: `Bearer ${getAssistantToken()}`,
+  };
 }
 
 /** Split a buffer of JSON lines into complete events and the unfinished rest. */
@@ -154,6 +173,7 @@ export function stepLabel(name: string): string {
 /** One line on the run for the panel header. */
 export function describeRun(run: RunState | null): string {
   if (!run) return "Service not reachable";
+  if (run.state === "unauthorized") return "Access token missing or wrong";
   if (run.state === "running") {
     return `Run in progress: ${Math.round(run.simulation_time_s ?? 0)} s of ${run.horizon_s ?? "?"} s`;
   }
@@ -173,7 +193,7 @@ export async function sendMessage(
 ): Promise<void> {
   const response = await fetch(`${getAssistantUrl()}/chat`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: headers(true),
     body: JSON.stringify({ message, conversation_id: conversationId }),
     signal,
   });
@@ -203,14 +223,17 @@ export async function stopAnswer(conversationId: string | null): Promise<void> {
   if (!conversationId) return;
   await fetch(`${getAssistantUrl()}/stop`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: headers(true),
     body: JSON.stringify({ conversation_id: conversationId }),
   }).catch(() => undefined);
 }
 
 export async function fetchRunState(): Promise<RunState | null> {
   try {
-    const response = await fetch(`${getAssistantUrl()}/run`);
+    const response = await fetch(`${getAssistantUrl()}/run`, {
+      headers: headers(false),
+    });
+    if (response.status === 401) return { state: "unauthorized" };
     return response.ok ? ((await response.json()) as RunState) : null;
   } catch {
     return null;
