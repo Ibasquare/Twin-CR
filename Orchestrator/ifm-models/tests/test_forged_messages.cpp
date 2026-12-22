@@ -314,7 +314,8 @@ TEST_F(Forged, RateTimesDurationMessagesAreSentAtFromPlusKOverRate) {
         double rate, delay, duration;
         uint64_t expected;
     };
-    for (const Case c : {Case{1, 0.25, 3.5, 4}, Case{7.5, 0.1, 2, 15}, Case{2000, 0, 0.5, 1000}}) {
+    // The end of the window is not in it: with 4 per second for 1 s, the message due at its end (exactly) is not sent
+    for (const Case c : {Case{1, 0.25, 3.5, 4}, Case{7.5, 0.1, 2, 15}, Case{2000, 0, 0.5, 1000}, Case{4, 0, 1, 4}}) {
         SCOPED_TRACE(c.rate);
         build(network(queue({{"max_backlog_seconds", 100.0}}), queue({{"max_backlog_seconds", 100.0}})));
         // A check that counts what crosses the node where the messages start
@@ -335,6 +336,19 @@ TEST_F(Forged, RateTimesDurationMessagesAreSentAtFromPlusKOverRate) {
         EXPECT_EQ(counter(check, "verified"), c.expected);
         EXPECT_TRUE(contingencies("RTU_1").empty());  // over: removed at its end
     }
+}
+
+// The window does not hold its end: the message due exactly then is not sent, even before the end removes the
+// contingency (the end and the message at the same time, in either order)
+TEST(ForgedWindow, TheMessageDueAtTheEndOfTheWindowIsNotSent) {
+    const ifm::FunctionContext context{1, 10.0};
+    const auto messages = ifm::ForgedMessages::fromJson(forged({{"rate", 4}, {"duration", 1.0}}), context);
+    ifm::MessageInjection::Message message;
+    for (int k = 0; k < 4; k++) {
+        EXPECT_EQ(messages->nextEmission(), 10.0 + k / 4.0) << k;
+        messages->take(message);
+    }
+    EXPECT_TRUE(std::isinf(messages->nextEmission()));
 }
 
 // --- Non-credible messages and a check ------------------------------------------------------------------------------
@@ -657,6 +671,15 @@ TEST_F(Forged, AFillerMessageIsNeverPublishedByANodeOnItsPath) {
     at(5.0);
     EXPECT_TRUE(received().empty());
     EXPECT_EQ(served("GW", "SCADA"), 30u);  // through GW: those held by the stall, then the others
+    // Held by GW itself, and released there
+    nodeCommand("GW", {{"delay_function", queue()}});
+    nodeCommand("GW", {{"delay_function", pattern("stall", {{"duration", 1.0}})}});
+    inject("RTU_1", forged({{"rate", 10}, {"duration", 0.5}}));
+    at(5.45);
+    EXPECT_EQ(graph_->getNodeState("GW").value("held_messages", 0), 5);
+    at(8.0);
+    EXPECT_TRUE(received().empty());
+    EXPECT_EQ(served("GW", "SCADA"), 35u);
 }
 
 // --- Only the elements that a forged message reaches see it ---------------------------------------------------------
@@ -936,15 +959,38 @@ TEST_F(Forged, AHeldMessageRejectedWhenItLeavesIsCountedRejected) {
 // After the window, the queue in its steady state goes back to it once what the forged messages left has drained: a
 // message that arrives before then waits behind them
 TEST_F(Forged, AQueueGoesBackToItsSteadyStateOnceTheForgedMessagesHaveDrained) {
-    build(network(queue({{"offered_messages_per_second", 20}, {"max_backlog_seconds", 5.0}})));
-    at(1.0);
+    const json steady = queue({{"offered_messages_per_second", 20}, {"max_backlog_seconds", 5.0}});
+    build(network(steady, steady));
+    const auto mode = [this] { return linkState("RTU_1", "GW").at("delay_function").at("mode").get<std::string>(); };
+    traffic(1.0, 3.0);
+    at(3.0);
+    ASSERT_EQ(mode(), "steady_state");
+    received();
+    // 300 filler messages from 3.0, 100 per second served in A: A works until about 6.0
     inject("RTU_1", forged({{"rate", 300}, {"duration", 1.0}}));
-    at(3.05);  // the last forged message is sent at 1.9967: simulated until 2.9967; 3 s of work from 1.0
+    at(5.05);  // the last forged message is sent at 3.9967: simulated until 4.9967, then until A has drained
     send("RTU_1", "R", 1.0);
+    at(5.06);
+    EXPECT_EQ(mode(), "simulated");
     at(10.0);
-    const auto got = received();
+    auto got = received();
     ASSERT_EQ(got.size(), 1u);
     EXPECT_GT(got[0].time_received - got[0].time_sent, 0.9);  // behind about 0.95 s of forged messages in A
+    // Drained: in its steady state again, with the delay of its load
+    traffic(10.0, 11.0);
+    at(12.0);
+    EXPECT_EQ(mode(), "steady_state");
+    got = received();
+    ASSERT_FALSE(got.empty());
+    EXPECT_LT(got.back().time_received - got.back().time_sent, 0.1);
+}
+
+// A "clear" in the list ends what comes before it in the list too: only what follows it counts towards the bound
+TEST_F(Forged, AClearInTheListGivesBackTheRoomOfTheContingenciesBeforeIt) {
+    at(1.0);
+    nodeCommand("RTU_1", {{"corruption_functions", json::array({forged({{"rate", 15000}}), pattern("clear"), forged({{"rate", 15000}})})}});
+    ASSERT_EQ(contingencies("RTU_1").size(), 1u);
+    EXPECT_EQ(contingency("RTU_1").at("rate"), 15000.0);
 }
 
 // Read back later than the dump: the messages due in between are sent at once, at the time of the restore

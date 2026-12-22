@@ -195,8 +195,8 @@ class NetworkGraph {
          * contingency (and message_mark::kFiller for a filler message), as the message in progress
          * (message_mark::PathScope): the elements of the path from its first node (propagate() with kInjected), the end
          * of the path (pathEnded()), and its delivery at its time_received unless an element loses or holds it or it is
-         * a filler message. What became of it is told to 'sender' when its path ends now; a held message carries the
-         * identity of 'sender'. The fields of 'message' are moved; 'path' is lent to a filler message and given back.
+         * a filler message. What became of it is told to 'sender' (found by its identity on the node) when its path
+         * ends; a held message carries the identity of 'sender'. The fields of 'message' are moved; 'path' is lent to a filler message and given back.
          */
         void inject(ifm::MessageInjection& sender, ifm::MessageInjection::Message& message, std::vector<graaf::vertex_id_t>& path, double now);
 
@@ -401,8 +401,7 @@ class NetworkGraph {
             }
             for (graaf::vertex_id_t i = 0; i < graph_fast_node_accesser_.size(); i++) graph_fast_node_accesser_[i]->setGraph(this, i, i, false);
             for (auto& [key, link] : graph_fast_link_accesser_) link->setGraph(this, key.first, key.second, true);
-            // Orchestrator callbacks are not part of the dump; the nodes, new, give their rates again (injectedRateKept)
-            injected_rate_ = 0.0;
+            // Orchestrator callbacks are not part of the dump
             rescheduleAvailabilityProcesses();
         }
 
@@ -435,11 +434,12 @@ class NetworkGraph {
         template <class T>
         void carryOnInjectedFrom(T& info, size_t hop, bool link, uint64_t injection);
 
-        double injected_rate_ = 0.0;  // injectedRateKept(): the sum of the rates the nodes keep (not dumped)
-        // The injected message in progress: the contingency that sends it now (null for a held message that goes on),
-        // the identity of its contingency, and the times its elements are told (reaches())
+        // injectedRate(): the sum of the rates the nodes keep (not dumped; a graph read from a dump is a new one, and
+        // its nodes give their rates again)
+        double injected_rate_ = 0.0;
+        // The injected message in progress: the identity of its contingency (MessageInjection::identity), which its
+        // outcome is credited to, and the times its elements are told (reaches())
         struct Injecting {
-            ifm::MessageInjection* sender = nullptr;
             uint64_t identity = 0;
             double now = 0.0;
         };

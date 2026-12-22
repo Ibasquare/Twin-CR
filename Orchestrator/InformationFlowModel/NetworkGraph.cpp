@@ -546,7 +546,7 @@ void NetworkGraph::injectAs(T& info, uint8_t mark, double now) {
 
 void NetworkGraph::inject(ifm::MessageInjection& sender, ifm::MessageInjection::Message& message, std::vector<graaf::vertex_id_t>& path, double now) {
     const Injecting outer = injecting_;
-    injecting_ = {&sender, sender.identity(), now};
+    injecting_ = {sender.identity(), now};
     uint8_t mark = sender.mark();
     if (message.filler) mark |= message_mark::kFiller;
     static const std::string none;
@@ -580,7 +580,7 @@ void NetworkGraph::carryOnInjectedFrom(T& info, size_t hop, bool link, uint64_t 
         return;
     }
     const Injecting outer = injecting_;
-    injecting_ = {nullptr, injection, Orchestrator::get().getCurrentTime()};
+    injecting_ = {injection, Orchestrator::get().getCurrentTime()};
     const bool lost = link ? propagate<From::kAfterLink, true>(info, hop) : propagate<From::kAfterNode, true>(info, hop);
     const bool filler = message_mark::current() & message_mark::kFiller;  // never delivered
     pathEnded(info, lost);
@@ -605,13 +605,12 @@ void NetworkGraph::injectedPathEnded(const InformationReceived& info, uint8_t ma
     const Outcome outcome = !lost ? Outcome::kReached
                             : ((mark & message_mark::kLost) && !(mark & message_mark::kLostInReset)) ? Outcome::kRejected
                                                                                                        : Outcome::kLost;
-    if (injecting_.sender) injecting_.sender->ended(outcome);  // sent now: its contingency is the one that sends it
-    else getNode(info.path.front()).injectedMessageEnded(injecting_.identity, outcome);
+    getNode(info.path.front()).injectedMessageEnded(injecting_.identity, outcome);
 }
 
 void NetworkGraph::injectedHeldEnded(const InformationReceived& info, uint64_t injection) {
     const Injecting outer = injecting_;
-    injecting_ = {nullptr, injection, Orchestrator::get().getCurrentTime()};
+    injecting_ = {injection, Orchestrator::get().getCurrentTime()};
     pathEnded(info, true);
     injecting_ = outer;
 }

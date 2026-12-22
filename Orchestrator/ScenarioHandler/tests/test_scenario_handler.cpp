@@ -475,6 +475,20 @@ TEST(ScenarioFile, TheTotalRateOfTheForgedMessagesIsBoundedAtLoad) {
                                     forged(26, "substation_3", 20000, 10)})), "");
 }
 
+// The contingencies of the cyber configuration file are in force at load: they count until the end of their window
+TEST(ScenarioFile, TheForgedMessagesInForceAtLoadCountUntilTheirEnd) {
+    json network = smallNetwork();
+    network["nodes_characteristics"] = json::array({{{"node", "substation_1"}, {"corruption_functions", json::array({{
+        {"type", "pattern"}, {"pattern", "forged_messages"}, {"destination", "SCADA"}, {"rate", 15000}, {"duration", 5}}})}}});
+    const auto forged = [](double t) {
+        return "{\"t_start\": " + std::to_string(t) + R"(, "command": "change_network_characteristics", "nodes": ["substation_3"], "links": [],
+            "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 20000, "duration": 1}]})";
+    };
+    const std::string refusal = refusalAtLoad(fileOf({forged(3)}), network);
+    EXPECT_TRUE(contains(refusal, "would total 35000 messages per second")) << refusal;
+    EXPECT_EQ(refusalAtLoad(fileOf({forged(10)}), network), "");
+}
+
 TEST(ScenarioFile, AnElementThatDoesNotExistIsRefusedAtLoad) {
     EXPECT_EQ(refusalAtLoad(fileOf({kValidCommand,
                   R"({"t_start": 500, "command": "change_network_characteristics", "nodes": ["ARP_1", "ARP_7"], "links": [],
