@@ -130,7 +130,27 @@ function lossProcesses(state: Json, into: Json[]): void {
   for (const member of objectsOf(state.functions)) lossProcesses(member, into);
 }
 
+/**
+ * Forged messages that the node sends: where to, how many per second, their credibility, filler or listed messages,
+ * then those sent and, among those whose path ended, those that reached the destination, were rejected or were lost
+ * (a part of 0 is not named).
+ */
+function forgedDetail(entry: Json): string {
+  const count = (value: unknown) => (numberOf(value) ?? 0).toLocaleString("en-US");
+  const credibility = entry.credibility === "non_credible" ? "non-credible" : String(entry.credibility);
+  const listed = numberOf(entry.messages) ?? 0;
+  const kind = listed > 0 ? `${count(listed)} listed message${listed === 1 ? "" : "s"}` : "filler messages";
+  const parts = [
+    `${count(entry.sent)} sent`,
+    ...([["reached_destination", "reached the destination"], ["rejected", "rejected"], ["lost", "lost"]] as const)
+      .filter(([key]) => (numberOf(entry[key]) ?? 0) > 0)
+      .map(([key, words]) => `${count(entry[key])} ${words}`),
+  ];
+  return `to ${String(entry.destination)}, ${count(entry.rate)} per s, ${credibility}, ${kind}: ${parts.join(", ")}`;
+}
+
 function integrityDetail(entry: Json): string {
+  if (entry.pattern === "forged_messages") return forgedDetail(entry);
   const changed = numberOf(entry.corrupted) ?? 0;
   return `${String(entry.effect)}, ${changed.toLocaleString("en-US")} values changed`;
 }

@@ -483,3 +483,56 @@ describe("backup path of an element", () => {
     expect(markOf({ available: true, backup: { ...backup, carrying: false } }, TIME)).toBe("none");
   });
 });
+
+describe("forged messages in the state of a node", () => {
+  // The entry of the state as the model gives it: the pattern, then the state of its function
+  const FORGED = {
+    pattern: "forged_messages", type: "forged_messages", destination: "SCADA", rate: 2000, credibility: "non_credible",
+    from: 2020.0, to: 2050.0, messages: 0, sent: 10000, reached_destination: 0, rejected: 9000, lost: 400,
+  };
+  const forged = (entry: Record<string, unknown>): ElementState => ({ available: true, integrity_contingencies: [entry] });
+  const inForce = (state: ElementState) => stateLines({ time: TIME, state }).filter((l) => l.label === "In force");
+
+  it("says where the messages go, how many per second, their credibility and what became of them", () => {
+    expect(inForce(forged(FORGED))).toEqual([{
+      label: "In force",
+      value: "forged_messages (to SCADA, 2,000 per s, non-credible, filler messages: 10,000 sent, 9,000 rejected, 400 lost), ends in 25 s",
+      alert: true,
+    }]);
+  });
+
+  it("names no part of 0, and only the messages sent when none has ended its path", () => {
+    const credible = { ...FORGED, credibility: "credible", rejected: 0, lost: 0, reached_destination: 9500 };
+    expect(inForce(forged(credible))[0].value).toBe(
+      "forged_messages (to SCADA, 2,000 per s, credible, filler messages: 10,000 sent, 9,500 reached the destination), ends in 25 s",
+    );
+    const fresh = { ...FORGED, sent: 0, rejected: 0, lost: 0, reached_destination: 0 };
+    expect(inForce(forged(fresh))[0].value).toBe("forged_messages (to SCADA, 2,000 per s, non-credible, filler messages: 0 sent), ends in 25 s");
+  });
+
+  it("names the three parts in one order, a rate below one, listed messages, and no end", () => {
+    const all = { ...FORGED, rate: 0.5, messages: 1, sent: 6, reached_destination: 1, rejected: 2, lost: 3 };
+    delete (all as Record<string, unknown>).to;
+    expect(inForce(forged(all))[0].value).toBe(
+      "forged_messages (to SCADA, 0.5 per s, non-credible, 1 listed message: 6 sent, 1 reached the destination, 2 rejected, 3 lost), no end",
+    );
+    expect(inForce(forged({ ...all, messages: 3 }))[0].value).toContain("3 listed messages: 6 sent");
+  });
+
+  it("schedules one that has not started, and marks the node while it is in force", () => {
+    const later = { ...FORGED, from: TIME + 5, sent: 0, rejected: 0, lost: 0 };
+    expect(stateLines({ time: TIME, state: forged(later) }).filter((l) => l.label === "Scheduled")).toEqual([
+      { label: "Scheduled", value: "forged_messages (to SCADA, 2,000 per s, non-credible, filler messages: 0 sent), starts in 5.0 s" },
+    ]);
+    expect(markOf(forged(later), TIME)).toBe("none");
+    expect(markOf(forged(FORGED), TIME)).toBe("contingency");
+  });
+
+  it("leaves the line of an integrity function as it was next to it", () => {
+    const both: ElementState = { available: true, integrity_contingencies: [FALSIFIED_LINK.integrity_contingencies![0], FORGED] };
+    expect(inForce(both).map((l) => l.value)).toEqual([
+      "falsified_values (bias, 4 values changed), no end",
+      "forged_messages (to SCADA, 2,000 per s, non-credible, filler messages: 10,000 sent, 9,000 rejected, 400 lost), ends in 25 s",
+    ]);
+  });
+});
