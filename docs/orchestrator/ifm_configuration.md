@@ -1289,33 +1289,49 @@ message held by a stalled queue therefore counts as not received until it is del
 sent nothing in the window says so. Clicking a line opens the card of the node.
 
 The panel also reads what the model says became of the non-credible messages (`get_integrity_record`, section 5.2) and
-splits two parts of each bar and of its line. What is missing is split into **rejected**, in blue (rejected by an
-integrity check, or lost in the reset of a session), and **lost** (the rest: the empty room above the bar, or the pale
-bar when nothing arrived; in red in the line). What arrived changed is split into **changed non-credible**, in magenta
-(delivered as non-credible), and **changed credible**, in violet (the rest). From its foot, a bar shows the messages
-received as sent, changed credible, changed non-credible, rejected, then lost, each part apart from the next by a gap
-of one pixel and one pixel high at least, the rejected part reaching the top of the bar when nothing was lost (on a
-bar of a few pixels the changed parts touch, and a changed part of one pixel is the non-credible one); the line names
-the parts in that order, with their shares: received, rejected and lost of the messages sent, the two changed parts of
-the messages received, each rounded on its own (`80 % received, delay up to 0.05 s, 15 % rejected at ARP_1, 5.0 %
-lost`). A part of 0 is neither drawn nor named. The line also says how many non-credible values a check flagged
-invalid, the element that rejected the most messages with the number of the others ("rejected at ARP_1 and 2 others";
-"and others" when the model counted some under `(other elements)`), and the forged messages, apart, when there are any
-(`forged: 3 delivered, 2 rejected`). The sent, received and changed counts come from the database; the rejected,
-non-credible, flagged and forged counts from the model. The two are counted independently and at slightly different
-instants, so the model's counts are held to the database's, second by second: no more rejected than missing, no more
-non-credible than changed, no more flagged than non-credible; what the model counts beyond is not shown.
+splits two parts of each bar and of its line. What the database did not show received is split into **rejected**, in
+blue, and **missing**. Rejected counts the non-credible messages that the model lost at an element, whether an
+integrity check with `"drop"` or another function of that element lost them (a drop function, an element out of
+service), and the messages lost in the reset of a session that a check ended, credible or not. Missing is the rest:
+not received when the panel read the database and not known to the model as rejected, that is lost on the way or still
+held (a message held by a stalled queue counts as missing until it is delivered); it is the empty room above the bar,
+the pale bar when nothing arrived, and red in the line. What arrived changed is split into **changed non-credible**,
+in magenta (delivered as non-credible), and **changed credible**, in violet (the rest). From its foot, a bar shows the
+messages received as sent, changed credible, changed non-credible, rejected, then missing. A part of 0 is not drawn.
+The rejected part sits on the part received, one pixel apart, and reaches the top of the bar when nothing else is
+missing; otherwise it leaves at least one empty pixel above it, and the part received gives up the pixels this needs.
+The two changed parts follow the rules of the changed part above: on a bar of three pixels or less the changed part,
+one pixel high, touches the rest of the bar; a changed part of two pixels holds the two changed parts, one pixel each,
+touching; a changed part of one pixel shows the non-credible part only; from three pixels the two are one pixel apart.
+The line names the parts in the order of the bar, with their shares: received, rejected and missing of the messages
+sent, the two changed parts of the messages received, each rounded on its own (`80 % received, delay up to 0.05 s, 15
+% rejected at ARP_1, 5.0 % missing`); a part of 0 is not named. In the line each part has the hue of its part of the
+bar, a shade darker on the light themes and lighter on the dark ones, so that it reads at 4.5:1 or more. The line also
+says how many non-credible values a check flagged invalid, the element that lost the most of the rejected messages
+with the number of the others ("rejected at ARP_1 and 2 others"; "and others" when the model counted some under
+`(other elements)`), and the forged messages, apart, when there are any (`forged: 3 delivered, 2 rejected`). The sent,
+received and changed counts come from the database; the rejected, non-credible, flagged and forged counts from the
+model. The two are counted independently and at slightly different instants, so the model's counts of rejected,
+non-credible and flagged messages are held to the database's, second by second: no more rejected than missing in that
+second, no more non-credible than changed, no more flagged than non-credible; over the line, rejected and missing
+together are what the window misses (a message received in one second that the table of sent messages does not hold
+makes up for one missing in another), rejected being cut last. What the model counts beyond is not shown, and the
+element is then not named, since the record does not say in which seconds each element lost its messages. The forged
+counts are shown as the model gives them, over the seconds the line sums up.
 
 The record is asked for the seconds the line sums up: from the first second of the window to the last one before the
 two seconds left out, both included; the bars of those two seconds are not split. The split is shown only when the
-record answers for every one of those seconds: the record covers them from the first one (above its last second the
-model recorded nothing, and those seconds count as 0), or it covers none of them while the model is less than 120 s
-ahead of the window. A record that does not cover the first seconds of the window (the model keeps 120 s of emission
-and is that far ahead of the database) is not used. A pair that the record does not give holds nothing, unless the
-record left pairs out (`overflow` or `omitted` above 0): such a pair is shown without the split. Without a record (an
-orchestrator that does not know the command, a refusal, no answer within 2 s) the panel shows the database alone, with
-the share received in red when messages are missing and the changed values in violet. The record is read through the
-Game Master: the split exists in Game Master mode only, like the panel.
+record answers for every one of those seconds: the record covers them from the first one to at most the last one
+(above its last second the model recorded nothing, and those seconds count as 0), or it covers none of them while the
+latest whole second of the model is at most 119 s after the last second of the window. A record that does not cover
+the first seconds of the window (the model keeps 120 s of emission and is that far ahead of the database) is not used.
+A pair that the record does not give holds nothing, unless the record left pairs out (`overflow` or `omitted` above
+0): such a pair is shown without the split, its changed values in violet and named "changed" as without a record,
+which the legend says too ("value changed"). Without a record (an orchestrator that does not know the command, a
+refusal, an answer that is not a record, no answer within 2 s) the panel shows the database alone, with the share
+received in red when messages are missing and the changed values in violet; after such a failure the record is not
+asked for 30 s, and the readings are shown at once, without the split. The record is read through the Game Master: the
+split exists in Game Master mode only, like the panel.
 
 The panel is read every five seconds while it is open, from the database of the session, on the `/ifl-received` route
 of the Game Master back end (`{"sources": [...], "span": 60}`, at most 20 names, a span between 10 and 120 s). The
@@ -1324,7 +1340,7 @@ destination, its identifier and its time of emission, in one query bounded to th
 When one request does not hold the nodes on screen, the list scrolls through all of them and the viewer asks for those
 in view, again as the list moves. A second the database did not record shows as empty. Commands are not in this
 comparison. The record of the model is then read on the `/ifl-integrity-record` route (`{"sources": [...], "from":
-734, "to": 746}`, at most 20 names), which sends `get_integrity_record` to the orchestrator on the Game Master topic
+734, "to": 746}`, 1 to 20 names), which sends `get_integrity_record` to the orchestrator on the Game Master topic
 and answers with its reply, or with its refusal.
 
 The diagram is laid out by the back end and drawn by the viewer so that a network of several thousand nodes stays
