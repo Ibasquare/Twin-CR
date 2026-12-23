@@ -972,7 +972,7 @@
       "required": ["type", "pattern", "destination", "rate"],
       "additionalProperties": false,
       "examples": [
-        {"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 2000, "duration": 30},
+        {"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 200, "duration": 30},
         {"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 1, "credibility": "credible", "duration": 20,
          "messages": [{"id": "NETWORK_B1_U_value", "topic": "substation_1", "value": 0.0, "validity": "good"}]}
       ]
