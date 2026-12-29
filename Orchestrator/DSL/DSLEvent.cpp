@@ -104,13 +104,26 @@ bool holdStaggeredChange(const std::vector<nlohmann::json>& payloads) {
     return false;
 }
 
-/** Whether one of the commands is a change of the network with the stagger of the element's change, that names the element. */
+/** Whether the command gives its elements these functions, and no other. */
+bool givesFunctions(const nlohmann::json& payload, const nlohmann::json& functions) {
+    for (const char* key : {"delay_function", "drop_function", "corruption_functions", "backup"}) {
+        if (payload.contains(key) != functions.contains(key)) return false;
+        if (payload.contains(key) && payload.at(key) != functions.at(key)) return false;
+    }
+    return true;
+}
+
+/**
+ * Whether one of the commands is the change of the network that passed the element over: it has the stagger and the
+ * functions of that change, and names the element.
+ */
 bool holdStaggeredChangeOf(const std::vector<nlohmann::json>& payloads, const PassedOverElement& passed) {
     for (auto& payload : payloads) {
         if (payload.value("command", std::string()) != "change_network_characteristics" || !payload.contains("stagger")) continue;
         if (!payload.at("stagger").is_number() || payload.at("stagger").get<double>() != passed.stagger) continue;
         if (passed.is_link) {
             if (!payload.contains("links")) continue;
+        if (!givesFunctions(payload, passed.functions)) continue;
             for (auto& link : payload.at("links")) {
                 if (link.value("from", std::string()) == passed.name && link.value("to", std::string()) == passed.destination) return true;
             }

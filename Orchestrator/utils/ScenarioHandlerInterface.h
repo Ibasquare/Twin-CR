@@ -27,6 +27,7 @@ struct PassedOverElement {
     bool is_link = false;
     std::string name;          // the node, or the origin of the link
     std::string destination;   // of the link
+    nlohmann::json functions;  // what the change gives its elements, under the keys of the command
     std::string refusal;       // what the model answered
     std::string text;          // the whole of it, as a sentence
 };

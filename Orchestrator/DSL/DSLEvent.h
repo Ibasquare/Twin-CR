@@ -71,8 +71,8 @@ class DSLEvent : public std::enable_shared_from_this<DSLEvent> {
 
         /**
          * Whether the event sent the staggered change that passed this element over: it sent a change of the network
-         * at the instant that change started, with that stagger and with the element. No event does unless it holds
-         * commands.
+         * at the instant that change started, with that stagger, with the same functions and with the element. No
+         * event does unless it holds commands.
          */
         virtual bool sentStaggeredChangeOf(const PassedOverElement&) const { return false; }
         void reportPassedOver(const PassedOverElement& passed) { passed_over_.push_back(passed.text); }

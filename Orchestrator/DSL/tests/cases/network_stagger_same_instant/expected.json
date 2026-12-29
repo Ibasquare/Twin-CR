@@ -1,0 +1,193 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 2,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 5
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 2,
+          "pattern": "packet_loss",
+          "rate": 0.2,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 5
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "drop_function": {
+          "duration": 2,
+          "pattern": "packet_loss",
+          "rate": 0.2,
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 6
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 2,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 6
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 2,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 7
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "duration": 2,
+          "extra_delay": 0.3,
+          "pattern": "latency",
+          "type": "pattern"
+        },
+        "links": [
+          {
+            "from": "substation_3",
+            "to": "ARP_2"
+          },
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": [],
+        "stagger": 7
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "delay_function": {
+          "delay": 0.1,
+          "type": "fixed"
+        },
+        "links": [
+          {
+            "from": "substation_4",
+            "to": "ARP_2"
+          }
+        ],
+        "nodes": []
+      },
+      "t": 4.0
+    }
+  ],
+  "passed_over": [
+    "The link from substation_4 to ARP_2 did not get the staggered change at 7 s: Pattern 'latency' needs an element with a \"queue\" delay function",
+    "The link from substation_4 to ARP_2 did not get the staggered change at 8 s: Pattern 'latency' needs an element with a \"queue\" delay function",
+    "The link from substation_4 to ARP_2 did not get the staggered change at 9 s: Pattern 'latency' needs an element with a \"queue\" delay function",
+    "The link from substation_4 to ARP_2 did not get the staggered change at 9 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+  ],
+  "passed_over_reported_by": {
+    "stagger 5 seconds tagged \"run/delay_first\"": [
+      "The link from substation_4 to ARP_2 did not get the staggered change at 7 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+    ],
+    "stagger 6 seconds tagged \"run/delay_second\"": [
+      "The link from substation_4 to ARP_2 did not get the staggered change at 8 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+    ],
+    "tagged \"run/twin_a\"": [
+      "The link from substation_4 to ARP_2 did not get the staggered change at 9 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+    ],
+    "tagged \"run/twin_b\"": [
+      "The link from substation_4 to ARP_2 did not get the staggered change at 9 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+    ]
+  },
+  "statuses": {
+    "stagger 5 seconds tagged \"run/delay_first\"": "completed",
+    "stagger 5 seconds tagged \"run/drop_second\"": "completed",
+    "stagger 6 seconds tagged \"run/delay_second\"": "completed",
+    "stagger 6 seconds tagged \"run/drop_first\"": "completed",
+    "tagged \"run/twin_a\"": "completed",
+    "tagged \"run/twin_b\"": "completed"
+  }
+}

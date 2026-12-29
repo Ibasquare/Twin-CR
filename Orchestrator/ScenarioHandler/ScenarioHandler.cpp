@@ -828,6 +828,7 @@ void ScenarioHandler::changeOrPassOver(const scenario_file::Element& element, co
         passed.is_link = element.is_link;
         passed.name = element.name;
         passed.destination = element.destination;
+        passed.functions = functions;
         passed.refusal = e.what();
         passed.text = fmt::format("{} did not get the staggered change at {} s: {}",
                                   element.is_link ? fmt::format("The link from {} to {}", element.name, element.destination)

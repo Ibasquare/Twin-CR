@@ -825,10 +825,12 @@ void DSLEngine::reportPassedOverElements() {
     // refuses then is passed over by the handler, which cannot answer anyone: the event that sent the change says it.
     for (auto& passed : scenario_handler_.passedOverByStaggeredChanges(passed_over_reported_)) {
         passed_over_reported_++;
-        // The event that sent, at the instant the change started, a change with that stagger on that element. A
-        // change that no statement sent (a command of another source) is reported by no event.
+        // The event that sent, at the instant the change started, a change with that stagger and those functions on
+        // that element. A change that no statement sent (a command of another source) is reported by no event.
         for (auto& [id, event] : events_) {
             if (!event->sentStaggeredChangeOf(passed)) continue;
+            // Two statements that sent the same change each have an element passed over: one report for each
+            if (std::ranges::find(event->getPassedOver(), passed.text) != event->getPassedOver().end()) continue;
             event->reportPassedOver(passed);
             spdlog::error("DSL event {}: {} (statement: {})", id, passed.text, event->getDslText());
             break;
