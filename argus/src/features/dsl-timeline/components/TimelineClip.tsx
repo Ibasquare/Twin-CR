@@ -16,7 +16,7 @@ import {
   type TimelineEvent,
   type LaidEvent,
 } from "../types";
-import { fmtTime } from "../utils";
+import { clipLabel, fmtTime } from "../utils";
 
 export function TimelineClip(props: {
   ev: TimelineEvent;
@@ -142,7 +142,7 @@ export function TimelineClip(props: {
             </span>
           </div>
           <div class="font-sans text-[9px] truncate text-[var(--fg)] font-medium mt-[1px]">
-            {props.ev.action}
+            {clipLabel(props.ev)}
           </div>
         </Show>
 
@@ -161,7 +161,7 @@ export function TimelineClip(props: {
             </span>
           </div>
           <div class="font-sans text-[10px] leading-tight text-[var(--fg)] font-medium line-clamp-2">
-            {props.ev.action}
+            {clipLabel(props.ev)}
           </div>
           <div class="text-[8px] font-mono opacity-50 mt-1 truncate text-[var(--fg)]">
             ID: {props.ev.id.substring(0, 8)}
@@ -183,7 +183,7 @@ export function TimelineClip(props: {
             </span>
           </div>
           <div class="font-sans text-[11px] leading-snug text-[var(--fg)] font-medium line-clamp-3 mb-1.5">
-            {props.ev.action}
+            {clipLabel(props.ev)}
           </div>
           <div class="flex flex-col gap-0.5 text-[9px] font-mono opacity-60 mt-auto text-[var(--fg)]">
             <span class="truncate">Source: {props.ev.source || "N/A"}</span>

@@ -6,9 +6,11 @@ This file is part of Twin-CR, a platform for real-time cyber-physical
 co-simulation of power systems.
 */
 
+import { For } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClipInspector } from "@/features/dsl-timeline/components/ClipInspector";
+import { TimelineClip } from "@/features/dsl-timeline/components/TimelineClip";
 import { TimelineProvider, useTimeline } from "@/features/dsl-timeline/context/TimelineContext";
 import type { DslEvent } from "@/features/dsl-timeline/types";
 import type { DslClientService } from "@/services/dsl/service";
@@ -82,6 +84,9 @@ describe("a JSON command that the model refused, in the timeline", () => {
       () => (
         <TimelineProvider>
           <Probe />
+          <For each={timeline.events()}>
+            {(ev) => <TimelineClip ev={ev} layout={{ ...ev, t1: 0, t2: 20, track: 0 } as never} trackHeight={40} />}
+          </For>
           <ClipInspector />
         </TimelineProvider>
       ),
@@ -111,6 +116,20 @@ describe("a JSON command that the model refused, in the timeline", () => {
     expect(root.querySelector('button[title^="Edit"]')).toBeNull();
   });
 
+  it("shows the reason before the rest of the inspector", async () => {
+    await show([wholeRefused], 7);
+    const timing = [...root.querySelectorAll("span")].find((span) => span.textContent?.trim() === "Timing")!;
+    expect(byTestId("clip-refusal")!.compareDocumentPosition(timing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("has a clip that names it, not the start of its JSON", async () => {
+    await show([wholeRefused, statement], 9);
+    const clips = [...root.querySelectorAll(".timeline-clip")].map((clip) => clip.textContent);
+    expect(clips[0]).toContain("JSON Command");
+    expect(clips[0]).not.toContain("{");
+    expect(clips[1]).toContain(statement.describe);
+  });
+
   it("shows the elements that its stagger passed over", async () => {
     await show([staggered], 8);
     expect(byTestId("clip-passed-over")?.textContent).toBe(`Applied, except:${staggered.passed_over![0]}`);
@@ -127,7 +146,6 @@ describe("a JSON command that the model refused, in the timeline", () => {
   it("leaves a DSL statement as it was", async () => {
     await show([wholeRefused, statement], 9);
     expect(root.textContent).toContain("DSL Command");
-    expect(root.textContent).not.toContain("JSON Command");
     expect(byTestId("clip-refusal")).toBeNull();
   });
 });
