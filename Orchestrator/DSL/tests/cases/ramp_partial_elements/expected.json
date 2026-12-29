@@ -1,0 +1,51 @@
+{
+  "applied": [
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 100.0
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 150.0
+      },
+      "t": 3.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 200.0
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 250.0
+      },
+      "t": 5.0
+    }
+  ],
+  "refusals": {
+    "load [\"11_1\", \"12_1\"]": "the simulator refuses \"iidm_id\":\"12_1\",\"value\":275.0 (the ramp stops at 5 s; that last step reached 1 of its 2 elements)"
+  },
+  "replayed": [
+    "at [2 seconds, 4 seconds] with law linear, set load \"11_1\" input \"P\" to 200; // reached at t=4: 11_1=200 (+100.00%); stopped: the simulator refuses \"iidm_id\":\"12_1\",\"value\":275.0 (the ramp stops at 5 s; that last step reached 1 of its 2 elements)",
+    "// nothing applied: at [3 seconds, 20 seconds] with law linear, set load [] input \"P\" from 200 to 240;"
+  ],
+  "statuses": {
+    "load [\"11_1\", \"12_1\"]": "interrupted",
+    "load []": "ongoing"
+  }
+}

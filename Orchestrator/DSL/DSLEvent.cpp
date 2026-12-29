@@ -204,6 +204,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
     double fraction = duration > 0 ? (t - parameters_.interval_start) / duration : 1.0;
 
     size_t stepped = 0;  // elements that got the step of this tick
+    std::vector<RampTarget*> started;  // elements that read their starting value at this tick
     try {
     switch (parameters_.kind) {
         case RampKind::Multiplier:
@@ -230,6 +231,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
                     if (current) {
                         target.from_value = *current;
                         target.start_resolved = true;
+                        started.push_back(&target);
                     } else if (t < parameters_.interval_end) {
                         continue;
                     } else {
@@ -238,6 +240,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
                         spdlog::warn("Ramp {} never read {}, so {} goes straight to its final value {}", id_, target.start_output_id, target.target.id, target.to_value);
                         target.from_value = target.to_value;
                         target.start_resolved = true;
+                        started.push_back(&target);
                     }
                 }
                 double value = target.from_value + fraction * (target.to_value - target.from_value);
@@ -249,7 +252,8 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
     }
     } catch (const std::exception& e) {
         // As for an action that comes due: a step that cannot be applied stops the ramp where it is, with the reason,
-        // and the simulation goes on
+        // and the simulation goes on. An element that started at this very step has no whole step behind it.
+        for (auto* target : started) target->start_resolved = false;
         refusal_ = stepped == 0 ? fmt::format("{} (the ramp stops at {} s)", e.what(), now)
                                 : fmt::format("{} (the ramp stops at {} s; that last step reached {} of its {} elements)", e.what(), now, stepped, targets_.size());
         spdlog::error("DSL ramp {} cannot go on: {} (statement: {})", id_, refusal_, dsl_text_);
@@ -288,6 +292,9 @@ std::string RampEvent::describeInterval(double end_time) const {
     const std::string interval = fmt::format("at [{} seconds, {} seconds] with law {}, ",
                                              parameters_.interval_start, actual_end, rampLawToString(parameters_.law));
     std::string line;
+    if (targets_.empty() && actual_end < parameters_.interval_end) {
+        return "// nothing applied: " + describe();  // a cluster that matches no element
+    }
     if (actual_end >= parameters_.interval_end) {
         line = interval + dsl_text_;
         if (tag_) line += fmt::format(" tagged \"{}\"", *tag_);
@@ -326,6 +333,7 @@ std::string RampEvent::describeInterval(double end_time) const {
             break;
         case RampKind::Value:
             for (auto& target : targets_) {
+                if (!target.start_resolved) continue;  // it has applied nothing
                 double reached = target.from_value + fraction * (target.to_value - target.from_value);
                 double percent = target.from_value != 0.0 ? (reached - target.from_value) / target.from_value * 100.0 : 0.0;
                 line += fmt::format(" {}={:.6g} ({:+.2f}%)", target.target.id, reached, percent);
