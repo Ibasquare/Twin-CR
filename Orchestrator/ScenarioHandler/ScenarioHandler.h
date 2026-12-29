@@ -66,11 +66,11 @@ class ScenarioHandler : public ScenarioHandlerInterface {
 
         /**
          * The changes of the network that were accepted when they arrived and that the model refused when they were
-         * applied, each as a sentence with the refusal: a command sent for a later time, or one that arrives while
+         * applied, each with the command and the refusal: a command sent for a later time, or one that arrives while
          * the simulation runs, is applied by the simulation thread, when nobody waits for an answer. Such a change
          * is not applied, on any of its elements, and the simulation goes on; this list and the log hold it.
          */
-        std::vector<std::string> changesNotApplied();
+        std::vector<ChangeNotApplied> changesNotApplied(size_t from = 0) override;
 
         std::vector<std::string> listNodes() override {
             return information_flow_model_.listNodes();
@@ -124,6 +124,7 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         struct StaggeredChange {
             std::vector<scenario_file::Element> elements;
             std::shared_ptr<const nlohmann::json> functions;
+            std::shared_ptr<const nlohmann::json> command;  // as received, for the report of an element passed over
             double t_start = 0;
             double stagger = 0;
             size_t applied = 0;  // elements that got the change, those of before the start of the session included
@@ -139,15 +140,17 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          * A change without a stagger that the simulation thread applies after the command was answered: at the time
          * of the command, or at once for a command that arrived while the simulation runs. The model checks the
          * functions again on every element, then applies them. If it refuses, no element is changed and the refusal
-         * is kept (changesNotApplied).
+         * is kept with 'command', the command as it was received (changesNotApplied).
          */
-        void applyAnsweredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double received_at);
+        void applyAnsweredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions,
+                                 const std::shared_ptr<const nlohmann::json>& command, double received_at);
 
         /**
          * One element of a staggered change gets the functions when nobody waits for an answer. An element that the
          * model refuses them for gets none of them and is passed over (passedOverByStaggeredChanges).
          */
-        void changeOrPassOver(const scenario_file::Element& element, const nlohmann::json& functions, double started_at, double stagger);
+        void changeOrPassOver(const scenario_file::Element& element, const nlohmann::json& functions,
+                              const std::shared_ptr<const nlohmann::json>& command, double started_at);
 
         /**
          * True when the calling thread must leave a change to the simulation thread, as an event at the current time:
@@ -162,7 +165,8 @@ class ScenarioHandler : public ScenarioHandlerInterface {
          * and scheduleStaggeredChange gives them the functions or schedules them, on the simulation thread: at once
          * when the caller is that thread or the simulation is paused, else by an event at the current time.
          */
-        void startStaggeredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double t_start, double stagger, Origin origin);
+        void startStaggeredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions,
+                                  std::shared_ptr<const nlohmann::json> command, double t_start, double stagger, Origin origin);
 
         /**
          * The elements of a registered staggered change whose time has come get the functions now, each of the others
@@ -212,7 +216,7 @@ class ScenarioHandler : public ScenarioHandlerInterface {
         std::unordered_map<uint64_t, StaggeredChange> staggered_;
         uint64_t next_staggered_id_ = 0;
         std::vector<PassedOverElement> passed_over_;  // see passedOverByStaggeredChanges
-        std::vector<std::string> not_applied_;  // see changesNotApplied
+        std::vector<ChangeNotApplied> not_applied_;  // see changesNotApplied
 };
 
 #endif // SCENARIO_HANDLER_H

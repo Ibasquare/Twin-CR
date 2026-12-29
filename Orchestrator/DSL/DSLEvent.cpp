@@ -104,23 +104,9 @@ bool holdStaggeredChange(const std::vector<nlohmann::json>& payloads) {
     return false;
 }
 
-/** Whether one of the commands is a change of the network with the stagger of the element's change, that names the element. */
+/** Whether one of the commands is the one whose staggered change passed the element over. */
 bool holdStaggeredChangeOf(const std::vector<nlohmann::json>& payloads, const PassedOverElement& passed) {
-    for (auto& payload : payloads) {
-        if (payload.value("command", std::string()) != "change_network_characteristics" || !payload.contains("stagger")) continue;
-        if (!payload.at("stagger").is_number() || payload.at("stagger").get<double>() != passed.stagger) continue;
-        if (passed.is_link) {
-            if (!payload.contains("links")) continue;
-            for (auto& link : payload.at("links")) {
-                if (link.value("from", std::string()) == passed.name && link.value("to", std::string()) == passed.destination) return true;
-            }
-        } else if (payload.contains("nodes")) {
-            for (auto& node : payload.at("nodes")) {
-                if (node.is_string() && node.get<std::string>() == passed.name) return true;
-            }
-        }
-    }
-    return false;
+    return passed.command && std::ranges::find(payloads, *passed.command) != payloads.end();
 }
 
 }  // namespace
@@ -131,6 +117,10 @@ bool ActionEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
 
 bool ConditionalEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
     return std::ranges::find(staggered_sent_at_, passed.started_at) != staggered_sent_at_.end() && holdStaggeredChangeOf(action_payloads_, passed);
+}
+
+bool JsonCommandEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
+    return passed.command && passed.started_at == time_ && *passed.command == command_;
 }
 
 void ConditionalEvent::callNotExpanded(const std::string& reason) {

@@ -70,9 +70,8 @@ class DSLEvent : public std::enable_shared_from_this<DSLEvent> {
         const std::vector<std::string>& getPassedOver() const { return passed_over_; }
 
         /**
-         * Whether the event sent the staggered change that passed this element over: it sent a change of the network
-         * at the instant that change started, with that stagger and with the element. No event does unless it holds
-         * commands.
+         * Whether the event sent the staggered change that passed this element over: it sent the command of that change
+         * at the instant the change started. No event does unless it holds commands.
          */
         virtual bool sentStaggeredChangeOf(const PassedOverElement&) const { return false; }
         void reportPassedOver(const PassedOverElement& passed) { passed_over_.push_back(passed.text); }
@@ -392,6 +391,44 @@ class FunctionCallEvent : public DSLEvent {
 };
 SER20_REGISTER_TYPE(FunctionCallEvent);
 CHECK_SERIALIZABLE(FunctionCallEvent);
+
+/**
+ * A change of the network that no statement sent: a JSON command (from an interface or from the scenario file) that was
+ * accepted when it arrived, and that the model refused when it was applied, whole or for an element of its stagger.
+ * The engine adds one to its events for such a command only, once the refusal is known, so that the refusal is shown
+ * where those of the statements are. It is over from the start: there is nothing to run, to cancel or to edit.
+ */
+class JsonCommandEvent : public DSLEvent {
+    public:
+        JsonCommandEvent() = default;
+        /**
+         * With a refusal, the command was not applied (Interrupted). With none, it was applied except on the elements
+         * passed over that are reported next (Completed). 'time' is when the change was applied, or started.
+         */
+        JsonCommandEvent(unsigned long id, nlohmann::json command, double generation_time, double time, std::string refusal = "") :
+            DSLEvent(id, command.dump(), generation_time, "JSON command", std::nullopt),
+            command_(std::move(command)),
+            time_(time) {
+                status_ = refusal.empty() ? DSLStatus::Completed : DSLStatus::Interrupted;
+                refusal_ = std::move(refusal);
+            }
+
+        double getTime() const { return time_; }
+        bool sentStaggeredChangeOf(const PassedOverElement& passed) const override;
+
+        void interrupt() override {}
+
+        template<class Archive>
+        void serialize(Archive& ar) {
+            ar(ser20::base_class<DSLEvent>(this), command_, time_);
+        }
+
+    private:
+        nlohmann::json command_;
+        double time_ = 0.0;
+};
+SER20_REGISTER_TYPE(JsonCommandEvent);
+CHECK_SERIALIZABLE(JsonCommandEvent);
 
 /**
  * Aggregates a set of child statuses as:

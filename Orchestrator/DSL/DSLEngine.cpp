@@ -669,6 +669,9 @@ nlohmann::json DSLEngine::listEvents() const {
             entry["interval_end"] = ramp->getParameters().interval_end;
         } else if (dynamic_cast<ConditionalEvent*>(event.get())) {
             entry["kind"] = "conditional";
+        } else if (auto* command = dynamic_cast<JsonCommandEvent*>(event.get())) {
+            entry["kind"] = "json_command";
+            entry["execution_time"] = command->getTime();
         } else if (dynamic_cast<FunctionCallEvent*>(event.get())) {
             entry["kind"] = "function_call";
             std::vector<double> times;
@@ -820,19 +823,27 @@ void DSLEngine::applyDuePointActions(double now) {
     }
 }
 
-void DSLEngine::reportPassedOverElements() {
-    // A staggered change gives its later elements the change after the statement is completed. One that the model
-    // refuses then is passed over by the handler, which cannot answer anyone: the event that sent the change says it.
+void DSLEngine::reportRefusedChanges() {
+    // The handler cannot answer anyone when the model refuses a change after its command was answered. The refusals are
+    // shown in the list of the events: on the event that sent the change, or on one made for a JSON command.
+    const double now = Orchestrator::get().getCurrentTime();
     for (auto& passed : scenario_handler_.passedOverByStaggeredChanges(passed_over_reported_)) {
         passed_over_reported_++;
-        // The event that sent, at the instant the change started, a change with that stagger on that element. A
-        // change that no statement sent (a command of another source) is reported by no event.
-        for (auto& [id, event] : events_) {
-            if (!event->sentStaggeredChangeOf(passed)) continue;
-            event->reportPassedOver(passed);
-            spdlog::error("DSL event {}: {} (statement: {})", id, passed.text, event->getDslText());
-            break;
+        auto sender = std::ranges::find_if(events_, [&passed](const auto& entry) { return entry.second->sentStaggeredChangeOf(passed); });
+        if (sender == events_.end()) {
+            if (!passed.command) continue;
+            const unsigned long id = newEventId();
+            sender = events_.emplace(id, std::make_shared<JsonCommandEvent>(id, *passed.command, now, passed.started_at)).first;
         }
+        sender->second->reportPassedOver(passed);
+        spdlog::error("DSL event {}: {} (statement: {})", sender->first, passed.text, sender->second->getDslText());
+    }
+    // The commands of the statements are applied while the engine waits for the answer: these are JSON commands
+    for (auto& change : scenario_handler_.changesNotApplied(not_applied_reported_)) {
+        not_applied_reported_++;
+        if (!change.command) continue;
+        const unsigned long id = newEventId();
+        events_.emplace(id, std::make_shared<JsonCommandEvent>(id, *change.command, now, change.time, change.refusal));
     }
 }
 
@@ -866,7 +877,7 @@ void DSLEngine::goToNextTimeStep() {
 
     double now = next_tick_time_;
 
-    reportPassedOverElements();
+    reportRefusedChanges();
     applyDuePointActions(now);
 
     std::vector<unsigned long> completed_ramps;
@@ -954,6 +965,7 @@ void DSLEngine::handleDumpStateEvent(const DumpStateEvent& event) {
     std::ostringstream bin(std::ios::binary);
     {
         std::lock_guard<std::mutex> lock(mutex_);  // Lock against DSLWebInterface thread
+        reportRefusedChanges();  // Those since the last tick: the handler does not keep them across a restart
         ser20::BinaryOutputArchive archive(bin);
         archive(*this);
     }
