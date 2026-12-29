@@ -543,7 +543,7 @@ after 5 seconds, change network characteristics
   link from "ARP_2" to "SCADA", backup none;
 \end{lstlisting}
 
-\texttt{stagger} makes the change reach the elements of the statement one after the other, the nodes in the order written and then the links, with the given time between two elements. The statement is completed, for what waits for its tag, when the change has reached its first element. A statement takes \texttt{backup} once and \texttt{stagger} once.
+\texttt{stagger} makes the change reach the elements of the statement one after the other, the nodes in the order written and then the links, with the given time between two elements. The statement is completed, for what waits for its tag, when the change has reached its first element. A statement takes \texttt{delay}, \texttt{drop}, \texttt{backup} and \texttt{stagger} once each: two contingency patterns of the same operator are two statements, and \texttt{corruption} can be given several times.
 
 \begin{lstlisting}
 after 1 seconds, change network characteristics
