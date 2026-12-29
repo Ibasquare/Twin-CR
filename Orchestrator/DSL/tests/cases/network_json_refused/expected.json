@@ -60,6 +60,18 @@
       "tag": null
     },
     {
+      "describe": "{\"command\":\"change_network_characteristics\",\"delay_function\":{\"duration\":1,\"extra_delay\":0.4,\"pattern\":\"latency\",\"type\":\"pattern\"},\"links\":[{\"from\":\"substation_3\",\"to\":\"ARP_2\"},{\"from\":\"substation_4\",\"to\":\"ARP_2\"},{\"from\":\"ARP_1\",\"to\":\"SCADA\"}],\"nodes\":[],\"stagger\":2,\"t_start\":3}",
+      "execution_time": 3.0,
+      "kind": "json_command",
+      "passed_over": [
+        "The link from substation_4 to ARP_2 did not get the staggered change at 5 s: Pattern 'latency' needs an element with a \"queue\" delay function",
+        "The link from ARP_1 to SCADA did not get the staggered change at 7 s: Pattern 'latency' needs an element with a \"queue\" delay function"
+      ],
+      "source": "JSON command",
+      "status": "completed",
+      "tag": null
+    },
+    {
       "describe": "{\"command\":\"change_network_characteristics\",\"delay_function\":{\"duration\":1,\"extra_delay\":0.2,\"pattern\":\"latency\",\"type\":\"pattern\"},\"links\":[{\"from\":\"substation_1\",\"to\":\"ARP_1\"},{\"from\":\"ARP_1\",\"to\":\"SCADA\"}],\"nodes\":[],\"t_start\":6}",
       "execution_time": 6.0,
       "kind": "json_command",
@@ -79,6 +91,7 @@
     }
   ],
   "json_replies": [
+    "OK",
     "OK",
     "OK",
     "OK",

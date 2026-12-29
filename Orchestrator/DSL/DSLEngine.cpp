@@ -829,7 +829,11 @@ void DSLEngine::reportRefusedChanges() {
     const double now = Orchestrator::get().getCurrentTime();
     for (auto& passed : scenario_handler_.passedOverByStaggeredChanges(passed_over_reported_)) {
         passed_over_reported_++;
-        auto sender = std::ranges::find_if(events_, [&passed](const auto& entry) { return entry.second->sentStaggeredChangeOf(passed); });
+        // Two senders of the same change each have an element passed over: one report for each
+        auto sender = std::ranges::find_if(events_, [&passed](const auto& entry) {
+            const auto& reported = entry.second->getPassedOver();
+            return entry.second->sentStaggeredChangeOf(passed) && std::ranges::find(reported, passed.text) == reported.end();
+        });
         if (sender == events_.end()) {
             if (!passed.command) continue;
             const unsigned long id = newEventId();

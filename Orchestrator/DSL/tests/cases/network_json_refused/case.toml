@@ -29,6 +29,14 @@ command = '''{"t_start": 3, "command": "change_network_characteristics", "stagge
                         {"from": "ARP_1", "to": "SCADA"}],
               "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.4, "duration": 1}}'''
 
+# The same command sent twice: each has an event of its own
+[[json_commands]]
+at = 1.0
+command = '''{"t_start": 3, "command": "change_network_characteristics", "stagger": 2, "nodes": [],
+              "links": [{"from": "substation_3", "to": "ARP_2"}, {"from": "substation_4", "to": "ARP_2"},
+                        {"from": "ARP_1", "to": "SCADA"}],
+              "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.4, "duration": 1}}'''
+
 # A command that is applied is reported by no event
 [[json_commands]]
 at = 1.0
