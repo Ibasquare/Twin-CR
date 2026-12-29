@@ -9,6 +9,9 @@
 duration = 10
 period = 1.0
 
+# The refusal quotes the statement of the function, which spans several lines: each replay line stays a comment
+replay = true
+
 status_of = ['when load', 'packet_loss', 'drop pattern node_failure']
 read_back = ["node ARP_1"]
 

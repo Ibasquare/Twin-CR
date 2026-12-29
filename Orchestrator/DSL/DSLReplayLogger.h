@@ -26,6 +26,16 @@ class DSLReplayLogger {
         ~DSLReplayLogger();
 
         void logLine(const std::string& dsl_line);
+
+        /**
+         * A comment on one line of the script. The text can quote a statement or a refusal of the model that spans
+         * several lines: only the first of them would be a comment, and the rest would break the script.
+         */
+        void logComment(const std::string& text);
+
+        /** The text on one line, as a comment of the script takes it. */
+        static std::string onOneLine(std::string text);
+
         void close();
         const std::filesystem::path& path() const { return path_; }
 

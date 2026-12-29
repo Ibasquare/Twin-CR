@@ -249,9 +249,10 @@ class RampEvent : public DSLEvent {
         }
 
         /**
-         * Renders the (possibly partial, if interrupted) ramp as a DSL line, annotated with the
-         * actual final time (end_time, which may be < the originally requested interval_end if
-         * interrupted) and the actual final value/percentage reached for every target.
+         * Renders the (possibly partial, if interrupted) ramp as DSL, annotated with the actual final time (end_time,
+         * which may be < the originally requested interval_end if interrupted) and the actual final value/percentage
+         * reached for every target. A partial ramp has what it reached as its target and carries no tag; when its
+         * elements each started from their own value, there is one line for each.
          */
         std::string describeInterval(double end_time) const;
 
@@ -263,6 +264,9 @@ class RampEvent : public DSLEvent {
         }
 
     private:
+        /** The action with, as its target, what the ramp had reached for this element at that fraction of its interval. */
+        std::string partialActionText(const RampTarget& target, double fraction) const;
+
         std::vector<RampTarget> targets_;
         RampParameters parameters_;
 };

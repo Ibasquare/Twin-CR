@@ -814,7 +814,7 @@ void DSLEngine::applyDuePointActions(double now) {
         if (action->getStatus() == DSLStatus::Completed) {
             replay_logger_.logLine(action->describe());
         } else if (!action->getRefusal().empty()) {
-            replay_logger_.logLine(fmt::format("// not applied at {} seconds: {} ({})", now, action->describe(), action->getRefusal()));
+            replay_logger_.logComment(fmt::format("not applied at {} seconds: {} ({})", now, action->describe(), action->getRefusal()));
         }
         propagateStatusToParents(id);
     }
@@ -854,7 +854,7 @@ void DSLEngine::expandTriggeredCall(unsigned long conditional_id, const std::str
         if (events_.contains(conditional_id)) {
             if (auto* trigger = dynamic_cast<ConditionalEvent*>(events_.at(conditional_id).get())) {
                 trigger->callNotExpanded(e.what());
-                replay_logger_.logLine(fmt::format("// not applied at {} seconds: {} ({})", now, trigger->describe(), trigger->getRefusal()));
+                replay_logger_.logComment(fmt::format("not applied at {} seconds: {} ({})", now, trigger->describe(), trigger->getRefusal()));
             }
         }
     }
@@ -884,9 +884,9 @@ void DSLEngine::goToNextTimeStep() {
                 replay_logger_.logLine(ramp->describeInterval(now));
             } else if (now - period_ >= ramp->getParameters().interval_start) {
                 // A ramp that a step stopped: the replay holds it as far as its last whole step, the tick before
-                replay_logger_.logLine(ramp->describeInterval(now - period_) + "; stopped: " + ramp->getRefusal());
+                replay_logger_.logLine(ramp->describeInterval(now - period_) + "; stopped: " + DSLReplayLogger::onOneLine(ramp->getRefusal()));
             } else {
-                replay_logger_.logLine(fmt::format("// not applied at {} seconds: {} ({})", now, ramp->describe(), ramp->getRefusal()));
+                replay_logger_.logComment(fmt::format("not applied at {} seconds: {} ({})", now, ramp->describe(), ramp->getRefusal()));
             }
             propagateStatusToParents(id);
             completed_ramps.push_back(id);
@@ -922,7 +922,7 @@ void DSLEngine::goToNextTimeStep() {
                 calls_expanded = true;
             }
             if (cond->refusedAtLastEvaluation()) {
-                replay_logger_.logLine(fmt::format("// not applied at {} seconds: {} ({})", now, cond->describe(), cond->getRefusal()));
+                replay_logger_.logComment(fmt::format("not applied at {} seconds: {} ({})", now, cond->describe(), cond->getRefusal()));
             }
         }
 

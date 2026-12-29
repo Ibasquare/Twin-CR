@@ -1,0 +1,26 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+duration = 10
+period = 1.0
+
+fails_when_applied = ['"iidm_id":"02_1","value":230.0', '"iidm_id":"04_1","multiplier_increase":0.045', '"iidm_id":"12_1","value":275.0']
+status_of = ['load "02_1"', 'load "04_1"', 'load ["11_1", "12_1"]']
+replay = true
+
+[[measurements]]
+time = 0.5
+iidm_id = "11_1"
+attribute = "P"
+value = 100.0
+
+[[measurements]]
+time = 0.5
+iidm_id = "12_1"
+attribute = "P"
+value = 200.0
