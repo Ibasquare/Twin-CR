@@ -21,7 +21,7 @@ import {
 import { FaSolidSpinner } from "solid-icons/fa";
 import { useTimeline } from "../context/TimelineContext";
 import { EVENT_ACCENTS } from "../types";
-import { fmtTime } from "../utils";
+import { commandLabel, fmtTime } from "../utils";
 
 export function ClipInspector() {
   const { selectedId, setSelectedId, events, editEvent } = useTimeline();
@@ -235,7 +235,7 @@ export function ClipInspector() {
           <div class="flex-1 p-4 flex flex-col overflow-hidden bg-(--bg)/30">
             <div class="flex items-center justify-between mb-2">
               <span class="text-[8px] uppercase tracking-wider font-bold text-(--icons) flex items-center gap-1">
-                <FiTerminal class="size-2.5" /> DSL Command
+                <FiTerminal class="size-2.5" /> {commandLabel(event()!)}
               </span>
               <div class="flex items-center gap-1.5">
                 <Show when={isEditing()}>

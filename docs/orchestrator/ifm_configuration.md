@@ -806,7 +806,8 @@ The command is checked on all its elements when it is received. An element can h
 comes: it has lost the queue that a delay pattern needs, for example. The model then refuses the
 functions for it, and the element is passed over: it gets none of the functions of the command, the orchestrator logs
 the element and the refusal, the elements before it keep the functions, the elements after it still get them, and the
-simulation goes on. A DSL statement that sent the command reports the element and the refusal on its event.
+simulation goes on. Argus shows the element and the refusal in the DSL timeline, under **Applied, except**: on the
+event of the DSL statement that sent the command, or on an event added for a JSON command (section 7.5).
 
 `clear_network_contingencies` stops a staggered change in progress: the elements it has not reached will not get the
 functions, whatever these are. A change is in progress once its first element got the functions; a staggered change
@@ -1136,8 +1137,18 @@ The change of the network received at 3 s was not applied at 20 s: the link from
 Pattern 'latency' needs an element with a "queue" delay function
 ```
 
-A command with a `stagger` passes the element over (section 7.2). A corruption function whose window is over by the
-time the command is applied is not a refusal: it is put in place and stays inactive.
+A command with a `stagger` passes the element over (section 7.2).
+
+The DSL timeline of Argus shows such a JSON command as an event of its own, at the time at which it was to be applied (for
+a `stagger`, at which it started): select it to read the command and the reason, under
+**Not applied**, or the elements passed over with theirs, under **Applied, except**. The list of the events of the DSL
+engine (`GET /queue/list`) holds the event, of kind `json_command`, with the reason in `refusal` or `passed_over`. It
+appears at the next step of the DSL engine and is kept when the session is restarted from a dump. A command that is
+applied on all its elements, or refused in its reply, adds no event. Without the DSL engine (`WITH_LEGACY_DSL`), the
+refusal is in the log only.
+
+A corruption function whose window is over by the time the command is applied is not a refusal: it is put in place and
+stays inactive.
 
 A scenario file is checked in full when the session starts, before its first command is applied. The check refuses
 only what the session would fail on: a file that would run is never refused, and where the check cannot tell, it
