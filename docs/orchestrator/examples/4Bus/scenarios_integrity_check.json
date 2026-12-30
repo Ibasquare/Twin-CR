@@ -1,0 +1,64 @@
+[
+    {
+        "t_start": 0,
+        "command": "change_network_characteristics",
+        "links": [],
+        "nodes": ["ARP_1"],
+        "corruption_functions": [
+            {
+                "type": "integrity_check",
+                "action": "drop",
+                "session_reset": 5
+            }
+        ]
+    },
+    {
+        "t_start": 30,
+        "command": "change_network_characteristics",
+        "links": [{"from": "substation_1", "to": "ARP_1"}],
+        "nodes": [],
+        "corruption_functions": [
+            {
+                "type": "bias",
+                "value": 0.5,
+                "signals": ["NETWORK_B1_U_value"],
+                "duration": 30,
+                "credibility": "non_credible"
+            }
+        ]
+    },
+    {
+        "t_start": 30,
+        "command": "change_network_characteristics",
+        "links": [{"from": "substation_2", "to": "ARP_1"}],
+        "nodes": [],
+        "corruption_functions": [
+            {
+                "type": "drift",
+                "rate": 0.002,
+                "cap": 0.05,
+                "relative": true,
+                "signals": ["NETWORK_B2_U_value"],
+                "duration": 30,
+                "credibility": "credible",
+                "plausibility": {"rel_tolerance": 0.03}
+            }
+        ]
+    },
+    {
+        "t_start": 70,
+        "command": "change_network_characteristics",
+        "links": [],
+        "nodes": ["substation_2"],
+        "corruption_functions": [
+            {
+                "type": "pattern",
+                "pattern": "forged_messages",
+                "destination": "SCADA",
+                "rate": 0.5,
+                "duration": 10,
+                "messages": [{"id": "NETWORK_B2_U_value", "topic": "substation_2", "value": 0.0}]
+            }
+        ]
+    }
+]

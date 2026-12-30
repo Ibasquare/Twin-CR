@@ -1,0 +1,109 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GetIntegrityRecordCommandResponse",
+  "type": "object",
+  "oneOf": [
+    {
+      "$ref": "error_response.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "OK"
+        },
+        "reply": {
+          "type": "object",
+          "properties": {
+            "time": {
+              "type": "number",
+              "description": "Simulation time at which the reply was built (seconds)"
+            },
+            "from": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "First second the reply covers: the one asked or by default, not before the first second kept; null when it covers none"
+            },
+            "to": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "Last second the reply covers: the one asked or by default, not after the latest second seen; null when it covers none"
+            },
+            "overflow": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Messages not recorded because the record keeps at most 10000 pairs (source, destination)"
+            },
+            "omitted": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Pairs that had seconds to return but were left out: beyond 500 pairs, or beyond 512 KiB of pairs written without spaces (from the first one that does not fit). Narrow sources, from or to to read them"
+            },
+            "sources": {
+              "type": "array",
+              "description": "One entry per pair (source, destination) with at least one second to return, in the order of the sources asked (by source then destination when none is asked)",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "description": "Topic of the messages"
+                  },
+                  "destination": {
+                    "type": "string"
+                  },
+                  "seconds": {
+                    "type": "array",
+                    "description": "Non-zero seconds in increasing order, each [second, rejected, flagged, delivered, lost_in_reset, forged_rejected, forged_delivered]: for the messages of the source, non-credible messages lost at an element; flagged invalid by an integrity check; delivered with their mark (flagged ones included); messages lost in the reset of a session that a check ended; then the forged messages sent under the topic of the source, counted in the last two only: lost at an element (a check, a reset, another function), delivered",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "minItems": 7,
+                      "maxItems": 7
+                    }
+                  },
+                  "rejected_at": {
+                    "type": "object",
+                    "description": "Messages of the source rejected or lost in a reset in the seconds returned, per element where they were: a node by its name, a link as \"<from> -> <to>\"; beyond three elements in one second, the others are counted under \"(other elements)\"",
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "required": [
+                  "source",
+                  "destination",
+                  "seconds",
+                  "rejected_at"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "time",
+            "from",
+            "to",
+            "overflow",
+            "omitted",
+            "sources"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "status",
+        "reply"
+      ]
+    }
+  ]
+}

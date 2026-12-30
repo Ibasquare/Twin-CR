@@ -11,13 +11,16 @@ co-simulation of power systems.
  *
  * This translation unit is either linked into the orchestrator (bundled models, CMake option IFM_BUNDLE_MODELS) or
  * built into the shared library libifm_models.so and loaded at run time through [information_flow_model] plugins.
- * In both cases the static registrations below run when the code is loaded. PlausibilityCheck.cpp is linked with it.
+ * In both cases the static registrations below run when the code is loaded. PlausibilityCheck.cpp and
+ * IntegrityCheck.cpp are linked with it.
  *
  * Every factory first resolves "relative_times" (RelativeTimes.h) against the activation time context.now.
  */
 
 #include "ContingencyPatterns.h"
+#include "ForgedMessages.h"
 #include "FunctionRegistry.h"
+#include "IntegrityCheck.h"
 #include "IntegrityFunctions.h"
 #include "IntegrityPatterns.h"
 #include "PlausibilityCheck.h"
@@ -188,6 +191,8 @@ IFM_REGISTER_INTEGRITY_FUNCTION("quality");
 // over its own corruption functions. For "clear" the element ends its contingencies and keeps nothing: the description
 // is checked here and a function without effect is returned.
 IFM_REGISTER_CORRUPTION_FUNCTION("pattern", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
+    // Messages injected at the node (ForgedMessages.h, ForgedMessages.cpp): the node sends them
+    if (config.is_object() && config.contains("pattern") && config.at("pattern") == "forged_messages") return ifm::ForgedMessages::fromJson(config, context);
     const ifm::IntegrityPattern pattern = ifm::expandIntegrityPattern(config, context.now);
     if (pattern.clear) return std::make_shared<NoCorruption>(context.seed, 0.0);
     return ifm::IntegrityFunction::fromJson(pattern.function, context.seed, context.now, context.validate_only, "Pattern '" + pattern.name + "'");
@@ -197,6 +202,13 @@ IFM_REGISTER_CORRUPTION_FUNCTION("pattern", kProvider, [](const nlohmann::json& 
 // rejects. Its description and message path are in PlausibilityCheck.cpp, which is linked with this file.
 IFM_REGISTER_CORRUPTION_FUNCTION("plausibility_check", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
     return ifm::PlausibilityCheckFunction::fromJson(config, context.seed);
+});
+
+// The integrity check of an element where the protection of the messages is verified (IntegrityCheck.h): what it does
+// with a non-credible message. Its description and message path are in IntegrityCheck.cpp, which is linked with this
+// file.
+IFM_REGISTER_CORRUPTION_FUNCTION("integrity_check", kProvider, [](const nlohmann::json& config, const ifm::FunctionContext& context) -> std::shared_ptr<CorruptionFunction> {
+    return ifm::IntegrityCheckFunction::fromJson(config, context);
 });
 
 // --- Plugin identification -------------------------------------------------------------------------------------------

@@ -13,6 +13,8 @@ co-simulation of power systems.
 
 #include "CommandReply.h"
 #include "FunctionRegistry.h"
+#include "IntegrityRecord.h"
+#include "MessageMark.h"
 #include "NetworkGenerator.h"
 #include "ScenarioHandlerHarness.h"
 #include "TestDoubles.h"
@@ -20,6 +22,9 @@ co-simulation of power systems.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <future>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
@@ -398,6 +403,144 @@ TEST(ScenarioFile, AWrongFunctionIsRefusedAtLoadWithTheMessageOfItsCheck) {
         R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
             "drop_function": {"type": "pattern", "pattern": "packet_loss"}})"}));
     EXPECT_TRUE(contains(refusal, "is refused for node 'ARP_1': Pattern 'packet_loss'")) << refusal;
+}
+
+// Forged messages (ForgedMessages.h) need a path from their node: the check of the file follows the network
+TEST(ScenarioFile, ForgedMessagesWithoutAPathAreRefusedAtLoad) {
+    EXPECT_EQ(refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+            "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 100, "duration": 10}]})"})), "");
+    std::string refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+            "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADDA", "rate": 100}]})"}));
+    EXPECT_TRUE(contains(refusal, "is refused for node 'substation_1': the destination 'SCADDA' of the messages injected at substation_1 is not a node of the network")) << refusal;
+    refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "substation_1", "to": "ARP_1"}],
+            "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 100}]})"}));
+    EXPECT_TRUE(contains(refusal, "is refused for link 'substation_1' to 'ARP_1': Pattern 'forged_messages': the messages leave from a node")) << refusal;
+}
+
+// The forged messages of the model total 20000 messages per second at most, at every time of the file: the windows
+// that overlap add up, a window that is over and a clear give their room back
+// A live command: the bound counts the nodes of the command together; a command for a later time is checked when it
+// is received, and again at its time, where a contingency beyond the bound is not applied
+TEST(ScenarioCommands, TheTotalRateOfTheForgedMessagesIsBoundedForTheWholeCommand) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const auto forged = [](json nodes, double rate, double t_start) {
+        return json{{"t_start", t_start}, {"command", "change_network_characteristics"}, {"nodes", nodes}, {"links", json::array()},
+                    {"corruption_functions", json::array({{{"type", "pattern"}, {"pattern", "forged_messages"}, {"destination", "SCADA"},
+                                                           {"rate", rate}, {"duration", 5}}})}};
+    };
+    const auto forgedOn = [&session](const std::string& node) {
+        return session.model().getNodeState(node).value("integrity_contingencies", json::array()).size();
+    };
+    const std::string refusal = session.send(forged({"substation_1", "substation_2"}, 15000, 0)).at("status");
+    EXPECT_TRUE(contains(refusal, "would total 30000 messages per second, above the bound of 20000")) << refusal;
+    EXPECT_EQ(forgedOn("substation_1"), 0u);
+    EXPECT_EQ(forgedOn("substation_2"), 0u);
+    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, 10000, 0)).at("status"), "OK");
+    EXPECT_EQ(forgedOn("substation_1"), 1u);
+    EXPECT_EQ(forgedOn("substation_2"), 1u);
+    // Over at 5. Two commands for a later time, each within the bound when it is received
+    session.run(6);
+    EXPECT_EQ(session.send(forged({"substation_3"}, 15000, 10)).at("status"), "OK");
+    EXPECT_EQ(session.send(forged({"substation_4"}, 15000, 10)).at("status"), "OK");
+    session.run(10.5);
+    EXPECT_EQ(forgedOn("substation_3") + forgedOn("substation_4"), 1u);
+}
+
+// A command for a later time counts, when it is received, the contingencies that are not over by its time; at its time
+// it is checked again. A command for several nodes that clears them gives back their room
+TEST(ScenarioCommands, ACommandForALaterTimeCountsWhatIsNotOverByItsTime) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const auto forged = [](json nodes, json list, double t_start) {
+        return json{{"t_start", t_start}, {"command", "change_network_characteristics"}, {"nodes", nodes}, {"links", json::array()},
+                    {"corruption_functions", list}};
+    };
+    const auto flow = [](double rate) {
+        return json{{"type", "pattern"}, {"pattern", "forged_messages"}, {"destination", "SCADA"}, {"rate", rate}, {"duration", 5}};
+    };
+    const auto forgedOn = [&session](const std::string& node) {
+        return session.model().getNodeState(node).value("integrity_contingencies", json::array()).size();
+    };
+    EXPECT_EQ(session.send(forged({"substation_1"}, json::array({flow(20000)}), 0)).at("status"), "OK");  // [0, 5)
+    session.run(1);
+    EXPECT_EQ(session.send(forged({"substation_3", "substation_4"}, json::array({flow(10000)}), 10)).at("status"), "OK");
+    const std::string refusal = session.send(forged({"substation_3"}, json::array({flow(20000)}), 4)).at("status");
+    EXPECT_TRUE(contains(refusal, "would total 40000 messages per second")) << refusal;
+    session.run(11);
+    EXPECT_EQ(forgedOn("substation_3") + forgedOn("substation_4"), 2u);
+    // Two nodes with 10 000 each, cleared by a command for both that gives each 10 000 again
+    session.run(16);
+    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, json::array({flow(10000)}), 0)).at("status"), "OK");
+    EXPECT_EQ(forgedOn("substation_1") + forgedOn("substation_2"), 2u);
+    EXPECT_EQ(session.send(forged({"substation_1", "substation_2"}, json::array({{{"type", "pattern"}, {"pattern", "clear"}}, flow(10000)}), 0)).at("status"),
+              "OK");
+    EXPECT_EQ(forgedOn("substation_1") + forgedOn("substation_2"), 2u);
+}
+
+// A window that ends at the instant of a later command of the file leaves its room, at load and when the command acts
+TEST(ScenarioFile, AWindowThatEndsAtTheInstantOfACommandLeavesItsRoom) {
+    const auto forged = [](double t, const char* node, double duration) {
+        return "{\"t_start\": " + std::to_string(t) + R"(, "command": "change_network_characteristics", "nodes": [")" + node +
+               R"("], "links": [], "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 20000, "duration": )" +
+               std::to_string(duration) + "}]}";
+    };
+    const std::string file = fileOf({forged(20, "substation_1", 10), forged(30, "substation_3", 5)});
+    EXPECT_EQ(refusalAtLoad(file), "");
+    SessionDirectory directory;
+    SessionOptions options;
+    options.scenario_text = file;
+    Session session(directory, options);
+    session.run(31);
+    EXPECT_EQ(session.model().getNodeState("substation_3").value("integrity_contingencies", json::array()).size(), 1u);
+}
+
+TEST(ScenarioFile, TheTotalRateOfTheForgedMessagesIsBoundedAtLoad) {
+    const auto forged = [](double t, const char* node, double rate, double duration) {
+        return "{\"t_start\": " + std::to_string(t) + R"(, "command": "change_network_characteristics", "nodes": [")" + node +
+               R"("], "links": [], "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": )" +
+               std::to_string(rate) + R"(, "duration": )" + std::to_string(duration) + "}]}";
+    };
+    const std::string clear_node = R"({"t_start": 25, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "corruption_functions": [{"type": "pattern", "pattern": "clear"}]})";
+    const std::string clear_all = R"({"t_start": 25, "command": "clear_network_contingencies"})";
+    // Exactly the bound over two nodes
+    EXPECT_EQ(refusalAtLoad(fileOf({forged(20, "substation_1", 15000, 10), forged(22, "substation_3", 5000, 10)})), "");
+    // One more message per second while both are in force
+    std::string refusal = refusalAtLoad(fileOf({forged(20, "substation_1", 15000, 10), forged(22, "substation_3", 5000.5, 10)}));
+    EXPECT_TRUE(contains(refusal, "command 2 of 2")) << refusal;
+    EXPECT_TRUE(contains(refusal, "would total 20000.5 messages per second, above the bound of 20000 messages per second")) << refusal;
+    EXPECT_TRUE(contains(refusal, "ddos")) << refusal;
+    // The first one is over by then
+    EXPECT_EQ(refusalAtLoad(fileOf({forged(20, "substation_1", 15000, 10), forged(30, "substation_3", 20000, 10)})), "");
+    // A clear of the node, or of the network, gives its room back
+    EXPECT_EQ(refusalAtLoad(fileOf({forged(20, "substation_1", 15000, 10), clear_node, forged(26, "substation_3", 20000, 10)})), "");
+    EXPECT_EQ(refusalAtLoad(fileOf({forged(20, "substation_1", 15000, 10), clear_all, forged(26, "substation_3", 20000, 10)})), "");
+    EXPECT_NE(refusalAtLoad(fileOf({forged(20, "substation_1", 15000, 10), forged(20, "substation_2", 15000, 10), clear_node,
+                                    forged(26, "substation_3", 20000, 10)})), "");
+}
+
+// The contingencies of the cyber configuration file are in force at load: they count until the end of their window
+TEST(ScenarioFile, TheForgedMessagesInForceAtLoadCountUntilTheirEnd) {
+    json network = smallNetwork();
+    network["nodes_characteristics"] = json::array({{{"node", "substation_1"}, {"corruption_functions", json::array({{
+        {"type", "pattern"}, {"pattern", "forged_messages"}, {"destination", "SCADA"}, {"rate", 15000}, {"duration", 5}}})}}});
+    const auto forged = [](double t) {
+        return "{\"t_start\": " + std::to_string(t) + R"(, "command": "change_network_characteristics", "nodes": ["substation_3"], "links": [],
+            "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 20000, "duration": 1}]})";
+    };
+    const std::string refusal = refusalAtLoad(fileOf({forged(3)}), network);
+    EXPECT_TRUE(contains(refusal, "would total 35000 messages per second")) << refusal;
+    EXPECT_EQ(refusalAtLoad(fileOf({forged(10)}), network), "");
+    // Over at 5: a command at 5 has the room
+    EXPECT_EQ(refusalAtLoad(fileOf({forged(5)}), network), "");
+    // A clear of the node in the file gives back its room from then on
+    const std::string clear = R"({"t_start": 3, "command": "change_network_characteristics", "nodes": ["substation_1"], "links": [],
+        "corruption_functions": [{"type": "pattern", "pattern": "clear"}]})";
+    EXPECT_EQ(refusalAtLoad(fileOf({clear, forged(3)}), network), "");
 }
 
 TEST(ScenarioFile, AnElementThatDoesNotExistIsRefusedAtLoad) {
@@ -937,6 +1080,7 @@ TEST(ScenarioFile, TheExampleFilesOfTheDocumentationLoad) {
              {"4Bus/cyber_config_generator.json", "4Bus/scenarios_patterns.json", "SCADA"},
              {"4Bus/cyber_config_stochastic.json", "4Bus/scenarios_stochastic.json", "SCADA"},
              {"4Bus/cyber_config.json", "4Bus/scenarios_integrity.json", "SCADA"},
+             {"4Bus/cyber_config.json", "4Bus/scenarios_integrity_check.json", "SCADA"},
              {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_base.json", "CC"},
              {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_MITM.json", "CC"},
              {"4Bus_PSCC/cyber_config.json", "4Bus_PSCC/scenarios_corruption.json", "CC"}}) {
@@ -2015,4 +2159,308 @@ TEST(ScenarioFile, ABackupIsCheckedAtLoad) {
     // The removal of the backup is followed
     const std::string removal = R"({"t_start": 15, "command": "change_network_characteristics", "links": [{"from": "ARP_1", "to": "SCADA"}], "backup": null})";
     EXPECT_TRUE(contains(refusalAtLoad(fileOf({backupCommand(10), removal, pattern_on_backup})), "switchover"));
+}
+
+// --- get_integrity_record ------------------------------------------------------------------------------------------------
+
+namespace {
+
+// substation_1 falsifies its values in a way that only the verification of their protection detects; ARP_1 verifies it
+void falsifyAndCheck(Session& session) {
+    const json falsified = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                             {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                             {"corruption_functions", json::array({{{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}}})}});
+    ASSERT_EQ(falsified.at("status"), "OK") << falsified.dump();
+    const json checked = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array({"ARP_1"})}, {"links", json::array()},
+                                           {"corruption_functions", json::array({{{"type", "integrity_check"}}})}});
+    ASSERT_EQ(checked.at("status"), "OK") << checked.dump();
+}
+
+}  // namespace
+
+TEST(IntegrityRecordCommand, TheRecordOfEachPairPerSecond) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json empty = session.sendLive({{"command", "get_integrity_record"}});
+    ASSERT_EQ(empty.at("status"), "OK") << empty.dump();
+    EXPECT_TRUE(empty.at("reply").at("sources").empty());
+    EXPECT_TRUE(empty.at("reply").at("from").is_null());
+
+    falsifyAndCheck(session);
+    for (int i = 0; i < 9; i++) {
+        session.sendMeasurement("substation_1", "S1_" + std::to_string(i), 1.25 + i, "substation_1");
+        session.sendMeasurement("substation_3", "S3_" + std::to_string(i), 1.25 + i, "substation_3");
+    }
+    session.run(12);
+    EXPECT_EQ(session.receptions().size(), 9u);  // those of substation_3
+
+    const json reply = session.sendLive({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1", "substation_3"})}, {"from", 3}, {"to", 5}});
+    ASSERT_EQ(reply.at("status"), "OK") << reply.dump();
+    const json& body = reply.at("reply");
+    EXPECT_EQ(body.at("time"), session.now());
+    EXPECT_EQ(body.at("from"), 3);
+    EXPECT_EQ(body.at("to"), 5);
+    EXPECT_EQ(body.at("overflow"), 0);
+    ASSERT_EQ(body.at("sources").size(), 1u);  // substation_3 has nothing recorded
+    EXPECT_EQ(body.at("sources")[0].at("source"), "substation_1");
+    EXPECT_EQ(body.at("sources")[0].at("destination"), "SCADA");
+    EXPECT_EQ(body.at("sources")[0].at("seconds"), json::parse("[[3, 1, 0, 0, 0, 0, 0], [4, 1, 0, 0, 0, 0, 0], [5, 1, 0, 0, 0, 0, 0]]"));
+    EXPECT_EQ(body.at("sources")[0].at("rejected_at"), json::parse(R"({"ARP_1": 3})"));
+
+    // Every pair, every second kept
+    const json all = session.sendLive({{"command", "get_integrity_record"}, {"sources", json::array()}});
+    ASSERT_EQ(all.at("status"), "OK") << all.dump();
+    EXPECT_EQ(all.at("reply").at("from"), 9 - 119);
+    EXPECT_EQ(all.at("reply").at("to"), 9);
+    EXPECT_EQ(all.at("reply").at("sources")[0].at("seconds").size(), 9u);
+    EXPECT_EQ(all.at("reply").at("sources")[0].at("rejected_at"), json::parse(R"({"ARP_1": 9})"));
+
+    // A source asked twice is returned once
+    const json twice = session.sendLive({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1", "substation_1"})}});
+    EXPECT_EQ(twice.at("reply").at("sources").size(), 1u) << twice.dump();
+    // "from" and "to" of the reply are the seconds it covers: those asked within those kept, as whole real numbers too
+    const json before = session.sendLive({{"command", "get_integrity_record"}, {"from", -1000}, {"to", 3.0}});
+    ASSERT_EQ(before.at("status"), "OK") << before.dump();
+    EXPECT_EQ(before.at("reply").at("from"), 9 - 119);
+    EXPECT_EQ(before.at("reply").at("to"), 3);
+    EXPECT_EQ(before.at("reply").at("sources")[0].at("seconds").size(), 3u);
+    const json after = session.sendLive({{"command", "get_integrity_record"}, {"from", 7}, {"to", 500}});
+    EXPECT_EQ(after.at("reply").at("from"), 7);
+    EXPECT_EQ(after.at("reply").at("to"), 9);
+    const json later = session.sendLive({{"command", "get_integrity_record"}, {"from", 200}});
+    EXPECT_TRUE(later.at("reply").at("from").is_null()) << later.dump();
+    EXPECT_TRUE(later.at("reply").at("to").is_null());
+    EXPECT_TRUE(later.at("reply").at("sources").empty());
+}
+
+// A link that rejects is named from its start to its end
+TEST(IntegrityRecordCommand, ALinkThatRejectsIsNamedFromItsStartToItsEnd) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json checked = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                           {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                           {"corruption_functions", json::array({{{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}},
+                                                                                 {{"type", "integrity_check"}}})}});
+    ASSERT_EQ(checked.at("status"), "OK") << checked.dump();
+    session.sendMeasurement("substation_1", "S1", 1.25, "substation_1");
+    session.run(3);
+    EXPECT_TRUE(session.receptions().empty());
+    const json reply = session.sendLive({{"command", "get_integrity_record"}});
+    ASSERT_EQ(reply.at("reply").at("sources").size(), 1u) << reply.dump();
+    EXPECT_EQ(reply.at("reply").at("sources")[0].at("rejected_at"), json::parse(R"({"substation_1 -> ARP_1": 1})"));
+}
+
+// The delivery of a marked message is recorded under the lock of the model: a reader on another thread (a command)
+// waits for the end of the path
+TEST(IntegrityRecordCommand, TheDeliveryIsRecordedUnderTheLockOfTheModel) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json falsified = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                             {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                             {"corruption_functions", json::array({{{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}}})}});
+    ASSERT_EQ(falsified.at("status"), "OK") << falsified.dump();
+    InformationFlowModel& model = session.model();
+    std::vector<std::future<json>> readers;
+    std::vector<bool> waited;
+    model.setMarkedDeliveryObserver([&](const InformationReceived&, uint8_t) {
+        readers.push_back(std::async(std::launch::async, [&model] { return model.getIntegrityRecord({}, std::nullopt, std::nullopt, 500); }));
+        waited.push_back(readers.back().wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+    });
+    session.sendMeasurement("substation_1", "S1", 1.25, "substation_1");
+    session.run(3);
+    ASSERT_EQ(readers.size(), 1u);
+    EXPECT_TRUE(waited.at(0));  // the reader could not read while the path was being ended
+    const json read = readers.at(0).get();
+    ASSERT_EQ(read.at("sources").size(), 1u) << read.dump();
+    EXPECT_EQ(read.at("sources")[0].at("seconds"), json::parse("[[1, 0, 0, 1, 0, 0, 0]]"));
+    model.setMarkedDeliveryObserver(nullptr);
+}
+
+// The reply is bounded in size: the pairs beyond are counted under "omitted"
+TEST(IntegrityRecordCommand, TheReplyIsBoundedInSize) {
+    // 500 sources, each with 120 seconds of rejections at four elements: about 1.1 MiB without the bound
+    IntegrityRecord record;
+    for (int i = 0; i < 500; i++) {
+        MeasurementReceived m(MeasurementSent("X", Value(1.0), 0.0, "SCADA", {}, "substation_" + std::to_string(i), std::nullopt), 0.0);
+        for (int t = 0; t < 120; t++) {
+            m.time_sent = t + 0.5;
+            for (const char* element : {"ARP_1", "ARP_2", "ARP_3", "ARP_4"}) record.lost(m, message_mark::kNonCredible | message_mark::kLost, element);
+        }
+    }
+    const json unbounded = record.reply(120.0, {}, std::nullopt, std::nullopt, 500, SIZE_MAX);
+    ASSERT_EQ(unbounded.at("sources").size(), 500u);
+    EXPECT_GT(unbounded.dump().size(), IntegrityRecord::kMaxReplyBytes);
+    const json bounded = record.reply(120.0, {}, std::nullopt, std::nullopt, 500);
+    EXPECT_LE(bounded.dump().size(), IntegrityRecord::kMaxReplyBytes + 200);
+    const size_t returned = bounded.at("sources").size();
+    EXPECT_GT(returned, 0u);
+    EXPECT_EQ(returned + bounded.at("omitted").get<size_t>(), 500u);
+    // At the bound: the first pairs that fit, entry by entry (each written compactly, with its separator)
+    size_t two = 0;
+    for (size_t i = 0; i < 2; i++) two += unbounded.at("sources")[i].dump().size() + 1;
+    EXPECT_EQ(record.reply(120.0, {}, std::nullopt, std::nullopt, 500, two).at("sources").size(), 2u);
+    EXPECT_EQ(record.reply(120.0, {}, std::nullopt, std::nullopt, 500, two - 1).at("sources").size(), 1u);
+    EXPECT_EQ(record.reply(120.0, {}, std::nullopt, std::nullopt, 500, two - 1).at("omitted"), 499);
+    EXPECT_EQ(record.reply(120.0, {}, std::nullopt, std::nullopt, 500, 0).at("omitted"), 500);
+    // Through the command, the reply fits the largest NATS message of a server configured by default
+    EXPECT_LE(command_reply::textOf({{"status", "OK"}, {"reply", bounded}}, 1024 * 1024).sent.size(), 1024u * 1024u);
+}
+
+// The record is written where the model ends the path of a message, under the lock of the model: a non-credible
+// message that reaches its destination is counted under "delivered"
+TEST(IntegrityRecordCommand, ANonCredibleMessageThatIsDeliveredIsRecorded) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json falsified = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                             {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                             {"corruption_functions", json::array({{{"type", "bias"}, {"value", 5.0}, {"credibility", "non_credible"}}})}});
+    ASSERT_EQ(falsified.at("status"), "OK") << falsified.dump();
+    for (int i = 0; i < 3; i++) session.sendMeasurement("substation_1", "S1_" + std::to_string(i), 1.25 + i, "substation_1");
+    session.run(6);
+    EXPECT_EQ(session.receptions().size(), 3u);
+    const json reply = session.sendLive({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1"})}});
+    ASSERT_EQ(reply.at("status"), "OK") << reply.dump();
+    ASSERT_EQ(reply.at("reply").at("sources").size(), 1u) << reply.dump();
+    EXPECT_EQ(reply.at("reply").at("sources")[0].at("seconds"), json::parse("[[1, 0, 0, 1, 0, 0, 0], [2, 0, 0, 1, 0, 0, 0], [3, 0, 0, 1, 0, 0, 0]]"));
+}
+
+namespace {
+
+// A corruption function of the tests: it marks the message non-credible, then fails
+class FailingAfterMarking : public CorruptionFunction {
+    public:
+        void apply(MeasurementReceived&) override { fail(); }
+        void apply(ControlReceived&) override { fail(); }
+
+    private:
+        static void fail() {
+            message_mark::current() |= message_mark::kNonCredible;
+            throw std::runtime_error("a function that fails after marking");
+        }
+};
+
+const ifm::CorruptionFunctionRegistration kFailingAfterMarking(
+    "test_failing_after_marking", [](const nlohmann::json&, const ifm::FunctionContext&) { return std::make_shared<FailingAfterMarking>(); }, "tests");
+
+}  // namespace
+
+// A path that fails leaves no mark to the next message
+TEST(IntegrityRecordCommand, AMessageAfterAPathThatFailedStartsWithoutAMark) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    const json failing = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                           {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                           {"corruption_functions", json::array({{{"type", "test_failing_after_marking"}}})}});
+    ASSERT_EQ(failing.at("status"), "OK") << failing.dump();
+    session.run(1);
+    InformationFlowModel& model = session.model();
+    EXPECT_THROW(model.handleMeasurementSent(MeasurementSent("S1", Value(1.0), 1.0, "SCADA", model.getPath("substation_1", "SCADA"), "substation_1", std::nullopt)),
+                 std::runtime_error);
+    EXPECT_EQ(message_mark::current(), 0);
+    model.handleMeasurementSent(MeasurementSent("S3", Value(1.0), 1.0, "SCADA", model.getPath("substation_3", "SCADA"), "substation_3", std::nullopt));
+    session.run(5);
+    EXPECT_EQ(session.receptions().size(), 1u);
+    const json reply = session.sendLive({{"command", "get_integrity_record"}});
+    EXPECT_TRUE(reply.at("reply").at("sources").empty()) << reply.dump();
+}
+
+namespace {
+
+// A corruption function of the tests, as a plugin may write one: it marks every command it sees non-credible
+class MarkingControls : public CorruptionFunction {
+    public:
+        void apply(MeasurementReceived&) override {}
+        void apply(ControlReceived&) override { message_mark::current() |= message_mark::kNonCredible; }
+};
+
+const ifm::CorruptionFunctionRegistration kMarkingControls(
+    "test_marking_controls", [](const nlohmann::json&, const ifm::FunctionContext&) { return std::make_shared<MarkingControls>(); }, "tests");
+
+tase2::Tase2Extension tagged(tase2::SignalisationType type) {
+    return tase2::Tase2Extension("x", type, tase2::getDefaultCause(type), tase2::QUALITY_VALIDITY_GOOD, false);
+}
+
+}  // namespace
+
+// An RTU answers a general interrogation while the interrogation is on its path: each answer is a message of its own,
+// sent and carried inside the path of the interrogation, on the same thread. An answer starts without the mark of the
+// interrogation, and the interrogation has its own mark again once the answers are on their way.
+TEST(IntegrityRecordCommand, TheAnswersToAnInterrogationStartWithoutItsMarkAndItKeepsItsOwn) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    InformationFlowModel& model = session.model();
+    std::vector<std::pair<std::string, int>> marked;
+    model.setMarkedDeliveryObserver([&](const InformationReceived& info, uint8_t m) { marked.push_back({info.id, m}); });
+    // A status of substation_1, which its RTU keeps for the interrogations
+    Orchestrator::get().emitLater(MeasurementSent("TS_1", Value(true), 1.0, "SCADA", model.getPath("substation_1", "SCADA"), "substation_1",
+                                                  tagged(tase2::SignalisationType::TS)), 1.0);
+    session.run(3);
+    ASSERT_TRUE(marked.empty());
+    // The commands are marked on their way down; a check on the way up verifies what the substation sends
+    const json marking = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                           {"links", json::array({linkBetween("ARP_1", "substation_1")})},
+                                           {"corruption_functions", json::array({{{"type", "test_marking_controls"}}})}});
+    ASSERT_EQ(marking.at("status"), "OK") << marking.dump();
+    const json check = session.sendLive({{"command", "change_network_characteristics"}, {"nodes", json::array()},
+                                         {"links", json::array({linkBetween("substation_1", "ARP_1")})},
+                                         {"corruption_functions", json::array({{{"type", "integrity_check"}}})}});
+    ASSERT_EQ(check.at("status"), "OK") << check.dump();
+    session.run(4);
+    const size_t before = session.receptions().size();
+    Orchestrator::get().emitLater(ControlSent("CG", Value(0.0), 5.0, "substation_1", model.getPath("SCADA", "substation_1"), "CG",
+                                              tagged(tase2::SignalisationType::CG)), 5.0);
+    session.run(10);
+    model.setMarkedDeliveryObserver(nullptr);
+    // The answer, credible, passed the check and reached the SCADA; the interrogation was delivered with its mark
+    EXPECT_EQ(session.receptions().size() - before, 1u);
+    EXPECT_EQ(model.getLinkState("substation_1", "ARP_1").at("corruption_functions").at(0).at("rejected"), 0);
+    ASSERT_EQ(marked.size(), 1u);
+    EXPECT_EQ(marked[0].first, "CG");
+    EXPECT_EQ(marked[0].second, message_mark::kNonCredible);
+    EXPECT_EQ(message_mark::current(), 0);
+}
+
+TEST(IntegrityRecordCommand, AWrongRequestIsRefusedWithWhatToWrite) {
+    SessionDirectory directory;
+    Session session(directory, SessionOptions{});
+    auto status = [&session](const json& command) { return session.sendLive(command).at("status").get<std::string>(); };
+    const std::string limit = std::to_string(ScenarioHandler::kMaxStateElements);
+
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"source", "substation_1"}}),
+              "Command 'get_integrity_record': unknown key 'source' (command, sources, from, to)");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"t_start", 3}}),
+              "Command 'get_integrity_record': unknown key 't_start' (command, sources, from, to); a state is read when the command arrives");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"sources", "substation_1"}}),
+              "Command 'get_integrity_record': 'sources' must be a list of sources (the topics of the messages), at most " + limit);
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"sources", json::array({"substation_1", 2})}}),
+              "Command 'get_integrity_record', sources[1]: a source is given by its topic");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"from", 1.5}}),
+              "Command 'get_integrity_record': 'from' must be a whole second (the time of emission of the messages), e.g. 112");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"to", "end"}}),
+              "Command 'get_integrity_record': 'to' must be a whole second (the time of emission of the messages), e.g. 112");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"to", 1e300}}),
+              "Command 'get_integrity_record': 'to' must be a whole second (the time of emission of the messages), e.g. 112");
+    // A real number that is a whole number is that second
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"from", 3.0}, {"to", 9.0}}), "OK");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"from", 10}, {"to", 9}}),
+              "Command 'get_integrity_record': 'from' (10) is after 'to' (9)");
+    json sources = json::array();
+    for (size_t i = 0; i <= ScenarioHandler::kMaxStateElements; i++) sources.push_back("substation_1");
+    EXPECT_EQ(status({{"command", "get_integrity_record"}, {"sources", sources}}),
+              "Command 'get_integrity_record': " + std::to_string(ScenarioHandler::kMaxStateElements + 1) + " sources asked, at most " + limit +
+                  " in one command: send several commands");
+}
+
+TEST(IntegrityRecordCommand, AScenarioFileWithAWrongCheckOrRecordRequestIsRefusedAtTheStart) {
+    std::string refusal = refusalAtLoad(fileOf({
+        R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+            "corruption_functions": [{"type": "integrity_check", "action": "flag", "session_reset": 5}]})"}));
+    EXPECT_TRUE(contains(refusal, "is refused for node 'ARP_1': Corruption function 'integrity_check': 'session_reset' goes with \"action\": \"drop\"")) << refusal;
+    // A state command reads the model when it arrives: in a file, as the other state commands, it is refused
+    refusal = refusalAtLoad(fileOf({R"({"t_start": 30, "command": "get_integrity_record", "from": 1, "to": 9})"}));
+    EXPECT_TRUE(contains(refusal, "Command 'get_integrity_record': unknown key 't_start' (command, sources, from, to); a state is read when the command arrives")) << refusal;
+    EXPECT_EQ(refusalAtLoad(fileOf({
+                  R"({"t_start": 30, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+                      "corruption_functions": [{"type": "integrity_check", "kinds": ["control"], "session_reset": 5}]})"})),
+              "");
 }

@@ -7,7 +7,9 @@ co-simulation of power systems.
 */
 
 #include "NetworkGraph.h"
+#include "BackupPath.h"
 #include "CommunicationNodes.h"
+#include "FunctionRegistry.h"
 #include "CycosimNode.h"
 #include "Orchestrator.h"
 #include "RTU.h"
@@ -93,7 +95,8 @@ seed_(seed) {
     if (err)
         throw std::runtime_error("Invalid graph");
 
-    // Parse nodes individual characteristics
+    // Parse nodes individual characteristics. A contingency beyond the bound of the forged messages refuses the file
+    loading_ = true;
     std::unordered_set<std::string> nodes_with_specific_characteristics;
     if (config.contains("nodes_characteristics")) {
         for (auto node_charactistics : config["nodes_characteristics"]) {
@@ -118,6 +121,8 @@ seed_(seed) {
             }
         }
     }
+
+    loading_ = false;
 
     // Parse links individual characteristics
     std::unordered_set<std::string> links_with_specific_characteristics;
@@ -417,7 +422,47 @@ void NetworkGraph::addCharacteristicsToNode(std::string node_name, const nlohman
         }
     } catch (const nlohmann::detail::type_error& e) {
         throw std::invalid_argument("Invalid node characteristics: " + std::string(e.what()) + " in:\n" + characteristics.dump());
+    } catch (const ifm::MessageInjection::BeyondTheBound& e) {
+        // Checked when the command was received; at its time, other contingencies can have taken the room: nobody is
+        // there to answer to, and the node is left as it is (the corruption list goes first, nothing has changed)
+        if (mode != Mode::Execute || loading_) throw;
+        spdlog::error("The command for node '{}' is not applied: {}", node_name, e.what());
     }
+}
+
+void NetworkGraph::checkInjectedTotal(const std::vector<std::string>& nodes, const nlohmann::json& list) const {
+    if (nodes.size() < 2 || !list.is_array()) return;  // one node: its own check has counted it
+    // The messages per second that the list gives each node, after its last "clear"
+    const double now = Orchestrator::get().getCurrentTime();
+    int64_t list_units = 0;
+    bool clears = false;
+    for (const auto& config : list) {
+        if (config.empty() || !ifm::isPattern(config)) continue;
+        if (config.value("pattern", std::string()) == "clear") {
+            clears = true;
+            list_units = 0;
+            continue;
+        }
+        ifm::FunctionContext context{0, now};
+        context.validate_only = true;
+        const auto function = ifm::CorruptionFunctionRegistry::get().create(config, context);
+        if (const auto* injection = dynamic_cast<const ifm::MessageInjection*>(function.get())) list_units += injection->rateUnits();
+    }
+    if (list_units == 0) return;
+    std::vector<std::string> cleared;
+    int64_t total = injected_units_;
+    if (clears) {  // the contingencies of the nodes of the command end, once each
+        cleared = nodes;
+        std::sort(cleared.begin(), cleared.end());
+        cleared.erase(std::unique(cleared.begin(), cleared.end()), cleared.end());
+        for (const auto& name : cleared)
+            if (const auto it = node_name_to_id_.find(name); it != node_name_to_id_.end()) total -= getNode(it->second).injectedUnitsKept();
+    }
+    list_units *= static_cast<int64_t>(nodes.size());
+    // Beyond the bound, without the contingencies whose window is over at the time of the command
+    if (total + list_units > ifm::MessageInjection::kMaxTotalUnits) total = injectedUnitsAfter(boundTime(Mode::Validate, now), cleared);
+    total += list_units;
+    if (total > ifm::MessageInjection::kMaxTotalUnits) throw ifm::MessageInjection::BeyondTheBound(ifm::MessageInjection::totalRefusal(total));
 }
 
 void NetworkGraph::reportOneWayBackups() const {
@@ -450,9 +495,158 @@ void NetworkGraph::carryOnFrom(T& info, size_t hop, bool link) {
         spdlog::error("A message held by an element that is not on its path is lost: {}", std::string(info));
         return;
     }
-    if (link ? propagate<From::kAfterLink>(info, hop) : propagate<From::kAfterNode>(info, hop)) return;
+    const bool lost = link ? propagate<From::kAfterLink>(info, hop) : propagate<From::kAfterNode>(info, hop);
+    pathEnded(info, lost);
+    if (lost) return;
     const double time = info.time_received;
     Orchestrator::get().emitLater(std::move(info), time);
+}
+
+void NetworkGraph::endMarkedPath(const InformationReceived& info, bool lost) {
+    const uint8_t mark = message_mark::current();
+    message_mark::current() = 0;
+    if (mark & message_mark::kForged) {
+        injectedPathEnded(info, mark, lost);
+        if (mark & message_mark::kFiller) return;  // never recorded
+    }
+    if (lost) return;  // a loss at an element is recorded there (CommunicationElement::lostHere); a held message keeps its mark
+    if (!integrity_record_) integrity_record_ = std::make_unique<IntegrityRecord>();
+    integrity_record_->delivered(info, mark);
+    if (marked_delivery_observer_) marked_delivery_observer_(info, mark);
+}
+
+void NetworkGraph::recordLost(const InformationReceived& info, uint8_t mark, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link) {
+    if (mark & message_mark::kFiller) return;  // a filler message is never recorded
+    if (!integrity_record_) integrity_record_ = std::make_unique<IntegrityRecord>();
+    const std::string element = link ? getNode(from).getName() + " -> " + getNode(to).getName() : getNode(from).getName();
+    integrity_record_->lost(info, mark, element);
+}
+
+// --- Messages injected at a node ------------------------------------------------------------------------------------
+
+std::vector<graaf::vertex_id_t> NetworkGraph::injectionPath(graaf::vertex_id_t node, const std::string& destination) {
+    const std::string& name = getNode(node).getName();
+    const auto to = node_name_to_id_.find(destination);
+    if (to == node_name_to_id_.end()) throw std::invalid_argument("the destination '" + destination + "' of the messages injected at " + name + " is not a node of the network");
+    if (to->second == node) throw std::invalid_argument("the destination of the messages injected at " + name + " is the node itself: give another node");
+    const auto route = breadthFirstSearchWithCache(node, to->second);
+    if (!route) throw std::invalid_argument("no route from " + name + " to " + destination + " for the messages injected at " + name);
+    for (const graaf::vertex_id_t v : *route) {
+        if (dynamic_cast<const CycosimNode*>(&getNode(v)))
+            throw std::invalid_argument("the route from " + name + " to " + destination + " crosses " + getNode(v).getName() +
+                                        ", a node that forwards its messages to the co-simulated network: messages injected in the model cannot cross it");
+    }
+    return *route;
+}
+
+template <class T>
+bool NetworkGraph::appliesInjected(CommunicationElement& element, T& info) const {
+    const CommunicationElement::InjectedArrival told = element.injectedMessageArrives(info.time_received + kInjectedSimulatedFor, injecting_.now);
+    const bool lost = element.apply(info);
+    element.injectedMessageApplied(told);
+    return lost;
+}
+
+template bool NetworkGraph::appliesInjected(CommunicationElement&, MeasurementReceived&) const;
+template bool NetworkGraph::appliesInjected(CommunicationElement&, ControlReceived&) const;
+
+template <class T>
+void NetworkGraph::injectAs(T& info, uint8_t mark, double now) {
+    const message_mark::PathScope scope(mark);
+    const bool lost = propagate<From::kStart, true>(info);
+    pathEnded(info, lost);
+    if (lost || (mark & message_mark::kFiller)) return;
+    Orchestrator::get().emitLater(std::move(info), now > info.time_received ? now : info.time_received);
+}
+
+void NetworkGraph::inject(ifm::MessageInjection& sender, ifm::MessageInjection::Message& message, std::vector<graaf::vertex_id_t>& path, double now) {
+    const Injecting outer = injecting_;
+    injecting_ = {sender.identity(), now};
+    uint8_t mark = sender.mark();
+    if (message.filler) mark |= message_mark::kFiller;
+    static const std::string none;
+    // A filler message is never delivered: it borrows the path and gives it back; a message that is delivered takes a copy
+    const auto fill = [&](InformationReceived& info) {
+        info.id = std::move(message.id);
+        info.destination = sender.destination();
+        if (message.filler) info.path = std::move(path);
+        else info.path = path;
+        info.topic = std::move(message.topic);
+        info.tase2_data = std::move(message.tase2_data);
+    };
+    if (message.control) {
+        ControlReceived info(ControlSent(none, message.value, now, none, {}, none, std::nullopt), now);
+        fill(info);
+        injectAs(info, mark, now);
+        if (message.filler) path = std::move(info.path);
+    } else {
+        MeasurementReceived info(MeasurementSent(none, message.value, now, none, {}, none, std::nullopt), now);
+        fill(info);
+        injectAs(info, mark, now);
+        if (message.filler) path = std::move(info.path);
+    }
+    injecting_ = outer;
+}
+
+template <class T>
+void NetworkGraph::carryOnInjectedFrom(T& info, size_t hop, bool link, uint64_t injection) {
+    if (hop + (link ? 1 : 0) >= info.path.size()) {
+        spdlog::error("A message held by an element that is not on its path is lost: {}", std::string(info));
+        return;
+    }
+    const Injecting outer = injecting_;
+    injecting_ = {injection, Orchestrator::get().getCurrentTime()};
+    const bool lost = link ? propagate<From::kAfterLink, true>(info, hop) : propagate<From::kAfterNode, true>(info, hop);
+    const bool filler = message_mark::current() & message_mark::kFiller;  // never delivered
+    pathEnded(info, lost);
+    injecting_ = outer;
+    if (lost || filler) return;
+    const double time = info.time_received;
+    Orchestrator::get().emitLater(std::move(info), time);
+}
+
+void NetworkGraph::carryOnInjected(MeasurementReceived& info, size_t hop, bool link, uint64_t injection) {
+    carryOnInjectedFrom(info, hop, link, injection);
+}
+
+void NetworkGraph::carryOnInjected(ControlReceived& info, size_t hop, bool link, uint64_t injection) {
+    carryOnInjectedFrom(info, hop, link, injection);
+}
+
+void NetworkGraph::injectedPathEnded(const InformationReceived& info, uint8_t mark, bool lost) {
+    if (lost && (mark & message_mark::kHeld)) return;  // an element holds it: its path goes on later
+    if (info.path.empty()) return;
+    using Outcome = ifm::MessageInjection::Outcome;
+    const Outcome outcome = !lost ? Outcome::kReached
+                            : ((mark & message_mark::kLost) && !(mark & message_mark::kLostInReset)) ? Outcome::kRejected
+                                                                                                       : Outcome::kLost;
+    getNode(info.path.front()).injectedMessageEnded(injecting_.identity, outcome);
+}
+
+void NetworkGraph::injectedHeldEnded(const InformationReceived& info, uint64_t injection) {
+    const Injecting outer = injecting_;
+    injecting_ = {injection, Orchestrator::get().getCurrentTime()};
+    pathEnded(info, true);
+    injecting_ = outer;
+}
+
+void NetworkGraph::injectedHeldLost(const HeldMessage& message) {
+    if (message.path.empty()) return;
+    getNode(message.path.front()).injectedMessageEnded(message.injection, ifm::MessageInjection::Outcome::kLost);
+}
+
+int64_t NetworkGraph::injectedUnitsAfter(double after, const CommunicationElement* except) const {
+    int64_t units = 0;
+    for (const auto& node : graph_fast_node_accesser_)
+        if (node.get() != except) units += node->injectedUnits(after);
+    return units;
+}
+
+int64_t NetworkGraph::injectedUnitsAfter(double after, const std::vector<std::string>& except) const {
+    int64_t units = 0;
+    for (const auto& node : graph_fast_node_accesser_)
+        if (std::find(except.begin(), except.end(), node->getName()) == except.end()) units += node->injectedUnits(after);
+    return units;
 }
 
 size_t NetworkGraph::clearContingencies() {

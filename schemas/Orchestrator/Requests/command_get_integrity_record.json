@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GetIntegrityRecordCommandRequest",
+  "description": "What became of the non-credible messages, per pair (source, destination) and per second of emission, over the last 120 seconds seen. At most 500 sources in one command; a longer list is sent as several commands. The command takes no start time: the record is read when the command arrives",
+  "type": "object",
+  "properties": {
+    "command": {
+      "type": "string",
+      "const": "get_integrity_record"
+    },
+    "sources": {
+      "type": "array",
+      "description": "Sources asked: the topics of the messages (a substation); a source asked twice is returned once. Empty or absent: every pair recorded, at most 500 in the reply",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 500
+    },
+    "from": {
+      "type": "integer",
+      "description": "First second of emission returned (included), a whole number (3 or 3.0); by default the first second kept"
+    },
+    "to": {
+      "type": "integer",
+      "description": "Last second of emission returned (included), a whole number (3 or 3.0); by default the latest second seen. Not before 'from'"
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "additionalProperties": false,
+  "examples": [
+    {
+      "command": "get_integrity_record",
+      "sources": [
+        "substation_1",
+        "substation_2"
+      ],
+      "from": 100,
+      "to": 160
+    }
+  ]
+}

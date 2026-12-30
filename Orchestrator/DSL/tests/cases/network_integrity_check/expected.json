@@ -1,0 +1,75 @@
+{
+  "applied": [
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "corruption_functions": [
+          {
+            "action": "drop",
+            "kinds": [
+              "control"
+            ],
+            "session_reset": 5,
+            "type": "integrity_check"
+          }
+        ],
+        "links": [],
+        "nodes": [
+          "SCADA"
+        ]
+      },
+      "t": 1.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "corruption_functions": [
+          {
+            "destination": "SCADA",
+            "duration": 30,
+            "pattern": "forged_messages",
+            "rate": 200,
+            "type": "pattern"
+          }
+        ],
+        "links": [],
+        "nodes": [
+          "ARP_1"
+        ]
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "command": "change_network_characteristics",
+        "corruption_functions": [
+          {
+            "credibility": "credible",
+            "destination": "SCADA",
+            "duration": 2,
+            "messages": [
+              {
+                "id": "NETWORK_B1_U_value",
+                "topic": "substation_1",
+                "validity": "good",
+                "value": 0
+              }
+            ],
+            "pattern": "forged_messages",
+            "rate": 1,
+            "type": "pattern"
+          }
+        ],
+        "links": [],
+        "nodes": [
+          "ARP_2"
+        ]
+      },
+      "t": 3.0
+    }
+  ],
+  "rejections": {
+    "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", corruption pattern forged_messages(destination: \"SCADA\", rate: 100);": "Pattern 'forged_messages': the messages leave from a node: send the pattern to the node they start from (\"nodes\"), not to a link (line 1: \"after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", corruption pattern forged_messages(destination: \"SCADA\", rate: 100);\")",
+    "after 1 seconds, change network characteristics node \"ARP_1\", corruption integrity_check(action: explode);": "Corruption function 'integrity_check': 'action' must be \"drop\", \"flag\", \"count\" or \"trust\" (what is done with a non-credible message) (line 1: \"after 1 seconds, change network characteristics node \"ARP_1\", corruption integrity_check(action: explode);\")"
+  }
+}

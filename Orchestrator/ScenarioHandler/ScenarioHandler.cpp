@@ -50,6 +50,7 @@ enum class Command {
     GetNodeState,
     GetLinkState,
     GetNetworkState,
+    GetIntegrityRecord,
     GetSimulationName,
     GetInitialClockTime,
     AddDslSubscription,
@@ -81,6 +82,7 @@ const std::unordered_map<std::string, Command> COMMANDS = {
     {"get_node_state", Command::GetNodeState},
     {"get_link_state", Command::GetLinkState},
     {"get_network_state", Command::GetNetworkState},
+    {"get_integrity_record", Command::GetIntegrityRecord},
     {"get_simulation_name", Command::GetSimulationName},
     {"get_initial_clock_time", Command::GetInitialClockTime},
     {"add_dsl_subscription", Command::AddDslSubscription},
@@ -531,12 +533,24 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                 // removes ({}). There is nothing to check in a removal, and the model removes a function it is handed
                 // empty whatever the mode, which would take the function away before the time of the command.
                 nlohmann::json checked;
+                // Checked when it is received: the bound of the forged messages counts what is not over by its time
+                std::optional<NetworkGraph::BoundCheckTime> bound_time;
                 if (mode == Mode::Validate) {
+                    bound_time.emplace(information_flow_model_.boundCheckedAt(t_start));
                     checked = functions;
                     for (const char* function : {"delay_function", "drop_function"}) {
                         if (checked.contains(function) && checked[function].empty()) checked.erase(function);
                     }
                 }
+                // Once each element is checked: the forged messages of the model are bounded together, and the nodes
+                // of the command count together
+                const auto checkTotal = [&] {
+                    if (!checked.contains("corruption_functions")) return;
+                    std::vector<std::string> nodes;
+                    for (const auto& element : elements)
+                        if (!element.is_link) nodes.push_back(element.name);
+                    information_flow_model_.checkInjectedTotal(nodes, checked["corruption_functions"]);
+                };
 
                 // With a stagger, the elements get the functions one after the other (nodes, then links, as written)
                 const double stagger = staggerOf(scenario);
@@ -545,6 +559,7 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                         startStaggeredChange(elements, functions, std::make_shared<const nlohmann::json>(scenario), t_start, stagger, origin);
                     } else {
                         for (const auto& element : elements) changeElement(element, checked, mode);
+                        checkTotal();
                     }
                     return reply;
                 }
@@ -568,6 +583,7 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                     // characteristics change now, and a refusal goes to the caller
                     for (const auto& element : elements) changeElement(element, functions, mode);
                 }
+                if (mode == Mode::Validate) checkTotal();
                 break;
             }
             case Command::ClearNetworkContingencies: {
@@ -605,6 +621,12 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                 // State of nodes and links of the information flow model (what the elements are doing, not their configuration)
                 nlohmann::json state = stateReply(scenario_type, scenario, mode);
                 if (mode == Mode::Execute) reply["reply"] = std::move(state);
+                break;
+            }
+            case Command::GetIntegrityRecord: {
+                // What became of the non-credible messages, per source and destination and per second (IntegrityRecord.h)
+                nlohmann::json record = integrityRecordReply(scenario, mode);
+                if (mode == Mode::Execute) reply["reply"] = std::move(record);
                 break;
             }
             case Command::GetSimulationName: {
@@ -882,6 +904,40 @@ void ScenarioHandler::stopStaggeredChangesAt(double time) {
     } else {
         stopStaggeredChanges();
     }
+}
+
+nlohmann::json ScenarioHandler::integrityRecordReply(const nlohmann::json& scenario, Mode mode) {
+    const std::string command = "get_integrity_record";
+    const std::string owner = "Command '" + command + "'";
+    checkStateCommandKeys(scenario, command, {"sources", "from", "to"});
+    const std::string limit = std::to_string(kMaxStateElements);
+    std::vector<std::string> sources;
+    if (scenario.contains("sources")) {
+        const nlohmann::json& list = scenario["sources"];
+        if (!list.is_array()) throw std::invalid_argument(owner + ": 'sources' must be a list of sources (the topics of the messages), at most " + limit);
+        if (list.size() > kMaxStateElements)
+            throw std::invalid_argument(owner + ": " + std::to_string(list.size()) + " sources asked, at most " + limit + " in one command: send several commands");
+        for (size_t i = 0; i < list.size(); i++) {
+            if (!list[i].is_string()) throw std::invalid_argument(owner + ", sources[" + std::to_string(i) + "]: a source is given by its topic");
+            sources.push_back(list[i].get<std::string>());
+        }
+    }
+    const auto second = [&owner, &scenario](const char* key) -> std::optional<int64_t> {
+        if (!scenario.contains(key)) return std::nullopt;
+        const nlohmann::json& t = scenario[key];
+        if (t.is_number_integer()) return t.get<int64_t>();
+        // A real number that is a whole number (3.0) is that second
+        const double value = t.is_number() ? t.get<double>() : std::nan("");
+        if (!(std::isfinite(value) && value == std::floor(value) && std::fabs(value) < 9e15))
+            throw std::invalid_argument(owner + ": '" + key + "' must be a whole second (the time of emission of the messages), e.g. 112");
+        return static_cast<int64_t>(value);
+    };
+    const std::optional<int64_t> from = second("from");
+    const std::optional<int64_t> to = second("to");
+    if (from && to && *from > *to)
+        throw std::invalid_argument(owner + ": 'from' (" + std::to_string(*from) + ") is after 'to' (" + std::to_string(*to) + ")");
+    if (mode != Mode::Execute) return nullptr;
+    return information_flow_model_.getIntegrityRecord(sources, from, to, kMaxStateElements);
 }
 
 nlohmann::json ScenarioHandler::stateReply(const std::string& command, const nlohmann::json& scenario, Mode mode) {

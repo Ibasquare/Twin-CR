@@ -17,6 +17,8 @@ add_executable(dsl_test
     DslTestRunner.cpp
     ${DSL_TEST_SCENARIO_HANDLER_DIR}/TestDoubles.cpp
     ${DSL_TEST_IFM_MODELS_DIR}/Register.cpp
+    ${DSL_TEST_IFM_MODELS_DIR}/ForgedMessages.cpp
+    ${DSL_TEST_IFM_MODELS_DIR}/IntegrityCheck.cpp
     ${DSL_TEST_IFM_MODELS_DIR}/PlausibilityCheck.cpp
 )
 target_include_directories(dsl_test PRIVATE ${DSL_TEST_SCENARIO_HANDLER_DIR} ${DSL_TEST_IFM_MODELS_DIR})

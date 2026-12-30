@@ -21,6 +21,7 @@
     { "$ref": "command_get_node_state.json" },
     { "$ref": "command_get_link_state.json" },
     { "$ref": "command_get_network_state.json" },
+    { "$ref": "command_get_integrity_record.json" },
     { "$ref": "command_command_injection.json" },
     { "$ref": "command_command_injection_received.json" },
     { "$ref": "command_command_injection_game_master.json" },

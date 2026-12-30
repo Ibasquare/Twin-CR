@@ -51,10 +51,10 @@
     "integrityPatternDelay": {"type": "number", "description": "Seconds from the moment the command takes effect to the start of the contingency", "minimum": 0, "default": 0},
     "integrityPatternDuration": {"type": "number", "description": "Length of the contingency in seconds (default: until cleared)", "exclusiveMinimum": 0},
     "integrityNeedsACheck": {
-      "description": "credibility needs a plausibility check; non_credible needs a tolerance or a range in it",
+      "description": "credible needs a plausibility check; non_credible with a plausibility check needs a tolerance or a range in it (without one, only the protection of the messages fails)",
       "allOf": [
         {
-          "if": {"required": ["credibility"]},
+          "if": {"properties": {"credibility": {"const": "credible"}}, "required": ["credibility"]},
           "then": {
             "required": ["plausibility"],
             "properties": {
@@ -67,7 +67,7 @@
             "properties": {
               "credibility": {"const": "non_credible"}
             },
-            "required": ["credibility"]
+            "required": ["credibility", "plausibility"]
           },
           "then": {
             "properties": {
@@ -84,6 +84,11 @@
         }
       ]
     },
+    "integrityNonCredibleWithoutCheck": {
+      "description": "An effect that delivers values that were or could be true is non_credible only without a plausibility check: its values pass the check, only the protection of the messages fails",
+      "if": {"properties": {"credibility": {"const": "non_credible"}}, "required": ["credibility"]},
+      "then": {"not": {"required": ["plausibility"]}}
+    },
     "integrityRealStates": {
       "description": "A state effect acts on analogue signals (states that travel as real numbers) only with their identifiers and both bounds of the valid positions",
       "if": {
@@ -95,11 +100,26 @@
         "required": ["kinds"]
       },
       "then": {
-        "required": ["signals", "plausibility"],
-        "properties": {
-          "plausibility": {"required": ["min", "max"]}
-        }
+        "required": ["signals"],
+        "anyOf": [
+          {"required": ["plausibility"], "properties": {"plausibility": {"required": ["min", "max"]}}},
+          {"required": ["positions"]}
+        ]
       }
+    },
+    "integrityPositions": {
+      "type": "object",
+      "description": "The valid positions of a state, first and last, declared without a plausibility check (with credibility non_credible, wrong_state then delivers another valid state whose protection fails)",
+      "properties": {
+        "min": {"type": "number", "description": "First valid position"},
+        "max": {"type": "number", "description": "Last valid position, not below min"}
+      },
+      "required": ["min", "max"],
+      "additionalProperties": false
+    },
+    "integrityPositionsOnce": {
+      "description": "The valid positions are given once: in positions, or as the range of plausibility",
+      "not": {"required": ["positions", "plausibility"]}
     }
   },
   "oneOf": [
@@ -239,7 +259,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -271,7 +291,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -305,7 +325,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -338,7 +358,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -372,7 +392,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -404,7 +424,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -442,7 +462,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -491,14 +511,15 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type"],
       "allOf": [
         {"$ref": "#/definitions/integrityRelativeStart"},
-        {"$ref": "#/definitions/integrityNeedsACheck"}
+        {"$ref": "#/definitions/integrityNeedsACheck"},
+        {"$ref": "#/definitions/integrityNonCredibleWithoutCheck"}
       ],
       "additionalProperties": false,
       "examples": [{"type": "frozen", "kinds": ["analogue", "status"], "start": 1, "duration": 30, "relative_times": true, "credibility": "credible", "plausibility": {"max_rate": 1000}}]
@@ -524,14 +545,15 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "record"],
       "allOf": [
         {"$ref": "#/definitions/integrityRelativeStart"},
-        {"$ref": "#/definitions/integrityNeedsACheck"}
+        {"$ref": "#/definitions/integrityNeedsACheck"},
+        {"$ref": "#/definitions/integrityNonCredibleWithoutCheck"}
       ],
       "additionalProperties": false,
       "examples": [{"type": "replay", "record": 5, "max_samples": 64, "kinds": ["analogue"], "duration": 30}]
@@ -539,7 +561,7 @@
     {
       "title": "WrongStateIntegrityFunction",
       "type": "object",
-      "description": "Integrity function that delivers another valid state; the valid positions are given by both bounds of plausibility, or are 0 and 1",
+      "description": "Integrity function that delivers another valid state; the valid positions are given by both bounds of positions or of plausibility, or are 0 and 1",
       "properties": {
         "type": {"const": "wrong_state"},
         "signals": {"$ref": "#/definitions/integritySignals"},
@@ -555,7 +577,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {
           "allOf": [
             {"$ref": "#/definitions/integrityPlausibility"},
@@ -564,21 +586,25 @@
             }
           ]
         },
+        "positions": {"$ref": "#/definitions/integrityPositions"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type"],
       "allOf": [
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"},
-        {"$ref": "#/definitions/integrityRealStates"}
+        {"$ref": "#/definitions/integrityRealStates"},
+        {"$ref": "#/definitions/integrityNonCredibleWithoutCheck"},
+        {"$ref": "#/definitions/integrityPositionsOnce"}
       ],
       "additionalProperties": false,
-      "examples": [{"type": "wrong_state", "kinds": ["status"], "duration": 30}]
+      "examples": [{"type": "wrong_state", "kinds": ["status"], "duration": 30}, {"type": "wrong_state", "kinds": ["status"], "duration": 30, "credibility": "non_credible"},
+                   {"type": "wrong_state", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"], "positions": {"min": 1, "max": 2}, "credibility": "non_credible"}]
     },
     {
       "title": "InvalidStateIntegrityFunction",
       "type": "object",
-      "description": "Integrity function that delivers a position out of the valid positions declared in plausibility (min and max)",
+      "description": "Integrity function that delivers a position out of the valid positions, declared in positions or in plausibility (min and max)",
       "properties": {
         "type": {"const": "invalid_state"},
         "value": {"type": "integer", "description": "Position delivered, out of the valid ones (default: the first one after max)"},
@@ -595,20 +621,23 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["non_credible"]},
         "plausibility": {
           "allOf": [
             {"$ref": "#/definitions/integrityPlausibility"},
             {"required": ["min", "max"]}
           ]
         },
+        "positions": {"$ref": "#/definitions/integrityPositions"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
-      "required": ["type", "plausibility"],
+      "required": ["type"],
       "allOf": [
         {"$ref": "#/definitions/integrityRelativeStart"},
         {"$ref": "#/definitions/integrityNeedsACheck"},
-        {"$ref": "#/definitions/integrityRealStates"}
+        {"$ref": "#/definitions/integrityRealStates"},
+        {"$ref": "#/definitions/integrityPositionsOnce"},
+        {"description": "The valid positions are mandatory", "anyOf": [{"required": ["plausibility"]}, {"required": ["positions"]}]}
       ],
       "additionalProperties": false,
       "examples": [{"type": "invalid_state", "value": 3, "kinds": ["status"], "duration": 30, "credibility": "non_credible", "plausibility": {"min": 0, "max": 1}}]
@@ -633,7 +662,7 @@
         "start": {"$ref": "#/definitions/integrityStart"},
         "duration": {"$ref": "#/definitions/integrityDuration"},
         "relative_times": {"$ref": "#/definitions/integrityRelativeTimes"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -647,9 +676,10 @@
             }
           },
           "then": {
-            "properties": {
-              "credibility": {"const": "credible"}
-            }
+            "anyOf": [
+              {"properties": {"credibility": {"const": "credible"}}},
+              {"not": {"required": ["plausibility"]}}
+            ]
           }
         },
         {
@@ -691,7 +721,7 @@
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
         "delay": {"$ref": "#/definitions/integrityPatternDelay"},
         "duration": {"$ref": "#/definitions/integrityPatternDuration"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -723,13 +753,14 @@
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
         "delay": {"$ref": "#/definitions/integrityPatternDelay"},
         "duration": {"$ref": "#/definitions/integrityPatternDuration"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "pattern"],
       "allOf": [
-        {"$ref": "#/definitions/integrityNeedsACheck"}
+        {"$ref": "#/definitions/integrityNeedsACheck"},
+        {"$ref": "#/definitions/integrityNonCredibleWithoutCheck"}
       ],
       "additionalProperties": false,
       "examples": [{"type": "pattern", "pattern": "frozen_values", "kinds": ["analogue", "status"], "delay": 0.5, "duration": 10}]
@@ -755,13 +786,14 @@
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
         "delay": {"$ref": "#/definitions/integrityPatternDelay"},
         "duration": {"$ref": "#/definitions/integrityPatternDuration"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "pattern", "record"],
       "allOf": [
-        {"$ref": "#/definitions/integrityNeedsACheck"}
+        {"$ref": "#/definitions/integrityNeedsACheck"},
+        {"$ref": "#/definitions/integrityNonCredibleWithoutCheck"}
       ],
       "additionalProperties": false,
       "examples": [{"type": "pattern", "pattern": "replayed_values", "record": 2, "max_samples": 16, "kinds": ["analogue"], "duration": 10}]
@@ -788,7 +820,7 @@
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
         "delay": {"$ref": "#/definitions/integrityPatternDelay"},
         "duration": {"$ref": "#/definitions/integrityPatternDuration"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -820,7 +852,7 @@
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
         "delay": {"$ref": "#/definitions/integrityPatternDelay"},
         "duration": {"$ref": "#/definitions/integrityPatternDuration"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
@@ -851,23 +883,26 @@
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
         "delay": {"$ref": "#/definitions/integrityPatternDelay"},
         "duration": {"$ref": "#/definitions/integrityPatternDuration"},
-        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured)", "enum": ["credible", "non_credible"]},
+        "credibility": {"description": "How the delivered values stand to the plausibility check (absent: the effect as configured); non_credible marks every message changed as non-credible, which an integrity_check detects", "enum": ["credible", "non_credible"]},
         "plausibility": {"$ref": "#/definitions/integrityPlausibility"},
+        "positions": {"$ref": "#/definitions/integrityPositions"},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "pattern"],
       "allOf": [
         {"$ref": "#/definitions/integrityNeedsACheck"},
         {"$ref": "#/definitions/integrityRealStates"},
+        {"$ref": "#/definitions/integrityPositionsOnce"},
         {
-          "description": "The non-credible form needs both bounds of the valid positions; value belongs to it",
-          "if": {"properties": {"credibility": {"const": "non_credible"}}, "required": ["credibility"]},
-          "then": {"required": ["plausibility"], "properties": {"plausibility": {"required": ["min", "max"]}}},
+          "description": "The non-credible form with a plausibility check delivers a position that does not exist: it needs both bounds of the valid positions, and value belongs to it. Without a check, the non-credible form delivers another valid state",
+          "if": {"properties": {"credibility": {"const": "non_credible"}}, "required": ["credibility", "plausibility"]},
+          "then": {"properties": {"plausibility": {"required": ["min", "max"]}}},
           "else": {"not": {"required": ["value"]}}
         }
       ],
       "additionalProperties": false,
-      "examples": [{"type": "pattern", "pattern": "wrong_states", "value": 5, "kinds": ["status"], "duration": 10, "credibility": "non_credible", "plausibility": {"min": 0, "max": 1}}]
+      "examples": [{"type": "pattern", "pattern": "wrong_states", "value": 5, "kinds": ["status"], "duration": 10, "credibility": "non_credible", "plausibility": {"min": 0, "max": 1}},
+                   {"type": "pattern", "pattern": "wrong_states", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"], "duration": 10, "credibility": "non_credible", "positions": {"min": 1, "max": 2}}]
     },
     {
       "title": "BadQualityIntegrityContingency",
@@ -889,10 +924,58 @@
         "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"},
         "delay": {"$ref": "#/definitions/integrityPatternDelay"},
         "duration": {"$ref": "#/definitions/integrityPatternDuration"},
+        "credibility": {"description": "non_credible marks every message changed as non-credible, which an integrity_check detects; the validity \"invalid\" is non-credible by nature", "enum": ["credible", "non_credible"]},
         "max_signals": {"$ref": "#/definitions/integrityMaxSignals"}
       },
       "required": ["type", "pattern"],
-      "additionalProperties": false
+      "allOf": [
+        {
+          "description": "The validity invalid (the default) is non-credible by nature",
+          "if": {"not": {"properties": {"validity": {"const": "questionable"}}, "required": ["validity"]}},
+          "then": {"properties": {"credibility": {"const": "non_credible"}}}
+        }
+      ],
+      "additionalProperties": false,
+      "examples": [{"type": "pattern", "pattern": "bad_quality", "validity": "questionable", "credibility": "non_credible", "duration": 10}]
+    },
+    {
+      "title": "ForgedMessagesIntegrityContingency",
+      "type": "object",
+      "description": "Messages that nobody sent, injected at the node the pattern is sent to (refused on a link): the k-th one is sent at the time of the command + delay + k / rate, while it is before the end of the window, and crosses the functions of the node and of every element of its path to the destination. Without messages, each one is a filler message that loads the elements and is discarded where its path ends; with messages, the messages of the list are sent in turn and delivered as a message of their topic is",
+      "properties": {
+        "type": {"const": "pattern"},
+        "pattern": {"const": "forged_messages"},
+        "destination": {"type": "string", "minLength": 1, "description": "The node the messages go to: another node, with a route from the node that crosses no node of the co-simulated network"},
+        "rate": {"type": "number", "exclusiveMinimum": 0, "maximum": 20000, "description": "Messages per second. The forged messages of the whole model that are not over, in force or to come, total 20000 messages per second at most, added to the millionth: a contingency that would go beyond is refused, by command, in a scenario file and in the cyber configuration file. A larger volume is a flood, the load of a queue (the delay pattern ddos)"},
+        "credibility": {"description": "non_credible (the default): an integrity_check rejects them; credible: they pass it", "enum": ["credible", "non_credible"], "default": "non_credible"},
+        "messages": {
+          "type": "array",
+          "description": "The messages sent in turn; absent: filler messages",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string", "minLength": 1, "maxLength": 127, "not": {"const": "forged_filler"}},
+              "topic": {"type": "string", "minLength": 1, "maxLength": 127},
+              "value": {"type": ["number", "boolean"]},
+              "kind": {"enum": ["measurement", "control"], "default": "measurement"},
+              "validity": {"description": "The TASE.2 validity of the message; absent: a message without TASE.2 data", "enum": ["good", "invalid", "questionable"]}
+            },
+            "required": ["id", "topic", "value"],
+            "additionalProperties": false
+          }
+        },
+        "delay": {"$ref": "#/definitions/integrityPatternDelay"},
+        "duration": {"$ref": "#/definitions/integrityPatternDuration"}
+      },
+      "required": ["type", "pattern", "destination", "rate"],
+      "additionalProperties": false,
+      "examples": [
+        {"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 200, "duration": 30},
+        {"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 1, "credibility": "credible", "duration": 20,
+         "messages": [{"id": "NETWORK_B1_U_value", "topic": "substation_1", "value": 0.0, "validity": "good"}]}
+      ]
     },
     {
       "title": "ClearIntegrityContingencies",
@@ -904,6 +987,45 @@
       },
       "required": ["type", "pattern"],
       "additionalProperties": false
+    },
+    {
+      "title": "IntegrityCheck",
+      "type": "object",
+      "description": "Integrity check of the element where the protection of the messages is verified: a credible message passes; a non-credible message that it covers is lost at the element (drop), delivered with its validity invalid (flag), delivered as it came (count) or delivered as a credible message (trust). It acts from the moment it takes effect until it is replaced; the general interrogation is never covered",
+      "properties": {
+        "type": {"const": "integrity_check"},
+        "action": {
+          "description": "What is done with a non-credible message that the check covers",
+          "enum": ["drop", "flag", "count", "trust"],
+          "default": "drop"
+        },
+        "session_reset": {
+          "type": "number",
+          "description": "Seconds, with drop only: after a rejection, every covered message from the same neighbour that leaves the element within that time is lost too, credible or not",
+          "minimum": 0,
+          "default": 0
+        },
+        "signals": {"$ref": "#/definitions/integritySignals"},
+        "topics": {"$ref": "#/definitions/integrityTopics"},
+        "kinds": {
+          "type": "array",
+          "description": "Kinds of signal covered (default: analogue, status and control)",
+          "minItems": 1,
+          "items": {"enum": ["analogue", "status", "control"]}
+        },
+        "share": {"$ref": "#/definitions/integrityShare"},
+        "selection_seed": {"$ref": "#/definitions/integritySelectionSeed"}
+      },
+      "required": ["type"],
+      "allOf": [
+        {
+          "description": "A session ends at a rejection: session_reset goes with drop",
+          "if": {"required": ["session_reset"]},
+          "then": {"properties": {"action": {"const": "drop"}}}
+        }
+      ],
+      "additionalProperties": false,
+      "examples": [{"type": "integrity_check", "action": "drop", "kinds": ["control"], "session_reset": 5}, {"type": "integrity_check", "action": "flag", "topics": ["substation_*"]}]
     },
     {
       "title": "PlausibilityCheck",
@@ -923,8 +1045,8 @@
           "additionalProperties": false
         },
         "action": {
-          "description": "What is done with a rejected value: count it only; set its validity to invalid (flag); deliver the last accepted value of the signal, flagged (hold_last)",
-          "enum": ["count", "flag", "hold_last"],
+          "description": "What is done with a rejected value: count it only; set its validity to invalid (flag); deliver the last accepted value of the signal, flagged (hold_last); lose the message at the element (drop)",
+          "enum": ["count", "flag", "hold_last", "drop"],
           "default": "flag"
         },
         "signals": {"$ref": "#/definitions/integritySignals"},

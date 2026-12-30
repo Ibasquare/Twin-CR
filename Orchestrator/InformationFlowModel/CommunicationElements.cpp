@@ -16,6 +16,8 @@ co-simulation of power systems.
 #include <cstdlib>
 #include <iterator>
 #include <limits>
+#include <sstream>
+#include <type_traits>
 #include <memory>
 
 using ifm::describeDropFunction;
@@ -145,6 +147,7 @@ void CommunicationElement::rescheduleAvailabilityProcess() {
     armAvailabilityCheck();
     armBackupCheck();
     armContingencyEnd();
+    injectionsChanged();
     if (holding_) holding_->release_at = std::numeric_limits<double>::infinity();
     afterDelayChange();
 }
@@ -152,16 +155,52 @@ void CommunicationElement::rescheduleAvailabilityProcess() {
 bool CommunicationElement::keepIfHeld(const MeasurementReceived& info) {
     if (!(*delay_function_)->wasHeld()) return 1;  // lost
     Holding& h = holding();
-    h.held.emplace_back(info, false).hop = positionIn(info.path);
+    h.held.emplace_back(info, false, message_mark::current()).hop = positionIn(info.path);  // with the mark of the message
     if ((*delay_function_)->nextRelease() < h.release_at) armRelease((*delay_function_)->nextRelease());
+    if (message_mark::current() & message_mark::kForged) {
+        // An injected message: not lost, its path goes on later; it keeps the identity of its contingency
+        h.held.back().injection = graph_->injectionInProgress();
+        message_mark::current() |= message_mark::kHeld;
+    }
     return 1;
 }
 
 bool CommunicationElement::keepIfHeld(const ControlReceived& info) {
     if (!(*delay_function_)->wasHeld()) return 1;  // lost
     Holding& h = holding();
-    h.held.emplace_back(info, true).hop = positionIn(info.path);
+    h.held.emplace_back(info, true, message_mark::current()).hop = positionIn(info.path);  // with the mark of the message
     if ((*delay_function_)->nextRelease() < h.release_at) armRelease((*delay_function_)->nextRelease());
+    if (message_mark::current() & message_mark::kForged) {
+        // An injected message: not lost, its path goes on later; it keeps the identity of its contingency
+        h.held.back().injection = graph_->injectionInProgress();
+        message_mark::current() |= message_mark::kHeld;
+    }
+    return 1;
+}
+
+template <class T>
+static inline bool corruptWith(const std::vector<std::shared_ptr<CorruptionFunction>>& functions, T& info) {
+    for (auto& corruption_function : functions) {
+        corruption_function->apply(info);
+        if (message_mark::current() & message_mark::kLost) [[unlikely]] return 1;
+    }
+    return 0;
+}
+
+bool CommunicationElement::corrupt(MeasurementReceived& info) {
+    if (corruptWith(corruption_functions_, info)) [[unlikely]] return lostHere(info);
+    return 0;
+}
+
+bool CommunicationElement::corrupt(ControlReceived& info) {
+    if (corruptWith(corruption_functions_, info)) [[unlikely]] return lostHere(info);
+    return 0;
+}
+
+bool CommunicationElement::lostHere(const InformationReceived& info) {
+    // A non-credible message, or one lost in a reset, goes to the integrity record of the graph
+    const uint8_t mark = message_mark::current();
+    if (graph_ && (mark & (message_mark::kNonCredible | message_mark::kForged | message_mark::kLostInReset))) graph_->recordLost(info, mark, vertex_from_, vertex_to_, link_);
     return 1;
 }
 
@@ -247,7 +286,10 @@ void CommunicationElement::onRelease(uint64_t generation) {
         scratch.gone.assign(h.held.size(), 0);
         for (const auto& r : scratch.released) {
             scratch.gone[r.index] = 1;
-            if (r.lost) continue;  // lost by the delay function, which counts it
+            if (r.lost) {  // lost by the delay function, which counts it
+                if (h.held[r.index].mark & message_mark::kForged) graph_->injectedHeldLost(h.held[r.index]);
+                continue;
+            }
             h.held[r.index].time_received = r.time_received;
             leaving.push_back(std::move(h.held[r.index]));
         }
@@ -275,7 +317,9 @@ void CommunicationElement::onRelease(uint64_t generation) {
 void CommunicationElement::carryOn(HeldMessage& m) {
     // As genericApply() and the node would have done if the delay function had given the time at once, the corruption
     // functions read at the time the message leaves the element; then the rest of its path (NetworkGraph::carryOn).
-    // The strings and the path are moved, not copied.
+    // The strings and the path are moved, not copied. The message is the message in progress again, with its mark, until
+    // its path ends; the mark in progress before is given back then, whatever happens on the way.
+    const message_mark::PathScope path(m.mark);
     const auto fill = [&m](InformationReceived& info) {
         info.id = std::move(m.id);
         info.destination = std::move(m.destination);
@@ -284,19 +328,37 @@ void CommunicationElement::carryOn(HeldMessage& m) {
         info.tase2_data = std::move(m.tase2_data);
     };
     static const std::string none;
+    // A message injected at a node goes on its own walk (NetworkGraph::carryOnInjected)
+    if (m.mark & message_mark::kForged) [[unlikely]] return m.control ? carryOnInjected<ControlReceived>(m) : carryOnInjected<MeasurementReceived>(m);
     if (m.control) {
         ControlReceived info(ControlSent(none, m.value, m.time_sent, none, {}, none, std::nullopt), m.time_received);
         fill(info);
-        for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
+        if (applyCorruptionFunctions(info)) return;  // lost at the element: it goes no further
         afterRelease(info);
         graph_->carryOn(info, m.hop, link_);
     } else {
         MeasurementReceived info(MeasurementSent(none, m.value, m.time_sent, none, {}, none, std::nullopt), m.time_received);
         fill(info);
-        for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
+        if (applyCorruptionFunctions(info)) return;  // lost at the element: it goes no further
         afterRelease(info);
         graph_->carryOn(info, m.hop, link_);
     }
+}
+
+template <class T>
+void CommunicationElement::carryOnInjected(HeldMessage& m) {
+    // As carryOn(), inside the scope of its path; a filler message is never published
+    static const std::string none;
+    using Sent = std::conditional_t<std::is_same_v<T, ControlReceived>, ControlSent, MeasurementSent>;
+    T info(Sent(none, m.value, m.time_sent, none, {}, none, std::nullopt), m.time_received);
+    info.id = std::move(m.id);
+    info.destination = std::move(m.destination);
+    info.path = std::move(m.path);
+    info.topic = std::move(m.topic);
+    info.tase2_data = std::move(m.tase2_data);
+    if (applyCorruptionFunctions(info)) return graph_->injectedHeldEnded(info, m.injection);  // lost at the element
+    if (!(message_mark::current() & message_mark::kFiller)) afterRelease(info);
+    graph_->carryOnInjected(info, m.hop, link_, m.injection);
 }
 
 void CommunicationElement::armAvailabilityCheck() {
@@ -392,14 +454,12 @@ void CommunicationElement::onBackupCheck(uint64_t generation) {
 
 bool CommunicationElement::applyThroughBackup(MeasurementReceived& info) {
     if (backup_->apply(info, false)) return 1;
-    for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
-    return 0;
+    return applyCorruptionFunctions(info);
 }
 
 bool CommunicationElement::applyThroughBackup(ControlReceived& info) {
     if (backup_->apply(info, true)) return 1;
-    for (auto& corruption_function : corruption_functions_) corruption_function->apply(info);
-    return 0;
+    return applyCorruptionFunctions(info);
 }
 
 nlohmann::json CommunicationElement::getElementState() const {
@@ -417,7 +477,18 @@ nlohmann::json CommunicationElement::getElementState() const {
         corruption_states.push_back(corruption_functions_[i]->state(now));
         any_state = any_state || !corruption_states.back().empty();
     }
-    if (any_state) state["corruption_functions"] = std::move(corruption_states);
+    if (any_state) {
+        // A function that names an element by its vertex ("neighbour" of the resets of an integrity check): its name
+        for (auto& function_state : corruption_states) {
+            if (!graph_ || !function_state.is_object() || !function_state.contains("resets")) continue;
+            for (auto& reset : function_state["resets"]) {
+                if (!reset.is_object() || !reset.contains("neighbour") || !reset["neighbour"].is_number_unsigned()) continue;
+                const auto vertex = reset["neighbour"].get<uint64_t>();
+                if (vertex < graph_->nodeCount()) reset["neighbour"] = graph_->getNode(static_cast<graaf::vertex_id_t>(vertex)).getName();
+            }
+        }
+        state["corruption_functions"] = std::move(corruption_states);
+    }
     // Contingencies laid over them (one that is over has been removed): the pattern, then the state of its function
     nlohmann::json contingencies = nlohmann::json::array();
     for (size_t i = configured_corruption_functions_; i < corruption_functions_.size(); i++) {
@@ -433,6 +504,7 @@ bool CommunicationElement::endCorruptionContingencies() {
     if (corruption_functions_.size() == configured_corruption_functions_) return false;
     corruption_functions_.resize(configured_corruption_functions_);
     corruption_function_configs_.resize(configured_corruption_functions_);
+    injectionsChanged();
     return true;
 }
 
@@ -443,6 +515,7 @@ void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mo
     std::vector<nlohmann::json> function_configs, contingency_configs;
     uint64_t contingencies_applied = contingencies_applied_;
     bool has_pattern = false, clears = false;
+    int64_t injected_units = 0;  // of the contingencies of the list that inject messages, after its last "clear" (MessageInjection::unitsOf)
     for (const auto& config : list) {
         if (config.empty()) continue;
         try {
@@ -454,7 +527,28 @@ void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mo
                                                      : streamSeed(3 + functions.size()),
                                          now};
             context.validate_only = mode == Mode::Validate;
+            if (graph_) {
+                context.vertex = vertex_from_;
+                context.link = link_;
+            }
             auto corruption_function = ifm::CorruptionFunctionRegistry::get().create(config, context);
+            if (const auto* injection = dynamic_cast<const ifm::MessageInjection*>(corruption_function.get())) {
+                // Messages injected at the node: refused unless they have a path (NetworkGraph::injectionPath)
+                if (!contingency || link_) throw std::invalid_argument("messages are injected at a node, as a contingency pattern: send it to a node");
+                if (graph_) {
+                    graph_->injectionPath(vertex_from_, injection->destination());
+                    // The bound of the model: those of the other nodes, those of this one unless the list clears them,
+                    // those of the list before it, and its own. The sum the graph keeps counts the contingencies that
+                    // their end has not removed yet; beyond the bound, those whose window is over at the time of the
+                    // command are taken out (NetworkGraph::boundTime)
+                    injected_units += injection->rateUnits();
+                    const CommunicationElement* except = clears ? this : nullptr;
+                    if (graph_->injectedUnits(except) + injected_units > ifm::MessageInjection::kMaxTotalUnits) {
+                        const int64_t total = graph_->injectedUnitsAfter(graph_->boundTime(mode, now), except) + injected_units;
+                        if (total > ifm::MessageInjection::kMaxTotalUnits) throw ifm::MessageInjection::BeyondTheBound(ifm::MessageInjection::totalRefusal(total));
+                    }
+                }
+            }
             if (!contingency) {
                 functions.push_back(std::move(corruption_function));
                 function_configs.emplace_back(config);
@@ -466,6 +560,7 @@ void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mo
                 clears = true;
                 contingencies.clear();
                 contingency_configs.clear();
+                injected_units = 0;
                 continue;
             }
             contingencies.push_back(std::move(corruption_function));
@@ -491,7 +586,10 @@ void CommunicationElement::setCorruptionFunctions(const nlohmann::json& list, Mo
     corruption_function_configs_.insert(corruption_function_configs_.end(), std::make_move_iterator(contingency_configs.begin()),
                                         std::make_move_iterator(contingency_configs.end()));
     contingencies_applied_ = contingencies_applied;
-    if (has_pattern) armContingencyEnd();
+    if (has_pattern) {
+        armContingencyEnd();
+        injectionsChanged();
+    }
 }
 
 void CommunicationElement::armContingencyEnd() {
@@ -522,6 +620,93 @@ void CommunicationElement::onContingencyEnd(uint64_t generation) {
     corruption_functions_.resize(kept);
     corruption_function_configs_.resize(kept);
     armContingencyEnd();
+    injectionsChanged();
+}
+
+// --- Messages injected at the node (MessageInjection.h) ------------------------------------------------------------
+
+void CommunicationElement::injectionsChanged() {
+    if (!graph_ || link_) return;
+    std::vector<Injections::Flow> flows;
+    for (size_t i = configured_corruption_functions_; i < corruption_functions_.size(); i++) {
+        auto* injection = dynamic_cast<ifm::MessageInjection*>(corruption_functions_[i].get());
+        if (injection) flows.push_back({corruption_functions_[i], injection, graph_->injectionPath(vertex_from_, injection->destination())});
+    }
+    if (flows.empty() && !injections_) return;
+    if (!injections_) injections_ = std::make_unique<Injections>();
+    injections_->flows = std::move(flows);
+    // The rate the graph sums for the bound of the model, without a walk over the nodes at each command
+    const int64_t units = injectedUnits();
+    if (units != injected_units_) {
+        graph_->injectedUnitsChanged(units - injected_units_);
+        injected_units_ = units;
+    }
+    armInjection();
+}
+
+void CommunicationElement::armInjection() {
+    Injections& in = *injections_;
+    in.generation++;
+    double next = std::numeric_limits<double>::infinity();
+    for (const auto& flow : in.flows) next = std::min(next, flow.injection->nextEmission());
+    if (!std::isfinite(next)) return;
+    const double now = Orchestrator::get().getCurrentTime();
+    if (next < now) next = now;  // Never schedule in the past: the event loop would move the clock back
+    Orchestrator::get().scheduleEvent(next, makeCallback<&CommunicationElement::onInjection>(this, in.generation));
+}
+
+void CommunicationElement::onInjection(uint64_t generation) {
+    // Orchestrator callback (main simulation thread), under the lock of the model: the counters of the contingencies
+    // change here and at the end of the paths of their messages, and the state commands read them under the same lock
+    std::lock_guard<std::recursive_mutex> lock(stateMutex());
+    if (!injections_ || generation != injections_->generation) return;
+    const double now = Orchestrator::get().getCurrentTime();
+    ifm::MessageInjection::Message message;
+    for (;;) {
+        // The message due first; at the same time, in the order of the list
+        Injections::Flow* due = nullptr;
+        double first = std::numeric_limits<double>::infinity();
+        for (auto& flow : injections_->flows) {
+            const double t = flow.injection->nextEmission();
+            if (t < first) {
+                first = t;
+                due = &flow;
+            }
+        }
+        if (!due || !(first <= now)) break;
+        due->injection->take(message);
+        graph_->inject(*due->injection, message, due->path, now);
+    }
+    armInjection();
+}
+
+int64_t CommunicationElement::injectedUnits(double after) const {
+    if (!injections_) return 0;
+    int64_t units = 0;
+    for (const auto& flow : injections_->flows)
+        if (flow.injection->endsAt() > after) units += flow.injection->rateUnits();
+    return units;
+}
+
+CommunicationElement::InjectedArrival CommunicationElement::injectedMessageArrives(double until, double now) {
+    InjectedArrival told;
+    if (delay_function_) told.own = (*delay_function_)->simulateUntil(until, now);
+    if (backup_) told.backup = backup_->simulateUntil(until, now);
+    return told;
+}
+
+void CommunicationElement::injectedMessageApplied(const InjectedArrival& told) {
+    if (told.own.changed && delay_function_) (*delay_function_)->undoUnlessEntered(told.own);
+    if (told.backup.changed && backup_) backup_->undoUnlessEntered(told.backup);
+}
+
+void CommunicationElement::injectedMessageEnded(uint64_t injection, ifm::MessageInjection::Outcome outcome) {
+    if (!injections_) return;  // no contingency of the node sends messages any more
+    for (auto& flow : injections_->flows) {
+        if (flow.injection->identity() != injection) continue;
+        flow.injection->ended(outcome);
+        return;
+    }
 }
 
 void CommunicationElement::setAvailable(bool available) {

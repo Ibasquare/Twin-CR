@@ -241,8 +241,9 @@ Details: [ifm_stochastic_processes.md, section 2.4](ifm_stochastic_processes.md#
 `corruption_functions` is a list. A message goes through the functions of the list in order; a corruption function
 never changes the time of a message. In a command, the functions of the list replace those of the element, and an
 empty list removes them. An entry of type `pattern` is an integrity contingency: it is laid over the functions of the
-element and replaces none of them (section 7.3). There are two families of functions that falsify values, and a
-function that judges them, `plausibility_check` (at the end of this section).
+element and replaces none of them (section 7.3). There are two families of functions that falsify values, a
+function that judges them, `plausibility_check`, and a function that verifies the protection of the messages,
+`integrity_check` (both at the end of this section).
 
 **Functions of the core.** Each one draws for every message, with probability `likelihood` (default 1), whether it
 acts on it: with a likelihood below 1 a signal alternates between true and falsified values.
@@ -277,8 +278,8 @@ acts on it: with a likelihood below 1 a signal alternates between true and falsi
 | `out_of_range` | a value beyond the range declared in `plausibility` | `side`: `"high"` (default: above `max`) or `"low"` (below `min`); `margin`: distance to the bound as a fraction of the width of the range (default 0.1); for a range with one bound, a fraction of the magnitude of the bound, counted as at least 1. A margin too small to leave the range is refused | analogue |
 | `frozen` | the first value the signal shows in the window, for the rest of the window | | analogue, status |
 | `replay` | the values of the first `record` seconds of the window, played again in a loop for the rest of it. When the window opened before the function takes effect, the recording starts when it takes effect | `record`, shorter than `duration`; `max_samples`: values kept per signal, 1 to 4096 (default 32) | analogue, status |
-| `wrong_state` | another valid state: the opposite boolean; for a position, the next one of the range declared in `plausibility`, the first one after the last. The range has both bounds, or neither: the positions are then 0 and 1 | | status |
-| `invalid_state` | a position out of the range declared in `plausibility` (`min` and `max` are mandatory) | `value`: a whole number out of the range (default: the first one after `max`) | status |
+| `wrong_state` | another valid state: the opposite boolean; for a position, the next one of the valid positions, the first one after the last. The valid positions have both bounds, or neither: they are then 0 and 1 | `positions` (below) | status |
+| `invalid_state` | a position out of the valid positions (`min` and `max` are mandatory) | `value`: a whole number out of the valid positions (default: the first one after `max`); `positions` | status |
 | `quality` | the validity carried with the message; the value is not changed | `validity`: `"questionable"` or `"invalid"` | analogue, status |
 
 A stuck state is `frozen` on the signal of the state. A set-point that no longer follows is `frozen` with
@@ -307,14 +308,19 @@ or 2.0 (closed). On such a platform:
 - a state is judged by the plausibility check as a measurement (tolerance and rate apply), except by `wrong_state`
   and `invalid_state`.
 
+The valid positions of `wrong_state` and `invalid_state` are the range declared in `plausibility`, or
+`"positions": {"min": ..., "max": ...}`, which declares them without a plausibility check: the two are not given
+together. `positions` is what a non-credible valid state needs (`credibility`, below): with `plausibility`, a
+non-credible function must deliver values that fail the check, and a valid state passes it.
+
 A state that travels as a real number is falsified by `wrong_state` and `invalid_state` when `"analogue"` is written
-in their `kinds`. `signals` (the identifiers of these states) and both bounds of the range in `plausibility` are then
+in their `kinds`. `signals` (the identifiers of these states) and both bounds of the valid positions are then
 mandatory. The real number is taken as a position of the range and a real number is delivered; a real number that
 is not a whole number is left as it is.
 
 ```json
 {"type": "wrong_state", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"],
- "plausibility": {"min": 1, "max": 2}}
+ "positions": {"min": 1, "max": 2}}
 ```
 
 A control whose value is an integer is an order, a state, for `wrong_state` and `invalid_state`; for every other
@@ -374,13 +380,17 @@ a position) is judged on its range and its validity only: a wrong but valid stat
 |---|---|
 | absent | the effect as configured, whatever the check says. `plausibility` then only declares the range used by `out_of_range`, `wrong_state` and `invalid_state`. |
 | `"credible"` | every value delivered passes the check: the value of the effect is brought back to the nearest one that passes. With `max_rate`, the last value delivered is the one this function delivered just before for the signal; at the first message of a signal in the window it is the true value, so the falsified value starts from the true value and moves away no faster than the rate. The rate is guaranteed in the order in which the messages leave the function, which is the order a receiver gets them from this element; it is not promised for the messages sorted by their times when some of them arrive late. A message whose true value fails the check (out of the range, validity `invalid`) is left as it is. |
-| `"non_credible"` | every value the function changes fails the check, by its distance to the true value or by its range: a value of the effect that would pass is moved to twice the tolerance from the true value, on the side the effect went, or else out of the range (by the default margin of `out_of_range`; by one position for a state). `plausibility` must give a tolerance or a range. A message for which no failing value exists (a boolean) is left as it is. |
+| `"non_credible"` | every message the function changes (its value or its validity) is a non-credible message: its protection fails where it is verified, which an `integrity_check` detects (below). With `plausibility`, every value the function changes also fails the check, by its distance to the true value or by its range: a value of the effect that would pass is moved to twice the tolerance from the true value, on the side the effect went, or else out of the range (by the default margin of `out_of_range`; by one position for a state). `plausibility` must then give a tolerance or a range. A message for which no failing value exists (a boolean) is left as it is. Without `plausibility`, the values are those of the effect without `credibility`, for every effect: only the protection of the messages fails. |
 
-`frozen`, `replay`, `wrong_state` and `quality` with `"questionable"` deliver values that were or could be true: they
-accept `"credible"` only. `out_of_range`, `invalid_state` and `quality` with `"invalid"` fail the check by nature: they
-accept `"non_credible"` only. Without `credibility`, a frozen value passes the check until the true value has moved
-away from it by more than the tolerance; with `"credible"` it then follows the true value at the edge of the
-tolerance.
+With `plausibility`, `frozen`, `replay`, `wrong_state` and `quality` with `"questionable"` deliver values that were or
+could be true: they accept `"credible"` only. Without `plausibility` they accept `"non_credible"` too: a replayed or
+frozen message whose protection fails, or another valid state whose protection fails (`wrong_state` with its valid
+positions in `positions`). `out_of_range`, `invalid_state` and `quality` with `"invalid"` fail the check by nature:
+they accept `"non_credible"` only, and `out_of_range` and `invalid_state` still need their range (`out_of_range` in
+`plausibility`, `invalid_state` in `plausibility` or `positions`); `"credible"` needs `plausibility`. Without `credibility`, a frozen value passes the check until the true value has moved away from it by
+more than the tolerance; with `"credible"` it then follows the true value at the edge of the tolerance. A message
+that the function leaves as it is (outside the window, not selected, or one the effect cannot act on) is never
+non-credible.
 
 **State and limits.** `frozen`, `replay` and a `"credible"` function with `max_rate` keep a state per selected signal
 (the frozen value, the recorded values, the last value delivered), for at most `max_signals` signals (default 65536,
@@ -449,9 +459,9 @@ The actions, on a rejected value:
 | `"count"` | as it came; the value is only counted |
 | `"flag"` | its value as it came, its validity set to `invalid`. A message without quality information (without TASE.2 data) cannot be flagged: it is delivered as it came and counted under `not_flagged` |
 | `"hold_last"` | the reference of the signal (the last value that the check accepted), with its validity set to `invalid` as with `"flag"`; before any accepted value, and for a message that leaves the element before the reference, as `"flag"`. A message without quality information gets the value and is counted under `not_flagged` |
+| `"drop"` | none: the message is lost at the element, as a message lost by its drop function. No later function of the list sees it, and it goes no further on its path |
 
-A corruption function cannot drop a message: "reject the value and keep the last good one" is what `"hold_last"`
-models. A command has no last value to repeat: `"hold_last"` with the kind `control` is refused. A command is
+A command has no last value to repeat: `"hold_last"` with the kind `control` is refused. A command is
 judged and flagged like a measurement (a boolean order as a state); what the destination does with a command flagged
 invalid is outside the model. A `"flag"` on a value already invalid changes nothing. Several checks on one element
 act in the order of the list: a value flagged by the first one is rejected by the next ones for its validity.
@@ -521,11 +531,112 @@ of the voltages of the four buses on the node `SCADA`, with the range 200 to 235
 `"non_credible"` gain of bus 2, which leaves the range (6 % above about 225 kV), is rejected on every message of its
 30 s, and the `"credible"` drift of bus 1, held within 3 %, is not.
 
+**Non-credible messages and the integrity check.** A message changed by an integrity function with
+`"credibility": "non_credible"` is a non-credible message: whatever its value, its protection (a frame check sequence,
+an authentication code, a signature) fails where it is verified. The model keeps a mark for the message while it
+applies its path, and while an element holds it; the message itself carries nothing more: delivered, logged or
+forwarded, it is written as without the mark. A message that no such function changed is credible. `integrity_check` stands for the place where the protection is verified:
+
+```json
+{"type": "integrity_check", "action": "drop", "kinds": ["control"], "session_reset": 5}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `action` | `"drop"` | what is done with a non-credible message that the check covers (below) |
+| `kinds`, `signals`, `topics`, `share`, `selection_seed` | every signal | the messages the check covers, as for the integrity functions; the general interrogation is never covered |
+| `session_reset` | 0 | seconds, with `"drop"` only (below) |
+
+| `action` | A non-credible message that the check covers |
+|---|---|
+| `"drop"` | is lost at the element: no later function of the list, no later element |
+| `"flag"` | is delivered with its validity set to `invalid`, its value as it came. A message without quality information is delivered as it came and counted under `not_flagged` |
+| `"count"` | is delivered as it came, and counted |
+| `"trust"` | goes on as a credible message: the element does not verify the protection, and the checks after it no longer see the message as non-credible |
+
+A credible message passes every check as it came. The check has no time window: it acts from the moment it takes
+effect until it is replaced. It acts on a message after the delay of its element, at the time the message leaves the
+element, and in the order of the list of the element: put it after a `plausibility_check` to judge the values of the
+messages it lets go, before to judge the values of every message.
+
+A node that forwards its messages to a network simulator (a Cycosim node) does not carry the mark: a non-credible
+message that enters such a node comes out of the simulator as a credible one: the checks after it do not see it as
+non-credible, and the record (section 7.4) counts it neither as rejected nor as delivered.
+
+`session_reset`. A protocol whose session ends at the first message that fails its verification loses the messages
+that follow until the session is set up again. After a rejection, every message that the check covers and that comes
+from the same neighbour (the element before the check on the path of the message: for a link, the node it starts
+from; for a node, the node the message comes from) and leaves the element less than `session_reset` seconds after the
+rejected one is lost too, credible or not. The rule is the time a message leaves the element, not the time it was
+sent: a message sent before the rejected one but held on its way (a stalled queue on another branch) and leaving the
+element within the reset is lost in it, and one sent after the rejected one but leaving the element before it is not.
+The model applies the whole path of a message when it is sent, and a held message the rest of its path when it is let
+go, so the check sees the messages in the order they are sent or let go, not always in the order they leave it. A
+non-credible message lost by a reset does not start another one: under a falsification that lasts, the first non-credible message after the end of a reset is rejected and starts
+the next one. A rejection at the end of a reset, or within a reset that rejections out of order left open, joins it.
+
+What a check stands for. One check on the element where a protection ends:
+
+| Protection | Element where it is verified | Check |
+|---|---|---|
+| frame check sequence of each hop | every node of the path | `integrity_check` on each node, `"drop"` |
+| transport session, ended by a gateway | the next protocol endpoint (a front-end, a gateway) | `"drop"` with `session_reset`, on the node where the protocol ends |
+| application authentication | the end node (the SCADA, the RTU of a command) | `"drop"` or `"flag"` on the node of the destination |
+| authentication of the commands only | the end node | `"kinds": ["control"]` |
+
+`"trust"` stands for an element where a protection ends without being verified: a gateway that takes the messages
+out of one protocol without checking its authentication and sends them on in another one. The messages it lets go
+are credible for every element after it. Two protections are two checks with different selections (`kinds`,
+`topics`, `signals`).
+
+By protocol. A protection holds for one protocol association or one segment: none follows a message through a
+gateway that converts one protocol into another (TASE.2 to MMS at a front-end, MMS to GOOSE in a substation), which
+sends the data on under its own protection. Each segment therefore has its own check, on the element where its
+protocol ends:
+
+| Protocol and its protection | Verified by | On a failure | Check |
+|---|---|---|---|
+| TASE.2, MMS, IEC 60870-5-104, DNP3 or Modbus over TLS (IEC 62351-3) | the next TLS endpoint: the peer control centre, the front-end, the gateway | the connection is closed and set up again | `"drop"` with `session_reset`, on the node where the connection ends |
+| DNP3 Secure Authentication (IEEE 1815) | the master or the outstation | the message is not executed, the session goes on; it covers the messages declared critical, typically the commands | `"drop"` with `"kinds": ["control"]`, on the end node |
+| GOOSE and Sampled Values with IEC 62351-6 | every subscriber | the frame is not used, the frames after it are | `"drop"` on the node of the destination |
+| MACsec (IEEE 802.1AE), IPsec ESP | the other end of the link, the end of the tunnel | the frame or the packet is discarded | `"drop"` on the node where the link or the tunnel ends |
+| Ethernet frame check sequence, TCP and UDP checksums, frame check of IEC 60870-5-101, check word of IEEE C37.118.2 | each receiver | the frame is discarded | `"drop"` on each node, for transmission errors only (below) |
+| the same protocols without these protections | nobody | the message is accepted | no check, or `"trust"` on the gateway |
+
+A checksum detects a transmission error, not a deliberate change: whoever changes the message computes the checksum
+again. A falsification on a segment that only checksums protect is a `"credible"` one; `"non_credible"` is for a
+message whose authentication fails, or for a transmission error. `session_reset` is the time the two ends take to set
+the session up again; it depends on the products and their settings.
+
+Limits. The check does not know which protection a falsification broke: a non-credible message fails every check that
+covers it. `session_reset` loses the messages of one neighbour for a fixed time and simulates no handshake. An element
+with a stochastic delay and no queue shows no effect of load: the messages lost at a check are missing only for the
+elements after it, and a queue before the check served them.
+
+State. The state of the element lists the check among its `corruption_functions`: `type` (`integrity_check`), the
+`description` as given, `verified` (every message that reached it), `rejected`, `flagged`, `not_flagged`, `counted`,
+`trusted`, `lost_in_reset`, `not_covered` (non-credible messages of a kind or a signal it does not cover, which pass)
+and `resets`, the resets in progress: `neighbour` (a node name), `from`, `to` and `time_left`. Everything is part of a
+dump; the check draws no random number. What became of the non-credible messages per source and per second is read
+with `get_integrity_record` (section 7.4).
+
+Cost. A credible message costs the test of its mark and a counter; while a reset is in progress, also the selection
+and the neighbour of the message. A non-credible message is matched against the selection.
+
+The example `scenarios_integrity_check.json` of the 4Bus network puts a check with a reset of 5 s on the front-end
+node `ARP_1`, then from t = 30 for 30 s a non-credible `bias` of the voltage of bus 1 on the link of substation 1 and a
+credible `drift` of the voltage of bus 2 on the link of substation 2. The voltage of bus 2 reaches the SCADA, drifted.
+The voltage of bus 1 is rejected at its first message after t = 30, and again at its first message after the end of
+each reset; the resets lose every message of substation 1 in between. Sent every second, it is rejected at t = 30,
+35, ..., 55, and the messages of substation 1 reach the SCADA again once the last reset has ended, after t = 60
+(`test_integrity_check.cpp`).
+
 Corruption functions are looked up by their `type` in the same registry as delay and drop functions
 (`IFM_REGISTER_CORRUPTION_FUNCTION` in `Orchestrator/InformationFlowModel/FunctionRegistry.h`); the integrity
 functions are in `Orchestrator/ifm-models/IntegrityFunctions.h`, the integrity contingencies in
-`Orchestrator/ifm-models/IntegrityPatterns.h` and the plausibility check in `Orchestrator/ifm-models/PlausibilityCheck.h`
-and `PlausibilityCheck.cpp`.
+`Orchestrator/ifm-models/IntegrityPatterns.h`, the plausibility check in `Orchestrator/ifm-models/PlausibilityCheck.h`
+and `PlausibilityCheck.cpp`, and the integrity check in `Orchestrator/ifm-models/IntegrityCheck.h` and
+`IntegrityCheck.cpp`.
 
 ## 6. Time functions and relative times
 
@@ -860,15 +971,21 @@ element delivers for a time, over the corruption functions the element is config
 | `replayed_values` | `record` (mandatory, seconds), `max_samples` | the values of the first `record` seconds, played again in a loop | `replay` |
 | `sensor_drift` | `rate` (mandatory, per second), `cap`, `relative` | a bias that grows from the start of the window | `drift` |
 | `noisy_values` | `stddev` (mandatory), `relative` | Gaussian noise | `noise` |
-| `wrong_states` | with `"credibility": "non_credible"`: `value` | another valid state; non-credible, a position that does not exist | `wrong_state`, `invalid_state` |
+| `wrong_states` | `positions`; with `"credibility": "non_credible"` and `plausibility`: `value` | another valid state; non-credible with the valid positions in `plausibility`, a position that does not exist | `wrong_state`, `invalid_state` |
 | `bad_quality` (alias `invalid_quality`) | `validity`: `"invalid"` (default) or `"questionable"` | the validity carried with the message; the value is not changed | `quality` |
+| `forged_messages` | `destination` and `rate` (mandatory), `credibility`, `messages` | messages that nobody sent, injected at a node (below) | none: the node sends them |
 | `clear` | none | ends every integrity contingency of the element, at the moment the command takes effect | |
 
-Every pattern except `clear` takes `delay`, `duration` and the keys that select the signals (`signals`, `topics`,
-`kinds`, `share`, `selection_seed`, `max_signals`) and, except `bad_quality`, `credibility` and `plausibility`. They
-have the meaning, the defaults and the limits of the integrity function the pattern applies (section 5.2):
-`frozen_values` and `replayed_values` accept `"credible"` only, and the non-credible `wrong_states` needs both bounds
-of the valid positions in `plausibility`. A key that the pattern does not take is refused with the list of those it
+Every pattern except `clear` takes `delay`, `duration` and `credibility`. Every pattern except `clear` and
+`forged_messages` also takes the keys that select the signals (`signals`, `topics`, `kinds`, `share`,
+`selection_seed`, `max_signals`) and, except `bad_quality`, `plausibility`. They
+have the meaning, the defaults and the limits of the integrity function the pattern applies (section 5.2). With
+`"credibility": "non_credible"` and no `plausibility`, every pattern accepts it: the values are those of the pattern
+without credibility, and every message it changes is a non-credible message, which an `integrity_check` detects
+(`wrong_states` then delivers another valid state, among the valid positions given in `positions` for the states
+that travel as real numbers). With a `plausibility`, `frozen_values` and `replayed_values`
+accept `"credible"` only, and the non-credible `wrong_states` needs both bounds of the valid positions. `bad_quality`
+with `"invalid"` is non-credible by nature: it refuses `"credible"`. A key that the pattern does not take is refused with the list of those it
 takes. `relative_times` is refused as well: the window of a pattern is always counted from the command. `clear` takes
 no key: it has no window and ends the contingencies of every signal. To end a contingency at a known time, give it a
 `duration`, or send the `clear` in a command of that time. A delay or drop pattern sent in this list is refused with
@@ -917,6 +1034,97 @@ function for every message, which `ifm_bench_functions` measures per pattern, an
 **Cyber configuration file.** A pattern is also accepted in the `corruption_functions` of the cyber configuration
 file: its `delay` and `duration` are then counted from the start of the simulation.
 
+**Forged messages.** `forged_messages` is sent to a node, the one the messages leave from; on a link it is refused.
+From that node, messages that nobody sent go to the node `destination`, on the route of the network (section 3).
+
+```json
+{"command": "change_network_characteristics", "nodes": ["substation_2"], "links": [],
+ "corruption_functions": [{"type": "pattern", "pattern": "forged_messages", "destination": "SCADA", "rate": 2000,
+                           "delay": 10, "duration": 30}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `destination` | mandatory: another node, with a route from the node that crosses no node of the co-simulated network |
+| `rate` | mandatory: messages per second, more than 0 and at most 20 000; the bound holds for all the forged messages of the model together (below) |
+| `credibility` | `"non_credible"` (default) or `"credible"` |
+| `messages` | the messages sent, in turn: 1 to 1000 entries `{"id", "topic", "value"}`, with `"kind"` (`"measurement"`, the default, or `"control"`) and `"validity"` (`"good"`, `"invalid"` or `"questionable"`); absent: filler messages |
+| `delay`, `duration` | the window, as for the other patterns |
+
+The message k (k = 0, 1, ...) is sent at the time of the command + `delay` + k / `rate`, while that time is before the
+end of the window: `rate` x `duration` messages to one message, the first at the start of the window. Each one is sent
+at its own time. Above 20 000 messages per second, a volume of messages is the load of a queue, which the delay
+pattern `ddos` gives (section 7.2).
+
+**Bound of the model.** The rates of the `forged_messages` of the whole model that are not over, in force or to come,
+add up to 20 000 messages per second at most; the nodes of one command count together. Each rate counts as its
+nearest millionth of a message per second, and these are added exactly: a command that reaches exactly the bound is
+accepted, whatever came and went before, and a rate below half a millionth counts for nothing. A command whose
+contingencies would go beyond is refused, with the sum, the bound, and that a larger
+volume is a flood (`ddos`); a refused command changes nothing. The end of a window, a `clear` (one written before it in
+the same list included) and `clear_network_contingencies` give the room back; a window that ends at the time of a
+command does not count for it. A command for a later time is checked when it is received, with the contingencies of
+the model then that are not over at its time; at its time it is checked again, and a node whose contingencies would
+go beyond the bound is left as it is, and the log says why (the other nodes of the command get theirs, and the run
+goes on). A scenario file is checked at load the same way, at the
+time of each command, with the contingencies in force then and those of the file before it. A cyber configuration
+file whose contingencies go beyond the bound is refused at load, with the same message.
+
+From its node on, a forged message is a message of the model: it crosses the drop, delay and corruption functions of
+the node and of every element after it, as a message sent there would. A queue makes it wait and its buffer can
+lose it; it delays the messages behind it, and a buffer that it fills loses them. A failed element loses it, a
+backup path carries it, a stalled queue holds it. Only the elements it reaches see it: those after the element that
+loses it (a check, a failure, a full buffer) do not, and those after an element that holds it see it when it leaves.
+
+- **Credibility.** A non-credible forged message is a non-credible message for an `integrity_check`: a check with
+  `"drop"` loses it, and the elements after the check do not see it; with a `session_reset`, its rejection ends the
+  session of the element the check receives it from, the one before it on the path, and the genuine messages that
+  reach the check from that element in the reset are lost as well: after a gateway, the whole traffic of the gateway.
+  A credible forged message passes the checks: it has the protection of the messages.
+- **Filler messages.** Without `messages`, each message is a filler message: the identifier and topic
+  `forged_filler`, a measurement without TASE.2 data that no receiver knows. It loads the elements on its
+  path; it is never delivered, never published by a node that publishes the messages crossing it, and never in the
+  integrity record (section 7.4). Where its path ends, it is discarded.
+- **Listed messages.** With `messages`, the messages of the list are sent in turn, the first one first. Each one is
+  delivered to `destination` as a message of its topic, with its identifier, its value, its time of emission and, when
+  `validity` is given, TASE.2 data with that validity (type `TM` for a measurement, `TC` for a control). The integrity
+  record counts them under `forged_rejected` and `forged_delivered` (section 7.4).
+- **Queues in their steady state.** A queue given its load (`offered_messages_per_second`, section 4.1) that a forged
+  message enters is simulated message by message from the instant the message is sent until one second after its
+  arrival at the queue, each forged message that enters it extending this time, then until what they left has
+  drained, as during a flood; then it is in its steady state again. A message that an element holds counts from the
+  instant it leaves that element. Only a queue that the message enters leaves its steady state: not the queue of an
+  element that loses it before (a failed link), nor, on a link with a backup path, the queue of the one of the two
+  that does not carry it.
+
+**State of forged messages.** The state of the node lists the contingency under `integrity_contingencies` (section
+7.4) with `type` (`forged_messages`), `destination`, `rate`, `credibility`, `from`, `to` (absent without an end),
+`messages` (the number of listed messages, 0 for filler messages) and four counters: `sent`, then, among its messages
+whose path ended, `reached_destination`, `rejected` (by a function of an element, an integrity check) and `lost` (by a
+drop function, a full buffer, an element out of service, or in the reset of a session that a check ended). The model
+applies the whole path of a message when it is sent: a message is counted then, and a message that an element holds
+when its path ends after it leaves, for the contingency that sent it: `sent` is the sum of the three others plus the
+messages held on the way. A message whose contingency is over when its path ends goes on and is counted nowhere.
+
+Several `forged_messages` on one node each send their own messages; two messages due at the same time are sent in
+the order the contingencies were sent. The end of the window, a `clear` in the list of the node and
+`clear_network_contingencies` stop the messages at once; those already on their way go on. A run resumed from a dump
+taken during the window sends the same messages at the same times, with the same counters.
+
+Limits:
+
+- A queue that leaves its steady state starts empty: the first genuine messages that reach it then meet no backlog of
+  the load its steady state stood for.
+- A queue that a forged message reaches long after it is sent (behind a long delay or a full queue) is simulated from
+  the sending: the genuine messages that reach it before the forged message are simulated one by one as well, which
+  costs time.
+- Below about one forged message per second, a queue goes back to its steady state between two of them: each forged
+  message meets an empty queue.
+- A route through a node that forwards its messages to the co-simulated network is refused: the model does not
+  follow a message there.
+- A forged message has no TASE.2 type `TS`: an RTU on its path does not keep it to send it again after a general
+  interrogation.
+
 **States that travel as real numbers.** Where a network sends its states as real numbers without TASE.2 data, as the
 4-bus example does (2.0 for a closed breaker), `wrong_states` acts on them only with `"kinds": ["analogue"]`, the
 `signals` concerned and both bounds of the valid positions:
@@ -924,6 +1132,14 @@ file: its `delay` and `duration` are then counted from the start of the simulati
 ```json
 {"type": "pattern", "pattern": "wrong_states", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"],
  "plausibility": {"min": 1, "max": 2}, "duration": 60}
+```
+
+With `plausibility`, `"credibility": "non_credible"` makes it a position that does not exist (3 here). Another valid
+position whose protection fails is written with the valid positions in `positions`:
+
+```json
+{"type": "pattern", "pattern": "wrong_states", "kinds": ["analogue"], "signals": ["NETWORK_G1_breaker_state_value"],
+ "positions": {"min": 1, "max": 2}, "credibility": "non_credible", "duration": 60}
 ```
 
 In Argus, the **Contingency** list of a node or a link offers these contingencies after the delay and drop patterns:
@@ -990,6 +1206,7 @@ An element with a backup path (section 3.1) has a key `backup` in its state:
 | `combined` | `functions`: the state of each of its functions |
 | an integrity function | section 5.2 |
 | `plausibility_check` | section 5.2 |
+| `integrity_check` | section 5.2 |
 
 `get_network_state` returns the states of several elements in one reply, so that a client that shows a network asks
 once per refresh. `nodes` and `links` are written as in `change_network_characteristics`; one of the two is enough.
@@ -1024,6 +1241,52 @@ Rules of the three commands:
   element at a time: they are not all of the same instant, and `time` is that of the first. With the simulation
   paused they are.
 - Reading a state changes nothing in the model.
+
+`get_integrity_record` says what became of the non-credible messages (section 5.2), per pair of a source (the topic of
+the messages, a substation) and a destination, and per second of emission:
+
+```json
+{"command": "get_integrity_record", "sources": ["substation_1", "substation_2"], "from": 100, "to": 160}
+```
+
+```json
+{"status": "OK",
+ "reply": {"time": 161.2, "from": 100, "to": 160, "overflow": 0, "omitted": 0,
+           "sources": [{"source": "substation_1", "destination": "SCADA",
+                        "seconds": [[112, 3, 0, 0, 0, 0, 0]], "rejected_at": {"ARP_1": 3}}]}}
+```
+
+Each row of `seconds` is `[second, rejected, flagged, delivered, lost_in_reset, forged_rejected, forged_delivered]`:
+
+| Column | Messages of the source sent in that second |
+|---|---|
+| `rejected` | non-credible messages lost at an element (an `integrity_check` with `"drop"`, or another function that loses them) |
+| `flagged` | non-credible messages delivered with their validity set to `invalid` by an `integrity_check` |
+| `delivered` | non-credible messages delivered to their destination as non-credible, the flagged ones included (a message that a check with `"trust"` let go is credible from there on and not counted) |
+| `lost_in_reset` | messages lost in the reset of a session that a check ended (`session_reset`), credible or not |
+| `forged_rejected`, `forged_delivered` | the listed messages of `forged_messages` sent under the topic of the source (section 7.3), credible or not: lost at an element (a check, a reset, another function), delivered. A forged message is not a message of the source: it is counted in these two columns only. Filler messages are not recorded |
+
+Only the seconds with a count other than zero are listed, in increasing order. `rejected_at` gives, for the seconds
+returned, the messages of the source rejected or lost in a reset, per element where they were: a node by its name, a
+link as `"<from> -> <to>"`; beyond three elements in one second, the others are counted under `"(other elements)"`.
+Its counts add up to `rejected` and `lost_in_reset` of the seconds returned.
+
+Rules of `get_integrity_record`:
+
+- The model keeps the last 120 seconds of emission seen (the latest one and the 119 before it). `from` and `to` are
+  whole seconds (`3` or `3.0`), both included, `from` not after `to`; by default, the seconds kept. `from` and `to`
+  of the reply say which seconds it covers: those asked within those kept, null when there are none (before any
+  record, or a range outside the seconds kept). A message older than the seconds kept is not recorded.
+- `sources` lists at most 500 sources; empty or absent, every pair is returned. A source asked twice is returned once.
+  A pair with no second to return is left out, as is a source that has none.
+- At most 500 pairs are returned, taking at most 512 KiB written without spaces (half of the largest message of a
+  NATS server configured by default): from the first pair that does not fit, `omitted` counts the pairs left out. To
+  read them, narrow the command: fewer `sources`, or a shorter range from `from` to `to`.
+- A pair is kept from its first recorded message, up to 10 000 pairs: `overflow` counts the messages of the pairs
+  beyond, which are not recorded.
+- Only a message with a mark is recorded: a run without non-credible messages has no record and its dump is the one of
+  a model without this command. The record is part of a dump.
+- A key that the command does not have is refused with the list of its keys; the command takes no `t_start`.
 
 The commands are answered the same way on the Game Master topic and on the HMI topic. A reply is written indented
 when it fits the largest message that the NATS server accepts (1 MiB unless the server is configured otherwise), and
@@ -1066,13 +1329,68 @@ values received that arrived changed. A
 message held by a stalled queue therefore counts as not received until it is delivered, then as late. A node that
 sent nothing in the window says so. Clicking a line opens the card of the node.
 
-The panel is read every five seconds while it is open, from the database of the session and not from the model, on
-the `/ifl-received` route of the Game Master back end (`{"sources": [...], "span": 60}`, at most 20 names, a span
-between 10 and 120 s). The back end compares the measurements sent with the measurements received, a message being
-known by its source, its destination, its identifier and its time of emission, in one query bounded to the sources
-and the window asked for. When one request does not hold the nodes on screen, the list scrolls through all of them
-and the viewer asks for those in view, again as the list moves. A second the database did not record shows as
-empty. Commands are not in this comparison.
+The panel also reads what the model says became of the non-credible messages (`get_integrity_record`, section 5.2) and
+splits two parts of each bar and of its line. What the database did not show received is split into **rejected**, in
+blue, and **missing**. Rejected counts the non-credible messages that the model lost at an element, whether an
+integrity check with `"drop"` or another function of that element lost them (a drop function, an element out of
+service), and the messages lost in the reset of a session that a check ended, credible or not. Missing is the rest:
+not received when the panel read the database and not known to the model as rejected, that is lost on the way or still
+held (a message held by a stalled queue counts as missing until it is delivered); it is the empty room above the bar,
+the pale bar when nothing arrived, and red in the line. What arrived changed is split into **changed non-credible**,
+in magenta (delivered as non-credible), and **changed credible**, in violet (the rest). From its foot, a bar shows the
+messages received as sent, changed credible, changed non-credible, rejected, then missing. A part of 0 is not drawn.
+The rejected part sits on the part received, one pixel apart, and reaches the top of the bar when nothing else is
+missing; otherwise it leaves at least one empty pixel above it, and the part received gives up the pixels this needs.
+The two changed parts follow the rules of the changed part above: a changed part of two pixels holds the two changed
+parts, one pixel each, touching; from three pixels the two are one pixel apart. When both changed parts and messages
+received as sent are there, a part received of three or four pixels gives two pixels to the changed parts (one pixel
+apart from the rest on four pixels, touching it on three), so that each part shows; a part received of two pixels has
+room for two parts only, the non-credible part and the messages received as sent, and the credible part is not drawn.
+The line names the parts in the order of the bar, with their shares: received, rejected and missing of the messages
+sent, the two changed parts of the messages received, each rounded on its own (`80 % received, delay up to 0.05 s, 15
+% rejected at ARP_1, 5.0 % missing`); a part of 0 is not named. In the line each part has the hue of its part of the
+bar, a shade darker on the light themes and lighter on the dark ones, so that it reads at 4.5:1 or more on the panel and on a row under the pointer (the One Dark theme
+excepted there: its hover colour is a light grey). The line also
+says how many non-credible values a check flagged invalid, the element where the rejected messages were lost when
+they were all lost at one element (`rejected at ARP_1`: rejected there, or lost in the reset of a session that a check
+there ended; no element is named when they were lost at several), and the forged messages, apart, when there are any
+(`forged: 3 delivered, 2 rejected`). The sent, received and changed counts come from the database; the rejected,
+non-credible, flagged and forged counts from the model. A forged message is not a message of the source: the model
+counts it under the forged counts only, and the panel takes the forged messages delivered out of what the database
+counts as received from the source, second by second. The two are counted independently and at slightly different
+instants, so the model's counts of rejected, non-credible and flagged messages are held to the database's, second by
+second: no more rejected than missing in that second, no more non-credible than changed, no more flagged than
+non-credible. The line sums what the bars draw: a second that received more than it sent counts what it sent, and
+received, rejected and missing add up to the messages sent. What the model counts beyond is not shown, and the
+element is then not named, since the record does not say in which seconds each element lost its messages; nor is it
+when the counts per element do not add up to the rejected messages of the line. The forged counts are shown as the
+model gives them, over the seconds the line sums up. For forged messages the State section of the node that sends them
+says `rejected` (stopped by a check) and `lost` (lost elsewhere: in a reset, at an element out of service, in a full
+buffer), while the row of the panel counts both as `forged: N rejected`.
+
+The record is asked for the seconds the line sums up: from the first second of the window to the last one before the
+two seconds left out, both included; the bars of those two seconds are not split. The split is shown only when the
+record answers for every one of those seconds: the record covers them from the first one to at most the last one
+(above its last second the model recorded nothing, and those seconds count as 0), or it covers none of them while the
+latest whole second of the model is at most 119 s after the last second of the window. A record that does not cover
+the first seconds of the window (the model keeps 120 s of emission and is that far ahead of the database) is not used.
+A pair that the record does not give holds nothing, unless the record left pairs out (`overflow` or `omitted` above
+0): such a pair is shown without the split, its changed values in violet and named "changed" as without a record,
+which the legend says too ("value changed"). Without a record (an orchestrator that does not know the command, a
+refusal, an answer that is not a record, no answer within 2 s) the panel shows the database alone, with the share
+received in red when messages are missing and the changed values in violet; after such a failure the record is not
+asked for 30 s, and the readings are shown at once, without the split. The record is read through the Game Master: the
+split exists in Game Master mode only, like the panel.
+
+The panel is read every five seconds while it is open, from the database of the session, on the `/ifl-received` route
+of the Game Master back end (`{"sources": [...], "span": 60}`, at most 20 names, a span between 10 and 120 s). The
+back end compares the measurements sent with the measurements received, a message being known by its source, its
+destination, its identifier and its time of emission, in one query bounded to the sources and the window asked for.
+When one request does not hold the nodes on screen, the list scrolls through all of them and the viewer asks for those
+in view, again as the list moves. A second the database did not record shows as empty. Commands are not in this
+comparison. The record of the model is then read on the `/ifl-integrity-record` route (`{"sources": [...], "from":
+734, "to": 746}`, 1 to 20 names), which sends `get_integrity_record` to the orchestrator on the Game Master topic
+and answers with its reply, or with its refusal.
 
 The diagram is laid out by the back end and drawn by the viewer so that a network of several thousand nodes stays
 usable. A node keeps its geographical position when the configuration of the back end gives one. Up to 500 nodes,
@@ -1173,6 +1491,9 @@ The check covers:
   stops the staggered changes in progress (the elements that such a change no longer reaches are not checked). A
   file that gives an element a queue and later a pattern loads; a pattern on an element that has no queue at that
   time is refused;
+- for `forged_messages` (section 7.3): the bound of 20 000 messages per second on the forged messages of the model,
+  with the contingencies in force and those of the file before it at the time of the command; a node, not a link,
+  and a route from it to `destination` that crosses no node of the co-simulated network;
 - the `backup` of a command (section 3.1): the block, its functions as above, and what a block needs on its element.
   The check follows whether each element has a backup, and the delay function of that backup: a block without
   `switchover` on an element that has no backup at that time is refused, and so is a delay pattern on a backup
@@ -1237,7 +1558,7 @@ Details: [ifm_network_generator.md](ifm_network_generator.md).
 JSON schemas, in `schemas/Orchestrator/Requests/`: `delay_function.json`, `drop_function.json`,
 `corruption_function.json`, `cyber_characteristics.json`, `backup.json`, `link.json`,
 `command_change_network_characteristics.json`, `command_clear_network_contingencies.json`, `command_get_node_state.json`,
-`command_get_link_state.json`, `command_get_network_state.json` and their replies (`*-reply.json`, `element_state.json`),
+`command_get_link_state.json`, `command_get_network_state.json`, `command_get_integrity_record.json` and their replies (`*-reply.json`, `element_state.json`),
 `cyber_config_generator.json`. The parameters that can vary in time follow `time_function.json`, the random durations
 `random_distribution.json` and `duration.json`. The `examples` of a schema give a valid description where parameters
 depend on each other; the ThreadSanitizer run (`tests/native/tsan.py`) sends its first one.
@@ -1251,3 +1572,4 @@ Examples, in `docs/orchestrator/examples/4Bus/`:
 | `cyber_config_queueing.json`, `scenarios_queueing.json` | link queues and a flood |
 | `cyber_config_generator.json`, `scenarios_patterns.json` | a generated network and patterns |
 | `cyber_config.json`, `scenarios_integrity.json` | integrity functions on named signals: a credible drift of a voltage, a stuck breaker state, a wrong breaker state, a non-credible gain, then their removal; an integrity contingency laid over the noise of a link, then its `clear`; a `plausibility_check` of the voltages on the node `SCADA` that counts the values of the non-credible gain and not those of the credible drift |
+| `cyber_config.json`, `scenarios_integrity_check.json` | an `integrity_check` on the front-end node `ARP_1` with a reset of 5 s; a non-credible bias of the voltage of bus 1 on the link of substation 1, without `plausibility`; a credible drift of the voltage of bus 2 on the link of substation 2; from t = 70 s for 10 s, a forged non-credible voltage of bus 2 sent from substation 2 every two seconds: the check rejects the forged messages of 70 and 76 s, and each rejection resets the session of substation 2, whose genuine messages are lost from 70 to 74 s and from 76 to 80 s |

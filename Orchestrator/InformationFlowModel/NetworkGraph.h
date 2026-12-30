@@ -12,6 +12,8 @@ co-simulation of power systems.
 #include "CommunicationElements.h"
 #include "CommunicationLinks.h"
 #include "CommunicationNodes.h"
+#include "IntegrityRecord.h"
+#include "MessageMark.h"
 
 #include <graaflib/graph.h>
 #include <graaflib/types.h>
@@ -19,12 +21,14 @@ co-simulation of power systems.
 #include <spdlog/spdlog.h>
 
 #include <cassert>
+#include <functional>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 
 struct PairHash {
@@ -69,18 +73,20 @@ class NetworkGraph {
          * for a new message (InformationFlowModel::propagateInformation), or after the element of a message that it
          * held (carryOn()): the node path[hop] (kAfterNode), or the link from path[hop] to path[hop + 1] (kAfterLink).
          * One body for both, so that a change of the propagation is made once; for a new message the code is that of
-         * the propagation alone.
+         * the propagation alone. With kInjected (a message injected at a node, MessageInjection.h, inject()), each
+         * element applies its functions through appliesInjected(): only the elements it reaches see it, and only the
+         * delay functions it enters. The other instantiations have none of it.
          */
-        template <From kFrom, class T>
+        template <From kFrom, bool kInjected = false, class T>
         [[gnu::always_inline]] inline bool propagate(T& info, size_t hop = 0) const {
-            return propagate<kFrom>(this, info, hop);
+            return propagate<kFrom, kInjected>(this, info, hop);
         }
 
         /**
          * propagate() with the graph read through 'graph' (a pointer) at each element, as InformationFlowModel reads its
          * own: the code of a new message is then the one it always had.
          */
-        template <From kFrom, class Graph, class T>
+        template <From kFrom, bool kInjected = false, class Graph, class T>
         [[gnu::always_inline]] static inline bool propagate(const Graph& graph, T& info, size_t hop = 0) {
             graaf::vertex_id_t sender;
             graaf::vertex_id_t receiver;
@@ -91,7 +97,7 @@ class NetworkGraph {
                 // Case: routing with a single element
                 if (info.path.size() == 1) {
                     receiver = info.path.front();
-                    dropped = graph->getNode(receiver).apply(info);
+                    dropped = applyAt<kInjected>(graph, graph->getNode(receiver), info);
                     return dropped;
                 }
             }
@@ -104,7 +110,9 @@ class NetworkGraph {
                 if constexpr (kFrom == From::kAfterLink) it++;  // on from the node the link goes to
                 if (it + 1 >= info.path.end()) {
                     // The destination is next (after a link), or is the element itself (after a node)
-                    if constexpr (kFrom == From::kAfterLink) return graph->getNode(*it).apply(info);
+                    if constexpr (kFrom == From::kAfterLink) {
+                        return applyAt<kInjected>(graph, graph->getNode(*it), info);
+                    }
                     return false;
                 }
                 skip_node = kFrom == From::kAfterNode;  // the node that held it is behind it
@@ -121,18 +129,18 @@ class NetworkGraph {
 
                 if constexpr (kFrom == From::kAfterNode) {
                     if (!skip_node) {
-                        dropped = graph->getNode(sender).apply(info);
+                        dropped = applyAt<kInjected>(graph, graph->getNode(sender), info);
                         if (dropped)
                             return true;
                     }
                     skip_node = false;
                 } else {
-                    dropped = graph->getNode(sender).apply(info);
+                    dropped = applyAt<kInjected>(graph, graph->getNode(sender), info);
                     if (dropped)
                         return true;
                 }
 
-                dropped = graph->getLink(sender, receiver).apply(info);
+                dropped = applyAt<kInjected>(graph, graph->getLink(sender, receiver), info);
                 if (dropped)
                     return true;
 
@@ -140,8 +148,21 @@ class NetworkGraph {
                 it++;
             } while (it != info.path.end());
 
-            dropped = graph->getNode(receiver).apply(info);
+            dropped = applyAt<kInjected>(graph, graph->getNode(receiver), info);
             return dropped;
+        }
+
+        /**
+         * One element of propagate(): its functions applied to the message, as element.apply(info) for a message of
+         * the model; for an injected message, through appliesInjected().
+         */
+        template <bool kInjected, class Graph, class Element, class T>
+        [[gnu::always_inline]] static inline bool applyAt(const Graph& graph, Element& element, T& info) {
+            if constexpr (kInjected) return graph->appliesInjected(element, info);
+            else {
+                (void) graph;
+                return element.apply(info);
+            }
         }
 
         /**
@@ -152,7 +173,141 @@ class NetworkGraph {
         void carryOn(MeasurementReceived& info, size_t hop, bool link);
         void carryOn(ControlReceived& info, size_t hop, bool link);
 
+        /**
+         * The end of the path of the message in progress (MessageMark.h): delivered at its destination, or lost or held
+         * on the way ('lost'). A marked message that is delivered goes to the integrity record. A message without a
+         * mark costs the test of its mark. Called under the lock that applies the path, inside the scope of the path
+         * (message_mark::PathScope), which gives back the mark that was in progress before it.
+         */
+        [[gnu::always_inline]] inline void pathEnded(const InformationReceived& info, bool lost) {
+            if (message_mark::current()) [[unlikely]] endMarkedPath(info, lost);
+        }
+
+        /** A marked message lost at the element from 'from' to 'to' (a node: from == to, 'link' false). */
+        void recordLost(const InformationReceived& info, uint8_t mark, graaf::vertex_id_t from, graaf::vertex_id_t to, bool link);
+
+        /**
+         * The path of the messages injected at the node 'node' (MessageInjection.h) to the node named 'destination'.
+         * Throws std::invalid_argument, with what to write instead, when there is none: an unknown destination, the
+         * node itself, no route, or a route through a node that forwards its messages to a co-simulated network.
+         */
+        std::vector<graaf::vertex_id_t> injectionPath(graaf::vertex_id_t node, const std::string& destination);
+        std::vector<graaf::vertex_id_t> injectionPath(const std::string& node, const std::string& destination) {
+            const auto it = node_name_to_id_.find(node);
+            if (it == node_name_to_id_.end()) throw std::invalid_argument(node + " not in network graph");
+            return injectionPath(it->second, destination);
+        }
+
+        /**
+         * Sends a message of the contingency 'sender' (MessageInjection::take) at 'now' on 'path', with the mark of the
+         * contingency (and message_mark::kFiller for a filler message), as the message in progress
+         * (message_mark::PathScope): the elements of the path from its first node (propagate() with kInjected), the end
+         * of the path (pathEnded()), and its delivery at its time_received unless an element loses or holds it or it is
+         * a filler message. What became of it is told to 'sender' (found by its identity on the node) when its path
+         * ends; a held message carries the identity of 'sender'. The fields of 'message' are moved; 'path' is lent to a filler message and given back.
+         */
+        void inject(ifm::MessageInjection& sender, ifm::MessageInjection::Message& message, std::vector<graaf::vertex_id_t>& path, double now);
+
+        /**
+         * A message injected at a node, held by an element, goes on from it (carryOn()) on the walk of injected messages:
+         * its identity is that of its contingency, 'injection' (HeldMessage::injection).
+         */
+        void carryOnInjected(MeasurementReceived& info, size_t hop, bool link, uint64_t injection);
+        void carryOnInjected(ControlReceived& info, size_t hop, bool link, uint64_t injection);
+
+        /** A message injected at a node, held by an element, that the element loses when it would let it go. */
+        void injectedHeldLost(const HeldMessage& message);
+
+        /**
+         * A message injected at a node, held by an element, that the element loses when it lets it go (its corruption
+         * functions): the end of its path, as the message in progress, for the contingency of identity 'injection'.
+         */
+        void injectedHeldEnded(const InformationReceived& info, uint64_t injection);
+
+        /** The contingency whose message is in progress: its identity, for a message that an element holds. */
+        uint64_t injectionInProgress() const { return injecting_.identity; }
+
+        /**
+         * The messages per second of the contingencies of the model that inject messages and that their end has not
+         * removed yet, in force or to come; without those of 'except' (a node whose contingencies a command clears) if
+         * it is given. In the units of MessageInjection::unitsOf(), an exact sum. Kept up to date as the nodes change
+         * (injectedUnitsChanged), without a walk over the nodes at each command.
+         */
+        int64_t injectedUnits(const CommunicationElement* except = nullptr) const {
+            return injected_units_ - (except ? except->injectedUnitsKept() : 0);
+        }
+
+        /** A node whose contingencies inject 'delta' more (CommunicationElement::injectionsChanged). */
+        void injectedUnitsChanged(int64_t delta) { injected_units_ += delta; }
+
+        /**
+         * The same, by a walk over the nodes, for the contingencies whose window ends after 'after' only
+         * (CommunicationElement::injectedUnits): without those of 'except', or of the nodes named in 'except'.
+         */
+        int64_t injectedUnitsAfter(double after, const CommunicationElement* except) const;
+        int64_t injectedUnitsAfter(double after, const std::vector<std::string>& except) const;
+
+        /**
+         * The time the bound of the forged messages is checked at for a command checked in 'mode' at 'now': for a check
+         * when the command is received, the time of the command (BoundCheckTime), else 'now'.
+         */
+        double boundTime(Mode mode, double now) const {
+            return mode == Mode::Validate && bound_check_time_ > now ? bound_check_time_ : now;
+        }
+
+        /**
+         * While it lives, the commands that its thread checks (Mode::Validate) are those of the time 't' for the bound
+         * (boundTime()). The time is that of the thread: commands are checked on the thread that receives them, and
+         * two of them can be checked at once.
+         */
+        class BoundCheckTime {
+            public:
+                explicit BoundCheckTime(double t) : before_(bound_check_time_) { bound_check_time_ = t; }
+                BoundCheckTime(BoundCheckTime&& other) noexcept : before_(other.before_), set_(std::exchange(other.set_, false)) {}
+                ~BoundCheckTime() {
+                    if (set_) bound_check_time_ = before_;
+                }
+                BoundCheckTime(const BoundCheckTime&) = delete;
+                BoundCheckTime& operator=(const BoundCheckTime&) = delete;
+                BoundCheckTime& operator=(BoundCheckTime&&) = delete;
+
+            private:
+                double before_;
+                bool set_ = true;
+        };
+
+        /**
+         * A command that gives the corruption list 'list' to several nodes (each one checked on its own already): refused
+         * if the forged messages of the model would go beyond MessageInjection::kMaxTotalRate with those of every node.
+         */
+        void checkInjectedTotal(const std::vector<std::string>& nodes, const nlohmann::json& list) const;
+
+        /**
+         * A delay function that an injected message enters sees the messages one by one until this time after the
+         * arrival of the message at its element at least (DelayFunction::simulateUntil); the next one renews it.
+         */
+        static constexpr double kInjectedSimulatedFor = 1.0;
+
+        /**
+         * An injected message reaches 'element' (propagate() with kInjected), at info.time_received: the element
+         * applies its functions to it (apply()), its delay functions told first (injectedMessageArrives()); the one
+         * the message did not enter (lost by the drop function before it, or the other one of a link and its backup)
+         * is left as it was (injectedMessageApplied()). Returns what apply() returns.
+         */
+        template <class T>
+        [[gnu::noinline, gnu::cold]] bool appliesInjected(CommunicationElement& element, T& info) const;
+
+        /**
+         * Called with each marked message that is delivered, and its mark, after the record (for tests and tools that
+         * follow messages one by one; not dumped). Empty: nothing is called.
+         */
+        void setMarkedDeliveryObserver(std::function<void(const InformationReceived&, uint8_t)> observer) { marked_delivery_observer_ = std::move(observer); }
+
+        /** The integrity record (IntegrityRecord.h); null until a marked message is recorded. */
+        const IntegrityRecord* integrityRecord() const { return integrity_record_.get(); }
+
         CommunicationNode& getNode(graaf::vertex_id_t id) const { return *graph_fast_node_accesser_[id]; }
+        size_t nodeCount() const { return graph_fast_node_accesser_.size(); }
         std::shared_ptr<CommunicationNode> getNodePtr(graaf::vertex_id_t id) { return graph_fast_node_accesser_[id]; }
 
         CommunicationLink& getLink(graaf::vertex_id_t source, graaf::vertex_id_t destination) const {
@@ -265,6 +420,9 @@ class NetworkGraph {
         template<class Archive>
         void save(Archive& ar) const {
             ar(graph_.get_vertices(), graph_.get_edges(), graph_fast_node_accesser_, graph_fast_link_accesser_, node_name_to_id_, link_names_, monitored_paths_, computed_routes_, seed_);
+            // The integrity record last, and only when there is one: the dump of a model without marked messages is
+            // the one written before the record existed
+            if (integrity_record_ && !integrity_record_->empty()) ar(kIntegrityRecordTag, *integrity_record_);
         }
 
         template <class Archive>
@@ -272,6 +430,7 @@ class NetworkGraph {
             std::unordered_map<graaf::vertex_id_t, std::shared_ptr<CommunicationNode>> vertices;
             std::unordered_map<graaf::edge_id_t, std::shared_ptr<CommunicationLink>, graaf::edge_id_hash> edges;
             ar(vertices, edges, graph_fast_node_accesser_, graph_fast_link_accesser_, node_name_to_id_, link_names_, monitored_paths_, computed_routes_, seed_);
+            loadIntegrityRecord(ar);
 
             // Rebuild graph manually as it cannot be automatically serialized
             for (graaf::vertex_id_t i = 0; i < graph_fast_node_accesser_.size(); i++) {
@@ -291,6 +450,49 @@ class NetworkGraph {
         }
 
     private:
+        static constexpr uint64_t kIntegrityRecordTag = 0x7265636f72640001;  // what follows is the integrity record
+
+        /** The integrity record at the end of a dump, if it has one: a dump that ends before it has none. */
+        template <class Archive>
+        void loadIntegrityRecord(Archive& ar) {
+            integrity_record_.reset();
+            uint64_t tag = 0;
+            try {
+                ar(tag);
+            } catch (const ser20::Exception&) {
+                return;  // the end of the dump
+            }
+            if (tag != kIntegrityRecordTag) throw std::runtime_error("unexpected data after the network graph in the dump");
+            integrity_record_ = std::make_unique<IntegrityRecord>();
+            ar(*integrity_record_);
+        }
+
+        [[gnu::cold, gnu::noinline]] void endMarkedPath(const InformationReceived& info, bool lost);
+        std::function<void(const InformationReceived&, uint8_t)> marked_delivery_observer_;
+
+        /** What became of an injected message whose path ends: told to the contingency that sent it, on its first node. */
+        [[gnu::cold, gnu::noinline]] void injectedPathEnded(const InformationReceived& info, uint8_t mark, bool lost);
+
+        template <class T>
+        void injectAs(T& info, uint8_t mark, double now);
+        template <class T>
+        void carryOnInjectedFrom(T& info, size_t hop, bool link, uint64_t injection);
+
+        // injectedUnits(): the sum of the rates the nodes keep (not dumped; a graph read from a dump is a new one, and
+        // its nodes give their rates again)
+        int64_t injected_units_ = 0;
+        // boundTime() for the commands that this thread checks when they are received (BoundCheckTime)
+        static inline thread_local double bound_check_time_ = -std::numeric_limits<double>::infinity();
+        // While the cyber configuration file is read: a contingency beyond the bound refuses the file
+        bool loading_ = false;
+        // The injected message in progress: the identity of its contingency (MessageInjection::identity), which its
+        // outcome is credited to, and the instant it is sent or released at
+        struct Injecting {
+            uint64_t identity = 0;
+            double now = 0.0;
+        };
+        Injecting injecting_;
+
         void addCommunicationNodeToGraph(std::string name, std::string type);
         void addCommunicationLinkToGraph(std::string source, std::string destination, std::string channel_type);
         template <class T>
@@ -314,6 +516,7 @@ class NetworkGraph {
         std::unordered_map<std::pair<graaf::vertex_id_t, graaf::vertex_id_t>, std::vector<graaf::vertex_id_t>, PairHash> computed_routes_;
         std::unordered_set<std::string> cycosim_nodes_;
         uint64_t seed_ = 0;
+        std::unique_ptr<IntegrityRecord> integrity_record_;  // made at the first marked message recorded
 };
 
 #endif // NETWORK_GRAPH_H

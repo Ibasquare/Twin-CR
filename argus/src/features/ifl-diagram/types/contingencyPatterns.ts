@@ -20,12 +20,13 @@ export interface NumberBound {
 /**
  * A field of a contingency. "double": a number within the bounds. "boolean": a tick box, sent when ticked.
  * "choice": one of `choices`. "list": texts separated by commas, each one of `choices` when they are given.
+ * "node": the name of another node of the network, picked from the nodes the form is given.
  */
 export interface ContingencyParamSpec extends NumberBound {
   name: string;
   /** Field label; the name with spaces when absent. */
   label?: string;
-  type: "double" | "boolean" | "choice" | "list";
+  type: "double" | "boolean" | "choice" | "list" | "node";
   default?: number | string;
   optional?: boolean;
   /** Values of a choice ("" stands for a field left empty), or values allowed in a list. */

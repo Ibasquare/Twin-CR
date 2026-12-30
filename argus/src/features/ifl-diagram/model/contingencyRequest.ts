@@ -31,6 +31,10 @@ export interface ContingencyRequestInput extends DirectionInfo {
   values?: Record<string, unknown>;
   delay?: unknown;
   duration?: unknown;
+  /** The name of the element the request goes to, for a field that names another node. */
+  elementName?: string;
+  /** The nodes of the network, for a field that names one; absent or null when they could not be read. */
+  nodeNames?: readonly string[] | null;
 }
 
 export type ContingencyRequestResult =
@@ -88,6 +92,8 @@ interface ResolvedNumber {
   error?: string;
 }
 
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
 function parseDouble(raw: unknown): { ok: true; empty: true } | { ok: true; empty: false; value: number } | { ok: false } {
   if (raw === undefined || raw === null) return { ok: true, empty: true };
   if (typeof raw === "number") {
@@ -96,6 +102,8 @@ function parseDouble(raw: unknown): { ok: true; empty: true } | { ok: true; empt
   if (typeof raw === "string") {
     const trimmed = raw.trim();
     if (trimmed === "") return { ok: true, empty: true };
+    // A plain decimal number, with an exponent or not: not another base ("0x10"), not a word ("Infinity")
+    if (!DECIMAL.test(trimmed)) return { ok: false };
     const value = Number(trimmed);
     return Number.isFinite(value) ? { ok: true, empty: false, value } : { ok: false };
   }
@@ -154,8 +162,43 @@ function textOf(raw: unknown): string {
   return raw === undefined || raw === null ? "" : String(raw).trim();
 }
 
+/** The nodes a field that names another node offers: those of the network, without the element itself. */
+export function destinationChoices(nodeNames: readonly string[] | null | undefined, elementName: string | undefined): string[] {
+  return (nodeNames ?? []).filter((name) => name !== elementName);
+}
+
+/** What the form of a contingency holds: the request it builds, before what the element has is read. */
+export interface FormValues {
+  patternId: string;
+  elementKind: ElementKind;
+  elementName?: string;
+  values: Record<string, unknown>;
+  delay: unknown;
+  duration: unknown;
+}
+
+/** The input of the request of a form, with the nodes of the network it read (null when it could not read them). */
+export function formRequestInput(form: FormValues, nodeNames: readonly string[] | null): Omit<ContingencyRequestInput, "hasQueue" | "backup"> {
+  return { ...form, nodeNames };
+}
+
+/** Where the request goes, for a field that names another node. */
+interface FieldContext {
+  elementName?: string;
+  nodeNames?: readonly string[] | null;
+}
+
 /** The value sent for a field, whether it is left out, or what is wrong with it. */
-function resolveField(spec: ContingencyParamSpec, raw: unknown): ResolvedField {
+function resolveField(spec: ContingencyParamSpec, raw: unknown, context: FieldContext = {}): ResolvedField {
+  if (spec.type === "node") {
+    const name = textOf(raw);
+    if (name === "") return spec.optional ? { omit: true } : { omit: false, error: "Must name a node" };
+    if (name === context.elementName) return { omit: false, error: "Must be another node than this one" };
+    // Without the list of the nodes (not read yet, or empty), the orchestrator checks the name
+    const known = context.nodeNames ?? [];
+    if (known.length > 0 && !known.includes(name)) return { omit: false, error: "Must be a node of the network" };
+    return { omit: false, value: name };
+  }
   if (spec.type === "boolean") {
     const ticked = raw === true || textOf(raw) === "true";
     return ticked || !spec.optional ? { omit: false, value: ticked } : { omit: true };
@@ -206,7 +249,7 @@ export function buildContingencyRequest(input: ContingencyRequestInput): Conting
 
   const parameters: Record<string, number | boolean | string | string[]> = {};
   for (const spec of pattern.parameters) {
-    const resolved = resolveField(spec, input.values?.[spec.name]);
+    const resolved = resolveField(spec, input.values?.[spec.name], input);
     if (resolved.error) errors[spec.name] = resolved.error;
     else if (!resolved.omit && resolved.value !== undefined) parameters[spec.name] = resolved.value;
   }

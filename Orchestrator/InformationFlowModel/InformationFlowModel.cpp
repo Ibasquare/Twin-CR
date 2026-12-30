@@ -104,7 +104,13 @@ bool InformationFlowModel::propagateInformation(T& info) {
         throw std::runtime_error("Information routing should contain at least 1 elements: " + std::string(info));
     }
     // The elements of its path from the start; a message that an element held goes on through the same code
-    return NetworkGraph::propagate<NetworkGraph::From::kStart>(network_graph_, info);
+    // A new message starts without a mark; the mark in progress before it (a general interrogation that an RTU is
+    // answering with this message) is given back when its path ends, also when a function ends it by throwing
+    const message_mark::PathScope path;
+    const bool dropped = NetworkGraph::propagate<NetworkGraph::From::kStart>(network_graph_, info);
+    // The end of its path, under the lock: a marked message goes to the integrity record
+    network_graph_->pathEnded(info, dropped);
+    return dropped;
 }
 
 void InformationFlowModel::loadPlugins() {

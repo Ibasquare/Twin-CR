@@ -19,6 +19,7 @@ co-simulation of power systems.
 #include <toml++/toml.h>
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -122,6 +123,34 @@ class InformationFlowModel {
             return network_graph_->getNodeConfig(node_name);
         }
 
+        /**
+         * Throws std::invalid_argument, with what to write instead, when messages injected at the node 'node' have no
+         * path to the node 'destination' (NetworkGraph::injectionPath): for the check of a scenario file.
+         */
+        void checkInjection(const std::string& node, const std::string& destination) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            network_graph_->injectionPath(node, destination);
+        }
+
+        /** NetworkGraph::checkInjectedTotal. */
+        void checkInjectedTotal(const std::vector<std::string>& nodes, const nlohmann::json& list) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            network_graph_->checkInjectedTotal(nodes, list);
+        }
+
+        /**
+         * The messages per second (MessageInjection::unitsOf) of the contingencies of the model that inject messages
+         * and whose window ends after 'after', on the nodes not named in 'except' (NetworkGraph::injectedUnitsAfter):
+         * for the check of a scenario file.
+         */
+        int64_t injectedUnitsAfter(double after, const std::vector<std::string>& except) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            return network_graph_->injectedUnitsAfter(after, except);
+        }
+
+        /** The commands this thread checks while it lives are those of the time 't' for the bound (NetworkGraph::BoundCheckTime). */
+        NetworkGraph::BoundCheckTime boundCheckedAt(double t) { return NetworkGraph::BoundCheckTime(t); }
+
         nlohmann::json getNodeState(const std::string& node_name) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getNodeState(node_name);
@@ -130,6 +159,23 @@ class InformationFlowModel {
         nlohmann::json getLinkState(const std::string& source, const std::string& destination) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             return network_graph_->getLinkState(source, destination);
+        }
+
+        /**
+         * 'observer' is called for each marked message delivered, at the end of its path, under the lock of the model
+         * (NetworkGraph::setMarkedDeliveryObserver). It is not part of a dump.
+         */
+        void setMarkedDeliveryObserver(std::function<void(const InformationReceived&, uint8_t)> observer) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            network_graph_->setMarkedDeliveryObserver(std::move(observer));
+        }
+
+        /** The reply of get_integrity_record (IntegrityRecord::reply), from an empty record before the first marked message. */
+        nlohmann::json getIntegrityRecord(const std::vector<std::string>& sources, std::optional<int64_t> from, std::optional<int64_t> to, size_t max_pairs) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            const double now = Orchestrator::get().getCurrentTime();
+            if (const IntegrityRecord* record = network_graph_->integrityRecord()) return record->reply(now, sources, from, to, max_pairs);
+            return IntegrityRecord{}.reply(now, sources, from, to, max_pairs);
         }
 
         nlohmann::json getPathConfig(const std::string& source, const std::string& destination) {

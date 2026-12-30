@@ -24,8 +24,9 @@ bool CommunicationNode::apply(MeasurementReceived& info) {
     bool dropped = CommunicationElement::apply(info);
     if (dropped) return dropped;
 
-    // Publish intermediary info (except when info arrives at its destination since it is no longer intermediary then)
-    if (publish_intermediary_info_ && info.destination != name_) {
+    // Publish intermediary info (except when info arrives at its destination since it is no longer intermediary then,
+    // and for a filler message, MessageInjection.h, which is never published)
+    if (publish_intermediary_info_ && info.destination != name_ && !(message_mark::current() & message_mark::kFiller)) {
         Orchestrator::get().scheduleEvent(
             info.time_received,
             makeCallback<&CommunicationNode::publishIntermediaryMeasurement>(this, info)
@@ -39,8 +40,9 @@ bool CommunicationNode::apply(ControlReceived& info) {
     bool dropped = CommunicationElement::apply(info);
     if (dropped) return dropped;
 
-    // Publish intermediary info (except when info arrives at its destination since it is no longer intermediary then)
-    if (publish_intermediary_info_ && info.destination != name_) {
+    // Publish intermediary info (except when info arrives at its destination since it is no longer intermediary then,
+    // and for a filler message, MessageInjection.h, which is never published)
+    if (publish_intermediary_info_ && info.destination != name_ && !(message_mark::current() & message_mark::kFiller)) {
         Orchestrator::get().scheduleEvent(
             info.time_received,
             makeCallback<&CommunicationNode::publishIntermediaryControl>(this, info)

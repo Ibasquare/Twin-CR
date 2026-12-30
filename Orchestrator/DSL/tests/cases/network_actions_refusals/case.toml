@@ -33,7 +33,7 @@ rejected = [
   "after 1 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", backup(switchover: -1);",
   "after 1 seconds, change network characteristics node \"ARP_1\", drop pattern selective_loss(kinds: [alarm]);",
   "after 1 seconds, change network characteristics node \"ARP_1\", corruption pattern noisy_values(stddev: 0.1, selection_seed: 1.5);",
-  "after 1 seconds, change network characteristics node \"ARP_1\", corruption pattern frozen_values(credibility: non_credible);",
+  "after 1 seconds, change network characteristics node \"ARP_1\", corruption pattern frozen_values(credibility: non_credible, plausibility: (min: 200, max: 235));",
   # An element that the network does not have, or that cannot take the pattern
   "after 1 seconds, change network characteristics node \"nowhere\", drop pattern failure;",
   "after 1 seconds, change network characteristics link from \"substation_1\" to \"SCADA\", drop pattern failure;",

@@ -530,6 +530,10 @@ TEST_F(ElementContingencies, ACommandThatIsOnlyCheckedChangesNothing) {
     // A wrong pattern is refused when the command is checked, with what to write
     EXPECT_NE(refusal({{"corruption_functions", {pattern("frozen_values", {{"bias", 1}})}}}).find("Pattern 'frozen_values': unknown parameter 'bias'"), std::string::npos);
     EXPECT_NE(refusal({{"corruption_functions", {pattern("melted_values")}}}).find("Unknown integrity pattern 'melted_values'"), std::string::npos);
+    for (const char* function : {"integrity_check", "plausibility_check", "bias"})
+        EXPECT_NE(refusal({{"corruption_functions", {pattern(function)}}}).find(std::string("'") + function + "' is a corruption function, not a pattern: write it as {\"type\": \"" + function + "\""),
+                  std::string::npos)
+            << function;
     EXPECT_NE(refusal({{"corruption_functions", {pattern("ddos")}}}).find("send it as \"delay_function\""), std::string::npos);
     EXPECT_NE(refusal({{"corruption_functions", {pattern("frozen_values", {{"delay", "soon"}})}}}).find("Invalid"), std::string::npos);
 }

@@ -51,6 +51,8 @@ TRIED_ONCE = {"time_function.json", "random_distribution.json", "duration.json"}
 QUEUE_LINK = {"from": "substation_1", "to": "ARP_1"}
 # The same for the backup path of an element: this link is given a backup with a "queue"
 BACKUP_QUEUE_LINK = {"from": "substation_2", "to": "ARP_1"}
+# Forged messages leave from a node: the command that carries them names no link
+FORGED_MESSAGES = "forged_messages"
 # Their order matters: sent by command_rounds()
 CLOCK_COMMANDS = {"pause", "resume", "fast_forward", "stop"}
 
@@ -131,6 +133,10 @@ def needs_queue(command: dict) -> bool:
     return delay_type(command) == "pattern" or command.get("delay_function", {}).get("update", False)
 
 
+def forges_messages(command: dict) -> bool:
+    return any(function.get("pattern") == FORGED_MESSAGES for function in command.get("corruption_functions", []))
+
+
 def generate_commands(schema: str) -> list[dict]:
     commands = instances({"$ref": schema}, {}, set())
     handled = set(re.findall(r'\{"(\w+)", Command::\w+\}', SCENARIO_HANDLER.read_text()))
@@ -145,6 +151,8 @@ def generate_commands(schema: str) -> list[dict]:
         elif needs_queue(command.get("backup") or {}):
             command["links"] = [BACKUP_QUEUE_LINK]
             command["nodes"] = []
+        elif forges_messages(command):
+            command["links"] = []
     return [command for command in commands if command.get("command") not in CLOCK_COMMANDS]
 
 
