@@ -49,6 +49,8 @@ UPDATE_SESSION_STATE_TIMEOUT = 5
 # instead of the single set of session services of compose (CONFIGURATOR_CLIENT_ENDPOINT).
 NOMAD_ADDR = os.getenv("NOMAD_ADDR", "")
 NOMAD_TOKEN = os.getenv("NOMAD_TOKEN", "")  # Workload identity of the session manager job in the infrastructure
+# Certificate file of the authority of an HTTPS NOMAD_ADDR (same variable as the nomad CLI). Empty: public authorities
+NOMAD_CACERT = os.getenv("NOMAD_CACERT", "")
 # Of the sessions. In a Nomad job, Nomad sets it to the namespace of the job
 NOMAD_NAMESPACE = os.getenv("NOMAD_NAMESPACE", "") or "default"
 # Nomad job of a session. Default: the file of the repository (native runs); the images copy it and set its path.

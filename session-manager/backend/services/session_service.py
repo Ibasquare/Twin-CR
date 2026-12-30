@@ -24,8 +24,8 @@ from fastapi import HTTPException
 from sqlmodel import func, select, update, Session
 
 from backend.config import CONFIGURATOR_CLIENT_ENDPOINT, UPDATE_SESSION_STATE_TIMEOUT, NOMAD_ADDR, NOMAD_TOKEN, \
-    NOMAD_NAMESPACE, SESSION_JOB_HCL, SESSION_JOB_VARIABLES, SESSION_INIT_TIMEOUT, SESSION_PUBLIC_URL, \
-    SESSION_ROUTER_URL, SESSION_AUTO_STOP_DELAY
+    NOMAD_CACERT, NOMAD_NAMESPACE, SESSION_JOB_HCL, SESSION_JOB_VARIABLES, SESSION_INIT_TIMEOUT, \
+    SESSION_PUBLIC_URL, SESSION_ROUTER_URL, SESSION_AUTO_STOP_DELAY
 from backend.db.models import AccessKey, GameSession, GameSessionCreate, AccessKeyTyped, SessionState, Template, \
     GameSessionPrivate
 from backend.services.storage_service import template_data_prefix
@@ -36,7 +36,8 @@ from backend.services.session_launcher import SessionLauncher, SessionSpec, sess
 # Starts the services of each session, so that several run at once: as Nomad jobs in the Nomad infrastructure. None with
 # compose: a single session, on the services already running. The only place that depends on the platform.
 launcher: SessionLauncher | None = (
-    NomadSessionLauncher(NOMAD_ADDR, NOMAD_TOKEN, SESSION_JOB_HCL, SESSION_JOB_VARIABLES, NOMAD_NAMESPACE)
+    NomadSessionLauncher(NOMAD_ADDR, NOMAD_TOKEN, SESSION_JOB_HCL, SESSION_JOB_VARIABLES, NOMAD_NAMESPACE,
+                         NOMAD_CACERT)
     if NOMAD_ADDR else None
 )
 

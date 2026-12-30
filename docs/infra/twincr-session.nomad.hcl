@@ -103,7 +103,13 @@ variable "vault_role" {
 variable "simulators_dir" {
   type        = string
   default     = "/opt/twincr/simulators"
-  description = "Folder of the simulators on the nodes that host sessions (read-only)"
+  description = "Folder of the simulators on the nodes that host sessions (read-only), unless simulators_volume is set"
+}
+
+variable "simulators_volume" {
+  type        = string
+  default     = ""
+  description = "Nomad host volume of the simulators, mounted read-only in place of simulators_dir: for the clusters whose Docker driver refuses host folders"
 }
 
 variable "image_tag" {
@@ -129,7 +135,7 @@ variable "memory_reservation" {
   description = <<EOT
 Share of the memory of each service that is reserved, e.g. 0.6 to place more sessions on a node. Their limits
 (memory_max) do not change: it needs the memory oversubscription of Nomad, and a node where all the sessions reach
-their peak at once can run out of memory.
+their peak at once can run out of memory, which kills a simulation. Measure the peak of a session first (see README.md).
 EOT
   validation {
     condition     = var.memory_reservation > 0 && var.memory_reservation <= 1
@@ -219,6 +225,16 @@ job "twincr-session" {
       for_each = var.secrets_provider == "vault" ? [var.vault_role] : []
       content {
         role = vault.value
+      }
+    }
+
+    dynamic "volume" {
+      for_each = var.simulators_volume != "" ? [var.simulators_volume] : []
+      labels   = ["simulators"]
+      content {
+        type      = "host"
+        source    = volume.value
+        read_only = true
       }
     }
 
@@ -469,9 +485,16 @@ EOT
         ports = ["core_dsl"]
 
         # Provisioned on every client by the session_simulators role (from Twin-CR/simulators.zip)
-        volumes = [
-          "${var.simulators_dir}:/home/orchestrator/simulators:ro"
-        ]
+        volumes = var.simulators_volume == "" ? ["${var.simulators_dir}:/home/orchestrator/simulators:ro"] : []
+      }
+
+      dynamic "volume_mount" {
+        for_each = var.simulators_volume != "" ? ["simulators"] : []
+        content {
+          volume      = volume_mount.value
+          destination = "/home/orchestrator/simulators"
+          read_only   = true
+        }
       }
 
       resources {

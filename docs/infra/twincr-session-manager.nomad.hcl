@@ -1,8 +1,8 @@
 # Nomad job of the session manager on an existing Nomad cluster (see README.md, Existing Nomad cluster). The infrastructure
 # of this repository deploys its own instead (infra/roles/session_manager).
 #
-# Its workload identity submits the session jobs, and needs this ACL policy (with the namespace of the sessions):
-#   nomad acl policy apply -namespace <namespace> -job session-manager session-manager infra/roles/session_manager/files/session-manager-policy.hcl
+# It submits the session jobs with its workload identity (no token to store): if ACLs are enabled, that identity needs the
+# policy given in README.md.
 
 variable "datacenters" {
   type    = list(string)
@@ -58,8 +58,15 @@ variable "s3_port" {
 }
 
 variable "nomad_addr" {
-  type    = string
-  default = "http://$${attr.unique.network.ip-address}:4646"
+  type        = string
+  default     = "http://$${attr.unique.network.ip-address}:4646"
+  description = "HTTP API of Nomad. With HTTPS, its host must be a name or an address of the certificate of Nomad"
+}
+
+variable "nomad_ca_cert" {
+  type        = string
+  default     = ""
+  description = "Certificate (PEM) of the authority that signed that of Nomad, if it is not a public one"
 }
 
 variable "session_job_variables" {
@@ -93,7 +100,13 @@ variable "traefik_tls" {
 variable "data_dir" {
   type        = string
   default     = "/opt/twincr/session-manager/data"
-  description = "Folder of its database on the node"
+  description = "Folder of its database on the node, unless data_volume is set"
+}
+
+variable "data_volume" {
+  type        = string
+  default     = ""
+  description = "Nomad host volume of its database, in place of data_dir: for the clusters whose Docker driver refuses host folders"
 }
 
 variable "memory" {
@@ -118,6 +131,15 @@ job "session-manager" {
       content {
         attribute = "$${${constraint.key}}"
         value     = constraint.value
+      }
+    }
+
+    dynamic "volume" {
+      for_each = var.data_volume != "" ? [var.data_volume] : []
+      labels   = ["data"]
+      content {
+        type   = "host"
+        source = volume.value
       }
     }
 
@@ -150,7 +172,7 @@ job "session-manager" {
     task "session-manager" {
       driver = "docker"
 
-      # NOMAD_TOKEN: workload identity, granted the ACL policy above
+      # NOMAD_TOKEN: workload identity, valid as long as the allocation
       identity {
         env = true
       }
@@ -166,9 +188,26 @@ EOT
         env         = true
       }
 
+      dynamic "template" {
+        for_each = var.nomad_ca_cert != "" ? [var.nomad_ca_cert] : []
+        content {
+          data        = template.value
+          destination = "local/nomad-ca.pem"
+        }
+      }
+
+      dynamic "volume_mount" {
+        for_each = var.data_volume != "" ? ["data"] : []
+        content {
+          volume      = volume_mount.value
+          destination = "/data"
+        }
+      }
+
       env {
         DB_URL                  = "sqlite:////data/database.db"
         NOMAD_ADDR              = var.nomad_addr
+        NOMAD_CACERT            = var.nomad_ca_cert != "" ? "$${NOMAD_TASK_DIR}/nomad-ca.pem" : ""
         KEYCLOAK_INTERNAL_URL   = var.keycloak_url
         GARAGE_HOST             = var.s3_host
         GARAGE_PORT             = var.s3_port
@@ -181,7 +220,7 @@ EOT
       config {
         image   = var.image
         ports   = ["http"]
-        volumes = ["${var.data_dir}:/data"]
+        volumes = var.data_volume == "" ? ["${var.data_dir}:/data"] : []
       }
 
       resources {

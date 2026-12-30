@@ -99,8 +99,24 @@ A cluster that already runs Nomad needs neither the Ansible roles nor Consul and
 `twincr-session-manager.nomad.hcl` and submits the sessions there. Tested with Nomad 2.1.1.
 
 What the cluster provides:
-- On the nodes that host sessions: Linux amd64, the Docker driver with volumes enabled (`volumes { enabled = true }`),
-  the CNI plugins of the bridge network mode, and the content of `simulators.zip` in a folder (`simulators_dir`).
+- On the nodes that host sessions: Linux amd64, the Docker driver, the CNI plugins of the bridge network mode, and the
+  content of the `simulators` folder of `simulators.zip` as a read-only host volume of Nomad (`simulators_volume`). On
+  the node of the session manager, a writable one for its database (`data_volume`). In the configuration of the client:
+
+  ```hcl
+  client {
+    host_volume "twincr-simulators" {
+      path      = "/opt/twincr/simulators"
+      read_only = true
+    }
+    host_volume "twincr-data" {
+      path = "/opt/twincr/session-manager/data"
+    }
+  }
+  ```
+
+  Folders of the node (`simulators_dir`, `data_dir`) work too, if the Docker driver has `volumes { enabled = true }`:
+  any job can then mount any folder of the node.
 - Memory oversubscription (`nomad operator scheduler set-config -memory-oversubscription=true`). Without it, Nomad
   ignores `memory_max`: the limit of a service is then its reservation, below the peaks of a large grid.
 - A Docker registry with the images of the session manager and of the sessions, third-party ones included. To push them
@@ -111,9 +127,26 @@ What the cluster provides:
   this path: use a namespace for Twin-CR alone.
 - Traefik with its Nomad provider (`providers.nomad`) reading that namespace, for Argus to reach the sessions.
 - Keycloak with the realm of `infra/roles/keycloak`.
-- The HTTP API of Nomad (`nomad_addr`) reachable from the containers of the session manager. If ACLs are enabled, apply
-  `infra/roles/session_manager/files/session-manager-policy.hcl`, with the namespace changed in it (see the header of the
-  job).
+- The HTTP API of Nomad (`nomad_addr`) reachable from the container of the session manager. With HTTPS and a private
+  certificate authority, set `nomad_ca_cert`: the certificate is always verified, so the host of `nomad_addr` must be in
+  it. Client certificates (`verify_https_client`) are not supported.
+- If ACLs are enabled, a policy for the session manager. It uses the workload identity of its job, no token is stored:
+
+  ```hcl
+  # policy.hcl
+  namespace "twincr" {
+    capabilities = ["parse-job", "submit-job", "read-job", "list-jobs", "read-logs"]
+  }
+  host_volume "twincr-simulators" {
+    policy = "read"
+  }
+  ```
+
+  ```bash
+  nomad acl policy apply -namespace twincr -job session-manager twincr-session-manager policy.hcl
+  ```
+
+  The token that submits the session manager itself needs `host_volume "twincr-data" { policy = "write" }`.
 
 ```bash
 nomad job run -var-file twincr.hcl docs/infra/twincr-session-manager.nomad.hcl
@@ -127,21 +160,29 @@ image                   = "registry.example.org/session-manager:1.0"
 public_url              = "https://twin.example.org"
 keycloak_url            = "http://10.0.0.1:8081"
 s3_host                 = "10.0.0.1"
-constraints             = { "node.unique.name" = "node1" }  # Its database is on this node
+data_volume             = "twincr-data"  # Its database
+nomad_addr              = "https://10.0.0.1:4646"
+nomad_ca_cert           = <<EOT
+-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----
+EOT
 session_auto_stop_delay = "600"
 
 # Variables of twincr-session.nomad.hcl, for every session
 session_job_variables = <<EOT
-registry         = "registry.example.org"
-image_tag        = "1.0"
-garage_endpoint  = "http://10.0.0.1:3900"
-service_provider = "nomad"
-secrets_provider = "nomad"
-constraints      = { "attr.cpu.arch" = "amd64" }
+registry          = "registry.example.org"
+image_tag         = "1.0"
+garage_endpoint   = "http://10.0.0.1:3900"
+service_provider  = "nomad"
+secrets_provider  = "nomad"
+simulators_volume = "twincr-simulators"
+constraints       = { "attr.cpu.arch" = "amd64" }
 EOT
 ```
 
-The keys of `constraints` are node attributes without `${}`.
+The keys of `constraints` are node attributes without `${}`. With `data_dir` instead of `data_volume`, tie the session
+manager to a node: `constraints = { "node.unique.name" = "node1" }`.
 
 ## Access
 
@@ -262,8 +303,9 @@ reads these tables at launch (ignored by docker compose).
 To place more sessions without editing the contexts, `memory_reservation` of the session job (in
 `SESSION_JOB_VARIABLES`) reserves only a share of these values, e.g. 0.55: about 5 GB per session by default. The limits
 do not change, so a session can still use the free memory of its node. The risk: if the sessions of a node need more than
-it has, the kernel kills one of their services, and that simulation is lost. Measure the use of your grids (`nomad alloc
-status -stats <alloc>`) before lowering it.
+it has, the kernel kills one of their services, and that simulation is lost. On a node without swap nothing softens such
+a peak: keep 1 there until the peak of a session is measured on your largest grid, from its launch to its archive (`nomad
+alloc status -stats <alloc>` gives the use at one moment). The peaks of the sessions of a node must fit in its memory.
 
 ## Troubleshooting
 

@@ -35,20 +35,22 @@ PORT_LABELS = {CONFIGURATOR: "configurator", ARGUS_SCADA: "scada_http", ARGUS_GM
 
 class NomadSessionLauncher(SessionLauncher):
     def __init__(self, address: str, token: str, job_hcl_path: str, extra_variables: str = "",
-                 namespace: str = "default"):
+                 namespace: str = "default", ca_cert: str = ""):
         self.address = address.rstrip("/")
         self.token = token
         self.job_hcl_path = Path(job_hcl_path)
         # HCL variable assignments added to those of each session (e.g. registry = "...", one per line)
         self.extra_variables = extra_variables
         self.namespace = namespace
+        # Certificate file of the authority of an HTTPS address, else the public ones. The certificate is always verified
+        self.verify: str | bool = ca_cert or True
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         headers = {"X-Nomad-Token": self.token} if self.token else {}
         params = {"namespace": self.namespace, **(kwargs.pop("params", None) or {})}
         try:
             response = requests.request(method, f"{self.address}{path}", headers=headers, params=params,
-                                        timeout=30, **kwargs)
+                                        timeout=30, verify=self.verify, **kwargs)
         except requests.RequestException as exc:
             raise HTTPException(status_code=502, detail=f"Nomad is not reachable at {self.address}: {exc}")
         return response

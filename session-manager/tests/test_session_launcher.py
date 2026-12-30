@@ -275,12 +275,13 @@ def nomad(monkeypatch, tmp_path):
     job = tmp_path / "job.hcl"
     job.write_text("job {}")
     posted = {}
-    namespaces = set()
+    namespaces, verified = set(), set()
     allocation = {"ID": "alloc", "CreateIndex": 1, "ClientStatus": "running"}
 
     def request(method, url, headers=None, timeout=None, **kwargs):
         path = url.removeprefix("http://nomad")
         namespaces.add(kwargs["params"]["namespace"])
+        verified.add(kwargs["verify"])
         if method == "POST":
             posted[path] = kwargs["json"]
             return Response(body={"ID": "parsed"})
@@ -297,6 +298,7 @@ def nomad(monkeypatch, tmp_path):
     client = NomadSessionLauncher("http://nomad/", "token", str(job), 'registry = "r"', "sim")
     client.posted = posted
     client.namespaces = namespaces
+    client.verified = verified
     return client
 
 
@@ -321,6 +323,15 @@ def test_nomad_leaves_out_what_is_not_set(nomad):
     nomad.submit("session-1", SessionSpec("c", "config.toml"))
     variables = nomad.posted["/v1/jobs/parse"]["Variables"]
     assert "public_host" not in variables and "resources" not in variables
+
+
+def test_nomad_certificate_is_verified(nomad):
+    nomad.running_status("session-1")
+    assert nomad.verified == {True}
+    nomad.verified.clear()
+    nomad.verify = NomadSessionLauncher("https://nomad", "", "job.hcl", ca_cert="/ca.pem").verify
+    nomad.running_status("session-1")
+    assert nomad.verified == {"/ca.pem"}
 
 
 def test_nomad_addresses(nomad):
