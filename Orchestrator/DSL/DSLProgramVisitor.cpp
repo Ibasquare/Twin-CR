@@ -566,6 +566,8 @@ std::any DSLProgramVisitor::visitNetworkAction(PowerEventDSLParser::NetworkActio
     std::string stagger_text;
     for (auto* adj : ctx->networkAdjustmentClause()) {
         if (auto* delay = adj->delayClause()) {
+            // An element has one delay function and one drop function: the second clause would silently replace the first
+            if (characteristics.contains("delay_function")) throw DSLValidationException("'delay' is given twice");
             if (auto* fn = delay->delayFunction()) {
                 std::string head = fn->children[0]->getText();
                 auto numeric = fn->numericAtom();
@@ -586,6 +588,7 @@ std::any DSLProgramVisitor::visitNetworkAction(PowerEventDSLParser::NetworkActio
                 delay_text = network_function_text::functionClause("delay", characteristics.at("delay_function"));
             }
         } else if (auto* drop = adj->dropClause()) {
+            if (characteristics.contains("drop_function")) throw DSLValidationException("'drop' is given twice");
             if (auto* fn = drop->dropFunction()) {
                 std::string head = fn->children[0]->getText();
                 if (head == "fixed") {

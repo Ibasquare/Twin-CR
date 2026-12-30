@@ -43,6 +43,13 @@
   "refusals": {
     "when load": "Pattern 'latency' needs an element with a \"queue\" delay function (line 4: \"after 1 seconds, change network characteristics\n    link from $target to \"SCADA\",\n    delay pattern latency(extra_delay: 0.3, duration: 5 s);\") (line 1: \"slow(\"ARP_1\");\")"
   },
+  "replayed": [
+    "when load \"01_1\" output \"P\" > 200, slow(\"ARP_1\") tagged \"run/slowed\";",
+    "after \"run/slowed\" is completed, change network characteristics node \"ARP_2\", drop pattern packet_loss(duration: 5, rate: 0.5);",
+    "at 2 seconds, change network characteristics link from \"ARP_1\" to \"SCADA\", delay fixed 0.1 seconds;",
+    "// not applied at 6 seconds: when load \"01_1\" output \"P\" > 200, slow(\"ARP_1\") tagged \"run/slowed\"; (Pattern 'latency' needs an element with a \"queue\" delay function (line 4: \"after 1 seconds, change network characteristics     link from $target to \"SCADA\",     delay pattern latency(extra_delay: 0.3, duration: 5 s);\") (line 1: \"slow(\"ARP_1\");\"))",
+    "at 8 seconds, change network characteristics node \"ARP_2\", drop pattern node_failure(duration: 5);"
+  ],
   "statuses": {
     "drop pattern node_failure": "completed",
     "packet_loss": "ready",

@@ -20,7 +20,9 @@ co-simulation of power systems.
  *                  events whose status is read at the end, with the reason of those that were refused when
  *                  they came due (status_of), whether the golden holds the replay log of the run (replay), and
  *                  commands that fail when they are applied, which no check at load can foresee
- *                  (fails_when_applied)
+ *                  (fails_when_applied), and JSON commands sent mid-run as the Game Master interface sends them,
+ *                  from another thread than the simulation's (json_commands, needs a cyber_config.json); the golden
+ *                  then holds their replies and the events that report those refused after their reply
  *   cyber_config.json  optional: the communication network of the case. With it, the commands that change the
  *                  network go through the real ScenarioHandler and the real information flow model, which check
  *                  them when the statement is loaded and apply them when it comes due. Without it, they are
@@ -53,6 +55,7 @@ co-simulation of power systems.
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 
@@ -62,6 +65,11 @@ struct Measurement {
     std::string dynamic_model;  // Set instead of iidm_id for an output on a purely dynamic model
     std::string attribute;
     double value = 0.0;
+};
+
+struct JsonCommand {
+    double at = 0.0;
+    nlohmann::json command;
 };
 
 struct CaseSpec {
@@ -95,6 +103,8 @@ struct CaseSpec {
     // Whether the golden holds the replay log: the statements the engine recorded as applied, in order
     bool replay = false;
     std::vector<Measurement> measurements;
+    // JSON commands for the real handler, in the order of their times; those of before reload_at only
+    std::vector<JsonCommand> json_commands;
 };
 
 CaseSpec readCaseSpec(const std::filesystem::path& case_dir) {
@@ -126,6 +136,14 @@ CaseSpec readCaseSpec(const std::filesystem::path& case_dir) {
             for (auto& node : *entries) {
                 if (auto entry = node.value<std::string>()) list->push_back(*entry);
             }
+        }
+    }
+    if (auto* commands = table["json_commands"].as_array()) {
+        for (auto& node : *commands) {
+            auto* command = node.as_table();
+            if (!command) continue;
+            spec.json_commands.push_back({(*command)["at"].value_or(0.0),
+                                          nlohmann::json::parse((*command)["command"].value_or(std::string()))});
         }
     }
     if (auto* measurements = table["measurements"].as_array()) {
@@ -165,6 +183,35 @@ void readStatuses(DSLEngine& engine, const CaseSpec& spec, nlohmann::json& resul
         if (found && found->contains("refusal")) result["refusals"][match] = found->at("refusal");
         if (found && found->contains("passed_over")) result["passed_over_reported_by"][match] = found->at("passed_over");
     }
+}
+
+/** The events that report a JSON command, without their ids, in the order of their times then of their texts. */
+nlohmann::json jsonCommandEvents(DSLEngine& engine) {
+    std::vector<nlohmann::json> events;
+    for (auto& entry : engine.listEvents()) {
+        if (entry.at("kind") != "json_command") continue;
+        entry.erase("id");
+        events.push_back(entry);
+    }
+    std::ranges::sort(events, {}, [](const nlohmann::json& entry) {
+        return std::pair{entry.at("execution_time").get<double>(), entry.at("describe").get<std::string>()};
+    });
+    return events;
+}
+
+/** The status of the reply to a JSON command that arrives while the simulation runs: checked, then executed. */
+std::string sendJsonCommand(ScenarioHandler& handler, const nlohmann::json& command) {
+    std::string status;
+    std::thread sender([&] {
+        try {
+            handler.applyScenario(command, Mode::Validate);
+            status = handler.applyScenario(command, Mode::Execute).at("status").get<std::string>();
+        } catch (const std::exception& e) {
+            status = e.what();
+        }
+    });
+    sender.join();
+    return status;
 }
 
 nlohmann::json cancelMatchingEvent(DSLEngine& engine, const std::string& match) {
@@ -217,6 +264,9 @@ class ModelCheckedScenarioHandler : public RecordingScenarioHandler {
 
         std::vector<PassedOverElement> passedOverByStaggeredChanges(size_t from = 0) override {
             return handler_ ? handler_->passedOverByStaggeredChanges(from) : RecordingScenarioHandler::passedOverByStaggeredChanges(from);
+        }
+        std::vector<ChangeNotApplied> changesNotApplied(size_t from = 0) override {
+            return handler_ ? handler_->changesNotApplied(from) : RecordingScenarioHandler::changesNotApplied(from);
         }
         std::vector<std::string> listNodes() override {
             return handler_ ? handler_->listNodes() : RecordingScenarioHandler::listNodes();
@@ -387,7 +437,13 @@ int main(int argc, char** argv) {
                 Orchestrator::get().run(spec.replace_at);
                 result["replacement"] = replaceMatchingEvent(*engine, spec.replace_match, spec.replace_with);
             }
+            for (auto& [at, command] : spec.json_commands) {
+                if (!model_handler) throw std::invalid_argument("json_commands need a cyber_config.json");
+                Orchestrator::get().run(at);
+                result["json_replies"].push_back(sendJsonCommand(*model_handler, command));
+            }
             Orchestrator::get().run(spec.reload_at);
+            if (!spec.json_commands.empty() && !spec.reload_at) result["json_command_events"] = jsonCommandEvents(*engine);
             if (!spec.reload_at) readStatuses(*engine, spec, result);
         }
     }
@@ -409,6 +465,7 @@ int main(int argc, char** argv) {
             schedule_measurements(*spec.reload_at, spec.duration);
             Orchestrator::get().run(std::nullopt);
             readStatuses(reloaded, spec, result);
+            if (!spec.json_commands.empty()) result["json_command_events"] = jsonCommandEvents(reloaded);
         } catch (const std::exception& e) {
             result["reload_error"] = e.what();
         }

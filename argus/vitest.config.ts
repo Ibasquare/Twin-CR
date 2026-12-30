@@ -7,11 +7,13 @@ co-simulation of power systems.
 */
 
 import { defineConfig } from "vitest/config";
+import solid from "vite-plugin-solid";
 import { fileURLToPath } from "node:url";
 
 export default defineConfig({
+  plugins: [solid()],  // the tests that render a component
   test: {
-    include: ["tests/**/*.test.ts"],
+    include: ["tests/**/*.test.{ts,tsx}"],
     environment: "jsdom",
     setupFiles: ["./tests/setup.ts"],
     testTimeout: 30000 // TODO : define test without timeout

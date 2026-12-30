@@ -9,12 +9,14 @@ co-simulation of power systems.
 #include "DSLEvent.h"
 #include "../utils/Mode.h"
 #include "DSLEngine.h"
+#include "NetworkFunctionText.h"
 #include "Orchestrator.h"
 
 #include <fmt/core.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <vector>
@@ -104,23 +106,9 @@ bool holdStaggeredChange(const std::vector<nlohmann::json>& payloads) {
     return false;
 }
 
-/** Whether one of the commands is a change of the network with the stagger of the element's change, that names the element. */
+/** Whether one of the commands is the one whose staggered change passed the element over. */
 bool holdStaggeredChangeOf(const std::vector<nlohmann::json>& payloads, const PassedOverElement& passed) {
-    for (auto& payload : payloads) {
-        if (payload.value("command", std::string()) != "change_network_characteristics" || !payload.contains("stagger")) continue;
-        if (!payload.at("stagger").is_number() || payload.at("stagger").get<double>() != passed.stagger) continue;
-        if (passed.is_link) {
-            if (!payload.contains("links")) continue;
-            for (auto& link : payload.at("links")) {
-                if (link.value("from", std::string()) == passed.name && link.value("to", std::string()) == passed.destination) return true;
-            }
-        } else if (payload.contains("nodes")) {
-            for (auto& node : payload.at("nodes")) {
-                if (node.is_string() && node.get<std::string>() == passed.name) return true;
-            }
-        }
-    }
-    return false;
+    return passed.command && std::ranges::find(payloads, *passed.command) != payloads.end();
 }
 
 }  // namespace
@@ -131,6 +119,10 @@ bool ActionEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
 
 bool ConditionalEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
     return std::ranges::find(staggered_sent_at_, passed.started_at) != staggered_sent_at_.end() && holdStaggeredChangeOf(action_payloads_, passed);
+}
+
+bool JsonCommandEvent::sentStaggeredChangeOf(const PassedOverElement& passed) const {
+    return passed.command && passed.started_at == time_ && *passed.command == command_;
 }
 
 void ConditionalEvent::callNotExpanded(const std::string& reason) {
@@ -189,6 +181,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
     double fraction = duration > 0 ? (t - parameters_.interval_start) / duration : 1.0;
 
     size_t stepped = 0;  // elements that got the step of this tick
+    std::vector<RampTarget*> started;  // elements that read their starting value at this tick
     try {
     switch (parameters_.kind) {
         case RampKind::Multiplier:
@@ -215,6 +208,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
                     if (current) {
                         target.from_value = *current;
                         target.start_resolved = true;
+                        started.push_back(&target);
                     } else if (t < parameters_.interval_end) {
                         continue;
                     } else {
@@ -223,6 +217,7 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
                         spdlog::warn("Ramp {} never read {}, so {} goes straight to its final value {}", id_, target.start_output_id, target.target.id, target.to_value);
                         target.from_value = target.to_value;
                         target.start_resolved = true;
+                        started.push_back(&target);
                     }
                 }
                 double value = target.from_value + fraction * (target.to_value - target.from_value);
@@ -234,7 +229,8 @@ void RampEvent::applyTick(ScenarioHandlerInterface& scenario_handler, DSLEngine&
     }
     } catch (const std::exception& e) {
         // As for an action that comes due: a step that cannot be applied stops the ramp where it is, with the reason,
-        // and the simulation goes on
+        // and the simulation goes on. An element that started at this very step has no whole step behind it.
+        for (auto* target : started) target->start_resolved = false;
         refusal_ = stepped == 0 ? fmt::format("{} (the ramp stops at {} s)", e.what(), now)
                                 : fmt::format("{} (the ramp stops at {} s; that last step reached {} of its {} elements)", e.what(), now, stepped, targets_.size());
         spdlog::error("DSL ramp {} cannot go on: {} (statement: {})", id_, refusal_, dsl_text_);
@@ -255,15 +251,55 @@ std::string RampEvent::describe() const {
     return line;
 }
 
+std::string RampEvent::partialActionText(const RampTarget& target, double fraction) const {
+    // The text of the action ends with its target value ('... to 240') or its percentage ('... by 20%')
+    if (parameters_.kind == RampKind::Multiplier) {
+        return fmt::format("{} by {}%", dsl_text_.substr(0, dsl_text_.rfind(" by ")),
+                           network_function_text::number(std::fabs(target.total_percent) * fraction));
+    }
+    const double reached = target.from_value + fraction * (target.to_value - target.from_value);
+    return fmt::format("{} to {}", dsl_text_.substr(0, dsl_text_.rfind(" to ")), network_function_text::number(reached));
+}
+
 std::string RampEvent::describeInterval(double end_time) const {
     double actual_end = std::min(end_time, parameters_.interval_end);
     double duration = parameters_.interval_end - parameters_.interval_start;
     double fraction = duration > 0 ? (actual_end - parameters_.interval_start) / duration : 1.0;
 
-    std::string line = fmt::format("at [{} seconds, {} seconds] with law {}, {}",
-                                    parameters_.interval_start, actual_end, rampLawToString(parameters_.law), dsl_text_);
-    if (tag_) line += fmt::format(" tagged \"{}\"", *tag_);
-    line += ";";
+    const std::string interval = fmt::format("at [{} seconds, {} seconds] with law {}, ",
+                                             parameters_.interval_start, actual_end, rampLawToString(parameters_.law));
+    std::string line;
+    if (targets_.empty() && actual_end < parameters_.interval_end) {
+        return "// nothing applied: " + describe();  // a cluster that matches no element
+    }
+    if (actual_end >= parameters_.interval_end) {
+        line = interval + dsl_text_;
+        if (tag_) line += fmt::format(" tagged \"{}\"", *tag_);
+        line += ";";
+    } else {
+        // A ramp that did not reach its end: its target is what it had reached. It has no tag, since what waits for
+        // the tag of a ramp that was not completed does not start.
+        const bool each_from_its_own_value = parameters_.kind == RampKind::Value
+            && std::ranges::any_of(targets_, [](const RampTarget& target) { return !target.start_output_id.empty(); });
+        if (!each_from_its_own_value) {
+            line = interval + partialActionText(targets_.front(), fraction) + ";";
+        } else {
+            // Without a 'from', each element has reached a value of its own: one statement for each
+            // What stands before the elements: 'set load ', or 'set "<lib>" ' for dynamic models
+            size_t elements_at = dsl_text_.find("\"" + targets_.front().target.id + "\"");
+            if (elements_at > 0 && dsl_text_[elements_at - 1] == '[') elements_at--;
+            const std::string kind = dsl_text_.substr(0, elements_at);
+            const std::string attribute = dsl_text_.substr(dsl_text_.rfind(" input "));
+            for (auto& target : targets_) {
+                if (!target.start_resolved) continue;  // it has applied nothing
+                const double reached = target.from_value + fraction * (target.to_value - target.from_value);
+                if (!line.empty()) line += "\n";
+                line += fmt::format("{}{}\"{}\"{} to {};", interval, kind, target.target.id,
+                                    attribute.substr(0, attribute.rfind(" to ")), network_function_text::number(reached));
+            }
+            if (line.empty()) return "// nothing applied: " + describe();  // no element has read its starting value
+        }
+    }
 
     line += fmt::format(" // reached at t={}:", actual_end);
     switch (parameters_.kind) {
@@ -274,6 +310,7 @@ std::string RampEvent::describeInterval(double end_time) const {
             break;
         case RampKind::Value:
             for (auto& target : targets_) {
+                if (!target.start_resolved) continue;  // it has applied nothing
                 double reached = target.from_value + fraction * (target.to_value - target.from_value);
                 double percent = target.from_value != 0.0 ? (reached - target.from_value) / target.from_value * 100.0 : 0.0;
                 line += fmt::format(" {}={:.6g} ({:+.2f}%)", target.target.id, reached, percent);

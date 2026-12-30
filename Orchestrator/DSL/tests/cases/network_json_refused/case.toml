@@ -1,0 +1,56 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+duration = 11
+period = 1.0
+# The simulation is restarted at 9 seconds, after every refusal: they are read at the end
+reload_at = 9.0
+
+status_of = ['stagger 2 seconds', 'delay fixed']
+
+# A pattern for 6 seconds on two links. "ARP_1" to "SCADA" has lost its queue by then: neither link gets it.
+[[json_commands]]
+at = 1.0
+command = '''{"t_start": 6, "command": "change_network_characteristics", "nodes": [],
+              "links": [{"from": "substation_1", "to": "ARP_1"}, {"from": "ARP_1", "to": "SCADA"}],
+              "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.2, "duration": 1}}'''
+
+# A staggered pattern that starts at the instant of the staggered statement of the script, with its stagger and on
+# its links. Two of its links have lost their queue when their turns come, at 5 and 7 seconds: one event reports both.
+[[json_commands]]
+at = 1.0
+command = '''{"t_start": 3, "command": "change_network_characteristics", "stagger": 2, "nodes": [],
+              "links": [{"from": "substation_3", "to": "ARP_2"}, {"from": "substation_4", "to": "ARP_2"},
+                        {"from": "ARP_1", "to": "SCADA"}],
+              "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.4, "duration": 1}}'''
+
+# The same command sent twice: each has an event of its own
+[[json_commands]]
+at = 1.0
+command = '''{"t_start": 3, "command": "change_network_characteristics", "stagger": 2, "nodes": [],
+              "links": [{"from": "substation_3", "to": "ARP_2"}, {"from": "substation_4", "to": "ARP_2"},
+                        {"from": "ARP_1", "to": "SCADA"}],
+              "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.4, "duration": 1}}'''
+
+# A command that is applied is reported by no event
+[[json_commands]]
+at = 1.0
+command = '''{"t_start": 2, "command": "change_network_characteristics", "nodes": ["ARP_1"], "links": [],
+              "drop_function": {"type": "pattern", "pattern": "failure", "duration": 1}}'''
+
+# A command that is refused when it arrives says so in its reply, and is reported by no event
+[[json_commands]]
+at = 1.0
+command = '''{"t_start": 2, "command": "change_network_characteristics", "nodes": ["nowhere"], "links": [],
+              "drop_function": {"type": "pattern", "pattern": "failure", "duration": 1}}'''
+
+# A pattern for the instant of the restart, refused then: the dump of that instant holds the refusal
+[[json_commands]]
+at = 1.0
+command = '''{"t_start": 9, "command": "change_network_characteristics", "nodes": [], "links": [{"from": "ARP_1", "to": "SCADA"}],
+              "delay_function": {"type": "pattern", "pattern": "latency", "extra_delay": 0.6, "duration": 1}}'''

@@ -160,6 +160,21 @@ export function WhenEventsDrawer() {
                           class="w-full bg-[var(--pre-bg)] border border-[var(--links)] rounded-[3px] p-1 text-[10px] font-mono text-[var(--code-text)] outline-none resize-none disabled:opacity-70"
                         />
                       </Show>
+                      {/* These events have no clip to select, so the inspector never shows what the engine refused */}
+                      <Show when={ev.refusal}>
+                        <div class="flex flex-col gap-0.5 mt-1" data-testid="when-refusal">
+                          <span class="text-[var(--icons)]">Not applied:</span>
+                          <span class="font-sans text-[var(--fg)] break-words">{ev.refusal}</span>
+                        </div>
+                      </Show>
+                      <Show when={ev.passed_over?.length}>
+                        <div class="flex flex-col gap-0.5 mt-1" data-testid="when-passed-over">
+                          <span class="text-[var(--icons)]">Applied, except:</span>
+                          <For each={ev.passed_over}>
+                            {(element) => <span class="font-sans text-[var(--fg)] break-words">{element}</span>}
+                          </For>
+                        </div>
+                      </Show>
                     </td>
                     {/* Boutons d'action rapides */}
                     <td class="p-2 pr-3 text-right font-sans opacity-40 group-hover:opacity-100 transition-opacity">

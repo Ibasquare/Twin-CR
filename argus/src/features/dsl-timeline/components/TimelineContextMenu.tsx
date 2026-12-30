@@ -9,7 +9,7 @@ co-simulation of power systems.
 import { Show, onCleanup, onMount } from "solid-js";
 import { FiX, FiCopy, FiTerminal, FiSidebar, FiPlus } from "solid-icons/fi";
 import { useTimeline } from "../context/TimelineContext";
-import { fmtTime } from "../utils";
+import { commandLabel, fmtTime } from "../utils";
 
 export function TimelineContextMenu() {
   const {
@@ -83,7 +83,7 @@ export function TimelineContextMenu() {
                     setContextMenu(null);
                   }}
                 >
-                  <FiTerminal class="size-3.5 opacity-70" /> Copy DSL Command
+                  <FiTerminal class="size-3.5 opacity-70" /> Copy {commandLabel(em().event)}
                 </button>
 
                 <button

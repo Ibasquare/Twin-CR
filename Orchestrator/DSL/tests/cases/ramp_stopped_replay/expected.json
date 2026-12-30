@@ -1,0 +1,128 @@
+{
+  "applied": [
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "02_1",
+        "value": 200.0
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 100.0
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "12_1",
+        "value": 200.0
+      },
+      "t": 2.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "02_1",
+        "value": 210.0
+      },
+      "t": 3.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "scale_multiplier",
+        "iidm_id": "04_1",
+        "multiplier_increase": 0.050000000000000044
+      },
+      "t": 3.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 150.0
+      },
+      "t": 3.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "12_1",
+        "value": 225.0
+      },
+      "t": 3.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "02_1",
+        "value": 220.0
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "scale_multiplier",
+        "iidm_id": "04_1",
+        "multiplier_increase": 0.04761904761904767
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 200.0
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "12_1",
+        "value": 250.0
+      },
+      "t": 4.0
+    },
+    {
+      "command": {
+        "attribute": "P",
+        "command": "iidm_command",
+        "iidm_id": "11_1",
+        "value": 250.0
+      },
+      "t": 5.0
+    }
+  ],
+  "refusals": {
+    "load \"02_1\"": "the simulator refuses \"iidm_id\":\"02_1\",\"value\":230.0 (the ramp stops at 5 s)",
+    "load \"04_1\"": "the simulator refuses \"iidm_id\":\"04_1\",\"multiplier_increase\":0.045 (the ramp stops at 5 s)",
+    "load [\"11_1\", \"12_1\"]": "the simulator refuses \"iidm_id\":\"12_1\",\"value\":275.0 (the ramp stops at 5 s; that last step reached 1 of its 2 elements)"
+  },
+  "replayed": [
+    "at [2 seconds, 4 seconds] with law linear, set load \"02_1\" input \"P\" from 200 to 220; // reached at t=4: 02_1=220 (+10.00%); stopped: the simulator refuses \"iidm_id\":\"02_1\",\"value\":230.0 (the ramp stops at 5 s)",
+    "at [2 seconds, 4 seconds] with law linear, increase load \"04_1\" input \"P\" by 10%; // reached at t=4: 04_1=+10.00%; stopped: the simulator refuses \"iidm_id\":\"04_1\",\"multiplier_increase\":0.045 (the ramp stops at 5 s)",
+    "at [2 seconds, 4 seconds] with law linear, set load \"11_1\" input \"P\" to 200;",
+    "at [2 seconds, 4 seconds] with law linear, set load \"12_1\" input \"P\" to 250; // reached at t=4: 11_1=200 (+100.00%) 12_1=250 (+25.00%); stopped: the simulator refuses \"iidm_id\":\"12_1\",\"value\":275.0 (the ramp stops at 5 s; that last step reached 1 of its 2 elements)"
+  ],
+  "statuses": {
+    "load \"02_1\"": "interrupted",
+    "load \"04_1\"": "interrupted",
+    "load [\"11_1\", \"12_1\"]": "interrupted"
+  }
+}

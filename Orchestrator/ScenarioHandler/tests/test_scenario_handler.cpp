@@ -499,8 +499,8 @@ std::string failureInTheModel(const json& commands) {
     }
     const std::vector<PassedOverElement> passed_over = session.handler().passedOverByStaggeredChanges();
     if (!passed_over.empty()) return passed_over.front().text;
-    const std::vector<std::string> not_applied = session.handler().changesNotApplied();
-    return not_applied.empty() ? "" : not_applied.front();
+    const std::vector<ChangeNotApplied> not_applied = session.handler().changesNotApplied();
+    return not_applied.empty() ? "" : not_applied.front().text;
 }
 
 json changeOf(double t_start, const json& elements, const json& delay_function) {
@@ -632,6 +632,8 @@ TEST(StaggeredChange, AnElementThatRefusesTheChangeAtItsTurnIsPassedOverAndTheSe
     EXPECT_EQ(passed_over[0].destination, "ARP_1");
     EXPECT_EQ(passed_over[0].started_at, 10);
     EXPECT_EQ(passed_over[0].time, 20);
+    ASSERT_TRUE(passed_over[0].command);
+    EXPECT_EQ(*passed_over[0].command, staggered);
     EXPECT_TRUE(contains(passed_over[0].refusal, "needs an element with a \"queue\" delay function")) << passed_over[0].refusal;
     EXPECT_TRUE(contains(passed_over[0].text, "The link from substation_2 to ARP_1 did not get the staggered change at 20 s")) << passed_over[0].text;
     EXPECT_TRUE(session.handler().passedOverByStaggeredChanges(1).empty());
@@ -1023,11 +1025,17 @@ TEST(LiveCommands, ACommandSentForLaterThatTheModelRefusesByThenChangesNothingAn
 
     EXPECT_EQ(session.model().getLinkConfig("substation_1", "ARP_1"), first_link);
     EXPECT_EQ(session.model().getLinkConfig("substation_2", "ARP_1"), second_link);
-    const std::vector<std::string> not_applied = session.handler().changesNotApplied();
+    const std::vector<ChangeNotApplied> not_applied = session.handler().changesNotApplied();
     ASSERT_EQ(not_applied.size(), 1u);
-    EXPECT_EQ(not_applied[0], "The change of the network received at " + std::to_string(static_cast<int>(received)) +
+    EXPECT_EQ(not_applied[0].text, "The change of the network received at " + std::to_string(static_cast<int>(received)) +
                               " s was not applied at 20 s: the link from substation_2 to ARP_1 refuses it: "
                               "Pattern 'latency' needs an element with a \"queue\" delay function");
+    // For whoever reports it: the command as it was received, when it was to be applied, and the refusal alone
+    ASSERT_TRUE(not_applied[0].command);
+    EXPECT_EQ(*not_applied[0].command, later);
+    EXPECT_EQ(not_applied[0].time, 20);
+    EXPECT_EQ(not_applied[0].refusal, "the link from substation_2 to ARP_1 refuses it: Pattern 'latency' needs an element with a \"queue\" delay function");
+    EXPECT_TRUE(session.handler().changesNotApplied(1).empty());
 
     // A command sent for later that the model still accepts at its time is applied as before
     const json again = changeOf(70, {{"links", json::array({linkBetween("substation_1", "ARP_1")})}}, kLatency);
@@ -1055,9 +1063,9 @@ TEST(LiveCommands, ACommandThatAnotherOneOfTheSameInstantMakesWrongChangesNothin
 
     EXPECT_EQ(session.model().getLinkConfig("substation_2", "ARP_1").at("delay_function").at("type"), "fixed");
     EXPECT_EQ(session.model().getLinkConfig("substation_1", "ARP_1"), other_link);
-    const std::vector<std::string> not_applied = session.handler().changesNotApplied();
+    const std::vector<ChangeNotApplied> not_applied = session.handler().changesNotApplied();
     ASSERT_EQ(not_applied.size(), 1u);
-    EXPECT_TRUE(contains(not_applied[0], "s: the link from substation_2 to ARP_1 refuses it: Pattern 'latency' needs")) << not_applied[0];
+    EXPECT_TRUE(contains(not_applied[0].text, "s: the link from substation_2 to ARP_1 refuses it: Pattern 'latency' needs")) << not_applied[0].text;
 }
 
 TEST(LiveCommands, TheFirstElementOfAStaggeredCommandThatAnotherOneMakesWrongIsPassedOver) {
