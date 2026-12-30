@@ -1,0 +1,35 @@
+#
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.md
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of Twin-CR, a platform for real-time cyber-physical
+# co-simulation of power systems.
+#
+
+name: Session manager tests
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths: &paths
+      - 'session-manager/**'
+      - '.github/workflows/session-manager.yml'
+  pull_request:
+    branches: [ main, develop ]
+    paths: *paths
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Run the tests
+        working-directory: session-manager
+        run: uv run --with pytest python -m pytest tests

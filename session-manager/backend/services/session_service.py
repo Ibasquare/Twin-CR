@@ -16,7 +16,7 @@ import time
 import warnings
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 from urllib3.exceptions import InsecureRequestWarning
@@ -28,10 +28,15 @@ from backend.config import CONFIGURATOR_CLIENT_ENDPOINT, UPDATE_SESSION_STATE_TI
 from backend.db.models import AccessKey, GameSession, GameSessionCreate, AccessKeyTyped, SessionState, Template, \
     GameSessionPrivate
 from backend.services.storage_service import template_data_prefix
-from backend.services.nomad_service import NomadSessionClient, session_job_id, WAITING, INITIALIZED, FAILED, GONE
+from backend.services.nomad_service import NomadSessionLauncher
+from backend.services.session_launcher import SessionLauncher, SessionSpec, session_job_id, WAITING, INITIALIZED, \
+    FAILED, GONE
 
-# Sessions as Nomad jobs in the Nomad infrastructure, else the session services of compose
-nomad = NomadSessionClient(NOMAD_ADDR, NOMAD_TOKEN, SESSION_JOB_HCL, SESSION_JOB_VARIABLES) if NOMAD_ADDR else None
+# Starts the services of each session, so that several run at once: as Nomad jobs in the Nomad infrastructure. None with
+# compose: a single session, on the services already running. The only place that depends on the platform.
+launcher: SessionLauncher | None = (
+    NomadSessionLauncher(NOMAD_ADDR, NOMAD_TOKEN, SESSION_JOB_HCL, SESSION_JOB_VARIABLES) if NOMAD_ADDR else None
+)
 
 
 # Path of each service under the URL of a session: those of the Traefik routes of the session job
@@ -169,7 +174,7 @@ _placed_since: dict[str, float] = {}
 
 def _stop_session_job(engine, session_id: int) -> None:
     """Worker of a stop (session in cleanup): archives the simulation (skipped by the configurator if already done),
-    stops the job (kept in Nomad with its logs), then ends the session. On failure, the session stays in cleanup and
+    stops the job (its logs are kept if the platform can), then ends the session. On failure, the session stays in cleanup and
     the monitor retries."""
     job_id = session_job_id(session_id)
 
@@ -183,9 +188,9 @@ def _stop_session_job(engine, session_id: int) -> None:
 
     try:
         update(status_detail="Archiving the simulation")
-        nomad.archive(job_id)
+        launcher.archive(job_id)
         update(status_detail="Stopping the services")
-        nomad.stop(job_id)
+        launcher.stop(job_id)
         _placed_since.pop(job_id, None)
         update(state=SessionState.ENDED, ended_at=datetime.now(UTC), status_detail=None)
         _stop_retry_at.pop(session_id, None)
@@ -201,7 +206,7 @@ def _stop_session_job(engine, session_id: int) -> None:
 
 
 def session_private_view(game_session: GameSession) -> GameSessionPrivate:
-    """The session with the URLs of its services, when they are per session (Nomad infrastructure)."""
+    """The session with the URLs of its services, when they are per session."""
     urls = {}
     if SESSION_PUBLIC_URL and game_session.id is not None:
         base = f"{SESSION_PUBLIC_URL.rstrip('/')}/{session_job_id(game_session.id)}"
@@ -317,9 +322,9 @@ class SessionService:
         scenario_id = game_session.session_dsl_name
         config_path = game_session.session_config_toml_name
 
-        if nomad is not None:
-            # Claimed (ready -> warmup) before contacting Nomad: of two simultaneous launches, only one gets the session.
-            # Not waited: the session stays in warmup, followed by the session monitor (monitor_nomad_sessions), until
+        if launcher is not None:
+            # Claimed (ready -> warmup) before contacting the launcher: of two simultaneous launches, only one gets the session.
+            # Not waited: the session stays in warmup, followed by the session monitor (monitor_launched_sessions), until
             # ready (ongoing) or failed (back to ready, with the reason in status_detail).
             with _submitting_lock:
                 _submitting.add(session_id)  # Not followed by the monitor until submitted (its job does not exist yet)
@@ -374,37 +379,30 @@ class SessionService:
 
     def launch_session_job(self, session_id: int, context_id: str, scenario_id: str | None, config_path: str,
                            storage=None):
-        """Submits the Nomad job of the session (initialized by the job itself)."""
+        """Submits the job of the session to the launcher (initialized by the job itself)."""
         job_id = session_job_id(session_id)
-        variables = {
-            "context_id": quote(context_id, safe=""),
-            "config_path": quote(config_path, safe=""),
-            # Empty when the template has no DSL, so the configurator generates its minimal script
-            "scenario_id": quote(scenario_id or "", safe=""),
-        }
+        spec = SessionSpec(context_id=context_id, config_path=config_path, scenario_id=scenario_id or "")
         if SESSION_PUBLIC_URL:
-            # Host of the Traefik routes of the session, matching the URLs given to Argus
-            variables["public_host"] = urlsplit(SESSION_PUBLIC_URL).hostname or ""
+            # Host of the public routes of the session, matching the URLs given to Argus
+            spec.public_host = urlsplit(SESSION_PUBLIC_URL).hostname or ""
         if storage is not None:
             # Resources of the services set by the context (else the defaults of the job)
             config_key = f"{template_data_prefix(context_id)}/{config_path}"
             try:
-                resources = session_resources(storage.download_file(config_key))
+                spec.resources = session_resources(storage.download_file(config_key))
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"Could not read the resources of {config_key}: {exc}")
-            if resources:
-                variables["resources"] = resources
-        nomad.stop(job_id, purge=True)  # Stop any previous failed launch of the session
-        nomad.submit(job_id, variables)
+        launcher.stop(job_id, purge=True)  # Stop any previous failed launch of the session
+        launcher.submit(job_id, spec)
 
-    def monitor_nomad_sessions(self):
-        """Follows the jobs of the sessions in warmup and ongoing (called periodically in the Nomad infrastructure):
+    def monitor_launched_sessions(self):
+        """Follows the jobs of the sessions in warmup and ongoing (called periodically when there is a launcher):
         warmup → ongoing once ready, or back to ready if the launch fails; ongoing → ended if the job failed or
         disappeared (e.g. lost with its node). The progress is shown in status_detail."""
         sessions = self.session.exec(select(GameSession).where(
             GameSession.state.in_([SessionState.WARMUP, SessionState.ONGOING, SessionState.CLEANUP])
         )).all()
-        # The checks below take time (Nomad, services): a session may change meanwhile (e.g. stopped by its owner).
+        # The checks below take time (platform, services): a session may change meanwhile (e.g. stopped by its owner).
         # The loaded objects are not modified, the writes only apply if the state is still the one read.
         followed = [(game_session.id, game_session.state) for game_session in sessions]
         for session_id, state in followed:
@@ -422,7 +420,7 @@ class SessionService:
                                  daemon=True).start()
                 continue
             try:
-                progress = nomad.progress(job_id)
+                progress = launcher.progress(job_id)
                 if state == SessionState.WARMUP:
                     values = self._follow_launch(session_id, job_id, progress)
                 elif progress.phase in (FAILED, GONE):
@@ -454,7 +452,7 @@ class SessionService:
             _placed_since.setdefault(job_id, time.monotonic())
         if job_id in _placed_since and time.monotonic() - _placed_since[job_id] > SESSION_INIT_TIMEOUT:
             return self._fail_launch(session_id, job_id, f"Not ready after {SESSION_INIT_TIMEOUT:.0f} s", stop=True)
-        if (progress.phase == INITIALIZED and nomad.backends_ready(job_id)
+        if (progress.phase == INITIALIZED and launcher.backends_ready(job_id)
                 and (not (SESSION_PUBLIC_URL and SESSION_ROUTER_URL) or session_routes_live(session_id))):
             logger.info(f"Session {session_id} ready")
             _placed_since.pop(job_id, None)
@@ -464,8 +462,8 @@ class SessionService:
     def _fail_launch(self, session_id: int, job_id: str, reason: str, stop: bool) -> dict:
         logger.warning(f"Launch of session {session_id} failed: {reason}")
         if stop:
-            # Stopped but not purged: its logs stay available in Nomad to understand the failure
-            nomad.stop(job_id)
+            # Stopped but not purged: its logs stay available to understand the failure
+            launcher.stop(job_id)
         _placed_since.pop(job_id, None)
         return {"state": SessionState.READY, "started_at": None, "status_detail": f"Launch failed: {reason}"}
 
@@ -478,7 +476,7 @@ class SessionService:
 
     def stop_session(self, session_id: int):
         game_session = self.get_or_404(session_id)
-        if nomad is not None:
+        if launcher is not None:
             if game_session.state in (SessionState.ENDED, SessionState.CLEANUP):
                 return game_session
             # Not waited (archiving a long simulation takes minutes): the session is in cleanup until the session
@@ -497,8 +495,8 @@ class SessionService:
 
     def delete_session(self, session_id: int):
         game_session = self.get_or_404(session_id)
-        if nomad is not None:
-            nomad.stop(session_job_id(session_id), purge=True)
+        if launcher is not None:
+            launcher.stop(session_job_id(session_id), purge=True)
         # The foreign keys point from the session at its keys, so nothing
         # cascades the other way; participations do, via the relationship.
         keys = [self.session.get(AccessKey, key_id) for key_id in (

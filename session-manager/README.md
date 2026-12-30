@@ -50,13 +50,32 @@ docker compose -f docker-compose-session-manager.yaml down -v
 ```
 or delete the file and restart, which re-creates the tables and re-seeds the tree:
 ```bash
-docker exec session_manager rm /data/database.db
+docker compose -f docker-compose-session-manager.yaml exec session-manager rm /data/database.db
 docker compose -f docker-compose-session-manager.yaml restart session-manager
 ```
 
 Note that the uploaded template files live in the garage bucket, not in the
 database, so resetting one without the other leaves objects that nothing
 references.
+
+### How sessions run
+
+- Without a launcher (docker compose): one session at a time, on the services already running at
+  `CONFIGURATOR_CLIENT_ENDPOINT`.
+- With a launcher: each session gets its own copy of the session services, so several run at once. `NOMAD_ADDR` selects
+  the Nomad one (see [docs/infra](../docs/infra/README.md)).
+
+To run sessions on another platform, subclass `SessionLauncher` (`backend/services/session_launcher.py`): it submits,
+follows, locates and stops the services of a session. Then select it where `launcher` is set in
+`backend/services/session_service.py`. The states of the sessions, the archive and the readiness checks are shared. The
+platform must also route `SESSION_PUBLIC_URL/session-<id>/<service>` to the services of each session (the paths are in
+`SESSION_SERVICE_PATHS`), as Argus reaches them there.
+
+### Tests
+
+```bash
+uv run --with pytest python -m pytest tests
+```
 
 ### Using the simulator archive tool
 First install the package :

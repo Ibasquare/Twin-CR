@@ -16,42 +16,24 @@ session monitor (session_service) follows the jobs of the sessions with progress
 
 import json
 import logging
-from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 from fastapi import HTTPException
+
+from backend.services.session_launcher import SessionLauncher, SessionProgress, SessionSpec, ARGUS_GM, ARGUS_SCADA, \
+    CONFIGURATOR, FAILED, GONE, INITIALIZED, STARTING, WAITING
 
 logger = logging.getLogger("uvicorn.error")
 
 # Task of the session job that initializes the session (poststart, exits once /init succeeded)
 INIT_TASK = "session-init"
-# Port label of the configurator in the session job
-CONFIGURATOR_PORT_LABEL = "configurator"
-# Port labels of the Argus backends in the session job: they load the grid after the initialization before answering
-# their /health, and Traefik only routes to them once healthy, so a session is ready for Argus once they answer
-ARGUS_BACKEND_PORT_LABELS = ("scada_http", "gm_http")
+# Port label of each service in the session job
+PORT_LABELS = {CONFIGURATOR: "configurator", ARGUS_SCADA: "scada_http", ARGUS_GM: "gm_http"}
 
 
-# Progress of a session job (NomadSessionClient.progress)
-WAITING = "waiting"  # Not placed yet (e.g. not enough resources in the cluster)
-STARTING = "starting"  # Placed, the session is not initialized yet
-INITIALIZED = "initialized"  # Initialized (session-init done), the Argus backends may still be starting
-FAILED = "failed"
-GONE = "gone"  # Stopped, or not found
-
-
-@dataclass
-class SessionProgress:
-    phase: str
-    detail: str
-
-
-def session_job_id(session_id: int) -> str:
-    return f"session-{session_id}"
-
-
-class NomadSessionClient:
+class NomadSessionLauncher(SessionLauncher):
     def __init__(self, address: str, token: str, job_hcl_path: str, extra_variables: str = ""):
         self.address = address.rstrip("/")
         self.token = token
@@ -75,9 +57,19 @@ class NomadSessionClient:
             )
         return response
 
-    def submit(self, job_id: str, variables: dict[str, str]) -> None:
-        """Parses the session job with the given variables (plus session_id = job_id) and registers it."""
-        assignments = {"session_id": job_id, **variables}
+    def submit(self, job_id: str, spec: SessionSpec) -> None:
+        """Parses the session job with the variables of the session and registers it."""
+        assignments: dict = {
+            "session_id": job_id,
+            # URL-encoded: the session-init task of the job puts them in the /init URL
+            "context_id": quote(spec.context_id, safe=""),
+            "config_path": quote(spec.config_path, safe=""),
+            "scenario_id": quote(spec.scenario_id, safe=""),
+        }
+        if spec.public_host is not None:
+            assignments["public_host"] = spec.public_host
+        if spec.resources:
+            assignments["resources"] = spec.resources
         # A JSON string is a valid HCL string literal, a JSON object a valid HCL object (e.g. resources). HCL reads ${
         # and %{ in strings as templates: escaped ($${, %%{) so that values of the context (e.g. java_opts) stay literal.
         def hcl_value(value) -> str:
@@ -146,18 +138,8 @@ class NomadSessionClient:
             return f"Waiting for cluster resources ({', '.join(sorted(exhausted))} exhausted: stop another session)"
         return "Waiting for the session to be scheduled"
 
-    def backends_ready(self, job_id: str) -> bool:
-        """Whether the Argus backends of the session answer (they load the grid after the initialization)."""
-        for label in ARGUS_BACKEND_PORT_LABELS:
-            url = self._port_url(job_id, label)
-            try:
-                if url is None or not requests.get(f"{url}/health", timeout=5).ok:
-                    return False
-            except requests.RequestException:
-                return False
-        return True
-
-    def _port_url(self, job_id: str, label: str) -> str | None:
+    def service_url(self, job_id: str, service: str) -> str | None:
+        label = PORT_LABELS[service]
         allocation = self._latest_allocation(job_id)
         if allocation is None:
             return None
@@ -169,28 +151,10 @@ class NomadSessionClient:
                 return f"http://{port['HostIP']}:{port['Value']}"
         return None
 
-    def archive(self, job_id: str) -> None:
-        """Requests the archive of the simulation of the session (skipped by the configurator if already done).
-        Raises if it fails while the services run (to be retried: the ClickHouse data is lost with the job since Clickhouse has no volume).
-        Skipped, with a warning, when they no longer run (nothing left to archive)."""
+    def running_status(self, job_id: str) -> tuple[bool, str]:
         allocation = self._latest_allocation(job_id)
-        if allocation is None or allocation["ClientStatus"] != "running":
-            status = allocation["ClientStatus"] if allocation else "no allocation"
-            logger.warning(f"Services of {job_id} not running ({status}): its simulation cannot be archived")
-            return
-        configurator_url = self._port_url(job_id, CONFIGURATOR_PORT_LABEL)
-        if configurator_url is None:
-            logger.warning(f"No configurator found for {job_id}: its simulation cannot be archived")
-            return
-        try:
-            # Archiving a long simulation (several GB) takes time: only the response may take long, not the connection
-            response = requests.get(f"{configurator_url}/archive", timeout=(10, 3600))
-        except requests.RequestException as exc:
-            raise HTTPException(status_code=502, detail=f"Archive request failed: {exc}")
-        if not response.ok:
-            raise HTTPException(status_code=502,
-                                detail=f"Archive failed: HTTP {response.status_code} {response.text.strip()}")
-        logger.info(f"Archive of {job_id}: {response.text.strip()}")
+        status = allocation["ClientStatus"] if allocation else "no allocation"
+        return status == "running", status
 
     def stop(self, job_id: str, purge: bool = False) -> None:
         """Stops the job (kept in Nomad with its logs until garbage collected), or removes it with purge."""

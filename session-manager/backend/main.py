@@ -40,7 +40,7 @@ from backend.db.models import GameSession, GameSessionCreate, GameSessionPublic,
     TemplateFolder, AccessKey, AccessKeyTyped, GameSessionOwn, SessionConnect, TemplateRenamedResponse, TreeNodeResponse
 from backend.db.s3_models import DynawoMetadataList, Scope
 from backend.services import storage_service
-from backend.services.session_service import SessionService, nomad, session_private_view, SESSION_RESOURCE_TASKS, \
+from backend.services.session_service import SessionService, launcher, session_private_view, SESSION_RESOURCE_TASKS, \
     SESSION_JAVA_TASKS, session_resource_defaults, validate_session_resources
 from backend.services.storage_service import StorageService
 from backend.simulator.simulator_cache_handler import get_or_retrieve
@@ -80,9 +80,9 @@ s3_router = APIRouter(prefix="/dynawo", tags=["dynawo"])
 async def lifespan(app: FastAPI):
     create_db_and_tables()
     app.state.storage_service = StorageService()
-    # With compose, the state of the sessions follows the single configurator. In the Nomad infrastructure, each
+    # With compose, the state of the sessions follows the single configurator. With a session launcher, each
     # session has its own job, followed by the session monitor.
-    task = asyncio.create_task(update_session_state_job() if nomad is None else nomad_session_monitor())
+    task = asyncio.create_task(update_session_state_job() if launcher is None else session_monitor())
     try:
         yield
     finally:
@@ -110,27 +110,26 @@ async def unhandled_errors_as_json(request: Request, call_next):
             content={"detail": f"{type(exc).__name__}: {exc}"},
         )
 
-# TODO : For now, the workflow is mono-session, because we launch only one session locally.
-#       Change this method when multi session will be available.
-NOMAD_SESSION_MONITOR_PERIOD = 3
+SESSION_MONITOR_PERIOD = 3
 
 
-def monitor_nomad_sessions_once() -> None:
+def monitor_launched_sessions_once() -> None:
     with Session(engine) as session:
-        SessionService(session).monitor_nomad_sessions()
+        SessionService(session).monitor_launched_sessions()
 
 
-async def nomad_session_monitor() -> None:
-    """Follows the session jobs (launch progress, ready, failure, job lost) in the Nomad infrastructure."""
+async def session_monitor() -> None:
+    """Follows the session jobs (launch progress, ready, failure, job lost), when each session has its own."""
     while True:
         try:
-            await asyncio.to_thread(monitor_nomad_sessions_once)
+            await asyncio.to_thread(monitor_launched_sessions_once)
         except Exception as e:
             logger.error("Could not follow the session jobs: %s", e)
-        await asyncio.sleep(NOMAD_SESSION_MONITOR_PERIOD)
+        await asyncio.sleep(SESSION_MONITOR_PERIOD)
 
 
 async def update_session_state_job() -> None:
+    """Without a launcher: every session follows the state of the single configurator."""
     while True:
         try:
             configurator_status = await asyncio.to_thread(get_configurator_status)
