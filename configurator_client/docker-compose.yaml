@@ -9,7 +9,6 @@
 version: "3"
 services:
   configurator-client:
-    container_name: configurator-client
     build:
       context: .
       dockerfile: Dockerfile-no-uv

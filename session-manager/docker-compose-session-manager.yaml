@@ -8,7 +8,6 @@
 
 services:
   session-manager:
-    container_name: session_manager
     build:
       context: ..
       dockerfile: session-manager/Dockerfile-no-uv

@@ -10,7 +10,6 @@ services:
   cleanup:
     image: debian
     command: sh -c "rm -rf /var/lib/garage/"
-    container_name: garage-cleanup
     volumes:
       - type: bind
         source: ./garage-data/meta

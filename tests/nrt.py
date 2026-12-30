@@ -125,7 +125,7 @@ def wait_for_health(timeout=60):
         required_services_status = {name: False for name in required_services}
 
         for service in services:
-            name = service.get("Name")
+            name = service.get("Service")
             if name in required_services_status and service.get("Health") == "healthy":
                 required_services_status[name] = True
 

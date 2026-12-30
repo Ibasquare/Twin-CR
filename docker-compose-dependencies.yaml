@@ -8,7 +8,6 @@
 
 services:
   clickhouse:
-    container_name: clickhouse
     image: clickhouse/clickhouse-server:26.6.1.1193
     ports:
       - "${CLICKHOUSE_EXPOSED_PORT}:${CLICKHOUSE_PORT}"
@@ -27,7 +26,6 @@ services:
       - clickhouse-data:/var/lib/clickhouse  # session hot storage: kept by `docker compose down`, dropped by `down -v`
 
   nats:
-    container_name: nats
     image: nats:2.14.3
     volumes:
       - ./envs:/envs

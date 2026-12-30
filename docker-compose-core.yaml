@@ -12,7 +12,6 @@ include:
 services:
   gamemaster:
     profiles: ["legacy_dsl"]
-    container_name: gamemaster
     build:
       context: .
       dockerfile: envs/Dockerfile.gamemaster
@@ -38,7 +37,6 @@ services:
     command: ["/bin/bash", "-c", "unset http_proxy https_proxy ftp_proxy no_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY NO_PROXY && uvicorn gamemaster.app.main:app --host 0.0.0.0 --port ${DSL_SERVER_PORT}"]
 
   twincr-core:
-    container_name: twincr-core
     build:
       context: .
       dockerfile: envs/Dockerfile.orchestrator
@@ -61,7 +59,6 @@ services:
       - .env
 
   configurator-client:
-    container_name: configurator-client
     build:
       context: configurator_client
       dockerfile: Dockerfile-no-uv
@@ -84,7 +81,6 @@ services:
       - .env
 
   automata:
-    container_name: automata
     build:
       context: .
       dockerfile: envs/Dockerfile.automata

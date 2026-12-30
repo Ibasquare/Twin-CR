@@ -313,17 +313,22 @@ CREDENTIALS=configurator_server/credentials.txt
 credential() { grep "$1" "$CREDENTIALS" 2> /dev/null | awk '{print $NF}' | head -n 1; }
 
 # Garage alone, in the main compose project (same container as with docker compose up, without needing a full .env).
-# Its compose file only reads configurator_server/.env: the dev secrets it requires are passed through the environment.
+# Its compose file only reads configurator_server/.env: the dev secrets and the host ports are passed through the environment.
 garage_compose() {
     local project
     project=$(env_get "$COMPOSE_DIR/.env" COMPOSE_PROJECT_NAME 2> /dev/null)
     project=${project:-$(basename "$COMPOSE_DIR" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-')}
-    env "${DEV_SECRET_ASSIGNMENTS[@]}" docker compose -p "$project" -f configurator_server/docker-compose-garage.yaml "$@"
+    local key value ports=()
+    for key in GARAGE_EXPOSED_PORT GARAGE_WEBUI_EXPOSED_PORT; do
+        value=$(env_get "$COMPOSE_DIR/.env" "$key" 2> /dev/null)
+        [ -n "$value" ] && ports+=("$key=$value")
+    done
+    env "${DEV_SECRET_ASSIGNMENTS[@]}" "${ports[@]}" docker compose -p "$project" -f configurator_server/docker-compose-garage.yaml "$@"
 }
 GARAGE_STATE=""
 garage_start() {
     resolve_dev_secrets || return 1
-    GARAGE_STATE=$(docker ps -a --filter name=^garage-twincr$ --format '{{.State}}')
+    GARAGE_STATE=$(garage_compose ps -a garage --format '{{.State}}' 2> /dev/null)
     [ "$GARAGE_STATE" = "running" ] || run "Starting garage" garage_compose up -d garage
 }
 garage_restore() {
@@ -338,7 +343,7 @@ garage_restore() {
 init_garage_credentials() {
     if [ -n "$(ls -A configurator_server/garage-data/meta 2> /dev/null)" ]; then
         warn "Garage is already initialised but $CREDENTIALS is missing: create a key with" \
-             "'docker exec garage-twincr /garage key create TwinCR' (and allow it on the context-library and archive buckets," \
+             "'docker compose exec garage /garage key create TwinCR' (and allow it on the context-library and archive buckets," \
              "see configurator_server/init_garage.sh), then set AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY in .env"
         return 1
     fi
@@ -348,7 +353,7 @@ init_garage_credentials() {
     fi
     info "Generating Garage S3 credentials (configurator_server/init_garage.sh)"
     garage_start || return 1
-    run "init_garage.sh" bash -c "cd configurator_server && ./init_garage.sh"
+    run "init_garage.sh" env GARAGE_CONTAINER="$(garage_compose ps -q garage)" bash -c "cd configurator_server && ./init_garage.sh"
     local status=$?
     garage_restore
     return $status

@@ -11,7 +11,6 @@ include:
 
 services:
   argus-backend-scada:
-    container_name: argus-backend-scada
     image: argus-backend-scada:${ARGUS_BACKENDS_BUILD_VARIANT:-private}
     build:
       context: argus-backends
@@ -36,7 +35,6 @@ services:
       - "${SCADA_BACKEND_EXPOSED_PORT}:${SCADA_BACKEND_PORT}"
 
   argus-backend-gm:
-    container_name: argus-backend-gm
     image: argus-backend-gm:${ARGUS_BACKENDS_BUILD_VARIANT:-private}
     build:
       context: argus-backends

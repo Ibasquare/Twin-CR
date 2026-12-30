@@ -12,7 +12,6 @@ include:
 services:
   hmi:
     profiles: ["hmi"]
-    container_name: hmi
     build:
       context: .
       dockerfile: envs/Dockerfile.hmi

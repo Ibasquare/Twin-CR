@@ -192,6 +192,19 @@ You can build Argus Windows executable by running :
 Note that this operation takes time. Resulting exe (`argus-debug.exe`, `argus-release.exe`) and installers (`argus_x64-debug-setup.exe`, `argus_x64-release-setup.exe`) are placed in the `Windows` directory.
 Argus uses default URLs for some services, stored in a config.json file (by default, localhost is used). See argus/README.md.
 
+## Several stacks on one machine
+
+A docker compose stack runs one simulation session at a time. To run another one next to it, start a second stack from its own
+checkout of the repository (the Garage files and the session manager database are stored in it), with a `.env` that sets:
+- `COMPOSE_PROJECT_NAME`: a name of its own. It prefixes the containers, networks and volumes (e.g. `twincr2-nats-1`), and
+  is only needed if both checkouts have the same directory name;
+- a free host port for each `*_EXPOSED_PORT` variable, and for `KEYCLOAK_PORT`. The ports between containers do not
+  change.
+
+The stacks share nothing. In the Argus that joins the second one, set the addresses of its services to these ports.
+Address a container by its service (`docker compose logs nats`, `docker compose exec clickhouse ...`), from the checkout
+of its stack.
+
 ## Multi-session infrastructure (Nomad)
 
 To run several simulation sessions at once, Twin-CR can be deployed on a Nomad cluster, locally (`mise run infra`) or

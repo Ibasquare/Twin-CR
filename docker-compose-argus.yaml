@@ -12,7 +12,6 @@ include:
 services:
   argus:
     profiles: ["argus"]
-    container_name: argus
     environment:
       - DISPLAY=${DISPLAY}
       - TZ=Europe/Paris
