@@ -542,7 +542,7 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                 const double stagger = staggerOf(scenario);
                 if (stagger > 0) {
                     if (mode == Mode::Execute) {
-                        startStaggeredChange(elements, functions, t_start, stagger, origin);
+                        startStaggeredChange(elements, functions, std::make_shared<const nlohmann::json>(scenario), t_start, stagger, origin);
                     } else {
                         for (const auto& element : elements) changeElement(element, checked, mode);
                     }
@@ -556,11 +556,13 @@ nlohmann::json ScenarioHandler::applyCommand(const nlohmann::json& scenario, Mod
                 const double now = Orchestrator::get().getCurrentTime();
                 if (t_start > now) {
                     // Applied at its time by the simulation thread, long after the command is answered
-                    Orchestrator::get().scheduleEvent(t_start, makeCallback<&ScenarioHandler::applyAnsweredChange>(this, elements, functions, now));
+                    Orchestrator::get().scheduleEvent(t_start, makeCallback<&ScenarioHandler::applyAnsweredChange>(
+                        this, elements, functions, std::make_shared<const nlohmann::json>(scenario), now));
                 } else if (handsOverToTheSimulationThread()) {
                     // Applied by the simulation thread as an event at the current time. The model would hand each
                     // element over the same way; handed over here, a refusal of the model at that point is caught.
-                    Orchestrator::get().scheduleEvent(now, makeCallback<&ScenarioHandler::applyAnsweredChange>(this, elements, functions, now));
+                    Orchestrator::get().scheduleEvent(now, makeCallback<&ScenarioHandler::applyAnsweredChange>(
+                        this, elements, functions, std::make_shared<const nlohmann::json>(scenario), now));
                 } else {
                     // The caller is the simulation thread, or the simulation is paused and processes no event: the
                     // characteristics change now, and a refusal goes to the caller
@@ -687,7 +689,8 @@ std::string nameOf(const scenario_file::Element& element) {
 
 }  // namespace
 
-void ScenarioHandler::applyAnsweredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double received_at) {
+void ScenarioHandler::applyAnsweredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions,
+                                          const std::shared_ptr<const nlohmann::json>& command, double received_at) {
     const scenario_file::Element* current = nullptr;
     size_t changed = 0;
     try {
@@ -706,29 +709,34 @@ void ScenarioHandler::applyAnsweredChange(const std::vector<scenario_file::Eleme
         // The command was accepted when it arrived. An element has changed since (it has lost the queue that a delay
         // pattern needs). Nobody waits for an answer at this point, so the refusal would end the simulation: the
         // change is not applied, and the refusal is kept for whoever asks.
-        const double now = Orchestrator::get().getCurrentTime();
-        std::string text = fmt::format("The change of the network received at {} s was not applied at {} s: {} refuses it: {}",
-                                       received_at, now, current ? nameOf(*current) : "an element", e.what());
-        if (changed > 0) text += fmt::format(" ({} of its {} elements were changed before)", changed, elements.size());
-        spdlog::error("{}", text);
+        ChangeNotApplied change;
+        change.time = Orchestrator::get().getCurrentTime();
+        change.command = command;
+        change.refusal = fmt::format("{} refuses it: {}", current ? nameOf(*current) : "an element", e.what());
+        if (changed > 0) change.refusal += fmt::format(" ({} of its {} elements were changed before)", changed, elements.size());
+        change.text = fmt::format("The change of the network received at {} s was not applied at {} s: {}", received_at, change.time, change.refusal);
+        spdlog::error("{}", change.text);
         std::lock_guard<std::mutex> lock(staggered_mutex_);
-        not_applied_.push_back(std::move(text));
+        not_applied_.push_back(std::move(change));
     }
 }
 
-std::vector<std::string> ScenarioHandler::changesNotApplied() {
+std::vector<ChangeNotApplied> ScenarioHandler::changesNotApplied(size_t from) {
     std::lock_guard<std::mutex> lock(staggered_mutex_);
-    return not_applied_;
+    if (from >= not_applied_.size()) return {};
+    return {not_applied_.begin() + static_cast<long>(from), not_applied_.end()};
 }
 
 bool ScenarioHandler::handsOverToTheSimulationThread() {
     return !Orchestrator::get().isMainThread() && !Orchestrator::get().isPaused();
 }
 
-void ScenarioHandler::startStaggeredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions, double t_start, double stagger, Origin origin) {
+void ScenarioHandler::startStaggeredChange(const std::vector<scenario_file::Element>& elements, const nlohmann::json& functions,
+                                           std::shared_ptr<const nlohmann::json> command, double t_start, double stagger, Origin origin) {
     StaggeredChange change;
     change.elements = elements;
     change.functions = std::make_shared<const nlohmann::json>(functions);
+    change.command = std::move(command);
     change.t_start = t_start;
     change.stagger = stagger;
 
@@ -761,9 +769,9 @@ void ScenarioHandler::scheduleStaggeredChange(uint64_t id, bool answered) {
     std::vector<scenario_file::Element> due;
     std::vector<double> later;
     std::shared_ptr<const nlohmann::json> functions;
+    std::shared_ptr<const nlohmann::json> command;
     size_t first_later = 0;
     double started_at = 0;
-    double stagger = 0;
     {
         std::lock_guard<std::mutex> lock(staggered_mutex_);
         auto it = staggered_.find(id);
@@ -776,14 +784,14 @@ void ScenarioHandler::scheduleStaggeredChange(uint64_t id, bool answered) {
         due.assign(change.elements.begin() + static_cast<long>(change.applied), change.elements.begin() + static_cast<long>(first_later));
         for (size_t rank = first_later; rank < count; rank++) later.push_back(change.timeOf(rank));
         functions = change.functions;
+        command = change.command;
         started_at = change.t_start;
-        stagger = change.stagger;
         // The change is in progress before its first event can run
         change.applied = first_later;
         if (first_later == count) staggered_.erase(it);
     }
     for (const auto& element : due) {
-        if (answered) changeOrPassOver(element, *functions, started_at, stagger);
+        if (answered) changeOrPassOver(element, *functions, command, started_at);
         else changeElement(element, *functions, Mode::Execute);
     }
     for (size_t i = 0; i < later.size(); i++) {
@@ -794,23 +802,24 @@ void ScenarioHandler::scheduleStaggeredChange(uint64_t id, bool answered) {
 void ScenarioHandler::applyStaggeredElement(uint64_t id, size_t rank) {
     scenario_file::Element element;
     std::shared_ptr<const nlohmann::json> functions;
+    std::shared_ptr<const nlohmann::json> command;
     double started_at = 0;
-    double stagger = 0;
     {
         std::lock_guard<std::mutex> lock(staggered_mutex_);
         auto it = staggered_.find(id);
         if (it == staggered_.end()) return;  // stopped by clear_network_contingencies
         element = it->second.elements[rank];
         started_at = it->second.t_start;
-        stagger = it->second.stagger;
         functions = it->second.functions;
+        command = it->second.command;
         it->second.applied++;
         if (rank + 1 == it->second.elements.size()) staggered_.erase(it);
     }
-    changeOrPassOver(element, *functions, started_at, stagger);
+    changeOrPassOver(element, *functions, command, started_at);
 }
 
-void ScenarioHandler::changeOrPassOver(const scenario_file::Element& element, const nlohmann::json& functions, double started_at, double stagger) {
+void ScenarioHandler::changeOrPassOver(const scenario_file::Element& element, const nlohmann::json& functions,
+                                       const std::shared_ptr<const nlohmann::json>& command, double started_at) {
     try {
         // Checked first: the functions go to the element one after the other, so that without this check an element
         // that refuses one of them would keep those given before it
@@ -823,12 +832,11 @@ void ScenarioHandler::changeOrPassOver(const scenario_file::Element& element, co
         // get the change, and the refusal is kept for whoever asks.
         PassedOverElement passed;
         passed.started_at = started_at;
-        passed.stagger = stagger;
+        passed.command = command;
         passed.time = Orchestrator::get().getCurrentTime();
         passed.is_link = element.is_link;
         passed.name = element.name;
         passed.destination = element.destination;
-        passed.functions = functions;
         passed.refusal = e.what();
         passed.text = fmt::format("{} did not get the staggered change at {} s: {}",
                                   element.is_link ? fmt::format("The link from {} to {}", element.name, element.destination)

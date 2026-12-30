@@ -21,7 +21,7 @@ import {
 import { FaSolidSpinner } from "solid-icons/fa";
 import { useTimeline } from "../context/TimelineContext";
 import { EVENT_ACCENTS } from "../types";
-import { fmtTime } from "../utils";
+import { commandLabel, fmtTime } from "../utils";
 
 export function ClipInspector() {
   const { selectedId, setSelectedId, events, editEvent } = useTimeline();
@@ -175,6 +175,21 @@ export function ClipInspector() {
 
         <div class="flex-1 flex overflow-hidden">
           <div class="w-1/3 min-w-62.5 p-4 flex flex-col gap-4 border-r border-(--border-light) overflow-y-auto scrollbar-thin">
+            {/* First, to be read without scrolling at the default height */}
+            <Show when={event()!.refusal}>
+              <div class="flex flex-col gap-0.5 text-[10px]" data-testid="clip-refusal">
+                <span class="text-(--icons)">Not applied:</span>
+                <span class="font-sans text-(--fg) break-words">{event()!.refusal}</span>
+              </div>
+            </Show>
+            <Show when={event()!.passed_over?.length}>
+              <div class="flex flex-col gap-0.5 text-[10px]" data-testid="clip-passed-over">
+                <span class="text-(--icons)">Applied, except:</span>
+                <For each={event()!.passed_over}>
+                  {(element) => <span class="font-sans text-(--fg) break-words">{element}</span>}
+                </For>
+              </div>
+            </Show>
             <div class="flex flex-col gap-1">
               <span class="text-[8px] uppercase tracking-wider font-bold text-(--icons) flex items-center gap-1">
                 <FiClock class="size-2.5" /> Timing
@@ -215,27 +230,13 @@ export function ClipInspector() {
                     {event()!.status || "READY"}
                   </span>
                 </div>
-                <Show when={event()!.refusal}>
-                  <div class="flex flex-col gap-0.5 text-[10px]" data-testid="clip-refusal">
-                    <span class="text-(--icons)">Not applied:</span>
-                    <span class="font-sans text-(--fg) break-words">{event()!.refusal}</span>
-                  </div>
-                </Show>
-                <Show when={event()!.passed_over?.length}>
-                  <div class="flex flex-col gap-0.5 text-[10px]" data-testid="clip-passed-over">
-                    <span class="text-(--icons)">Applied, except:</span>
-                    <For each={event()!.passed_over}>
-                      {(element) => <span class="font-sans text-(--fg) break-words">{element}</span>}
-                    </For>
-                  </div>
-                </Show>
               </div>
             </div>
           </div>
           <div class="flex-1 p-4 flex flex-col overflow-hidden bg-(--bg)/30">
             <div class="flex items-center justify-between mb-2">
               <span class="text-[8px] uppercase tracking-wider font-bold text-(--icons) flex items-center gap-1">
-                <FiTerminal class="size-2.5" /> DSL Command
+                <FiTerminal class="size-2.5" /> {commandLabel(event()!)}
               </span>
               <div class="flex items-center gap-1.5">
                 <Show when={isEditing()}>

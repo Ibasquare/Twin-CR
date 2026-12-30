@@ -12,6 +12,16 @@ export function capitalizeFirstLetter(str: string): string {
   return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
+/** What the text of an event is, as its labels name it. */
+export function commandLabel(event: Pick<TimelineEvent, "kind">): string {
+  return event.kind === "json_command" ? "JSON Command" : "DSL Command";
+}
+
+/** The text of a clip: a clip has no room for a JSON command, whose first words are the same for all. */
+export function clipLabel(event: Pick<TimelineEvent, "kind" | "action">): string {
+  return event.kind === "json_command" ? commandLabel(event) : event.action;
+}
+
 export function parseTime(s?: string | number): number | null {
   if (s == null) return null;
   if (typeof s === "number") return s;
