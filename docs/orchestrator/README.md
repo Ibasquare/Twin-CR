@@ -749,6 +749,25 @@ An asset that emulates Dynawo timeline events caused by line faults. It is meant
 
 Asset that notifies the Game master and SCADA when an operator enters the substation. This is done by emitting a MeasurementSent (from "location" to "destination") and an ActualMeasurement with ID "operator_in_'substation_name'".
 
+### 4.6.3 Value holder
+
+Asset that stores a value and publishes it at the start of the simulation, then each time it changes. It is used for the alarms and states that Dynawo does not simulate (protections, local control, bay or communication faults, etc.). It has no physical effect on the grid.
+
+```json
+{
+    "type": "ValueHolder",
+    "location": "RTU_1",
+    "topic": "S_4011",
+    "destination": "CC",
+    "key": "S_4011_BAY_1_FAULT",
+    "value": 0
+}
+```
+
+"value" is optional (0 by default). The Game master changes it with `{"id": "S_4011_BAY_1_FAULT", "value": 1}` on GameMasterControl, or with a "command_injection_game_master" scenario command.
+
+The configurator writes these entries when run with `--generate_asset_simulator_config`, for the protection equipment and the ground disconnectors of the cyber mapping. Add `--asset_simulator_all_signals` to also cover every other TS that no simulator produces. Positions and electrical measurements are never added, as Dynawo computes them.
+
 
 # 5. Connection to the orchestrator broker
 

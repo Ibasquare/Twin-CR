@@ -18,6 +18,11 @@ For every TI with type in {TS, TM, OM} and bayt == "ProtectionEquipment" or "Gro
 For every TS/TM TI that got an asset entry, if a TC (for TS) or TVC (for TM)
 TI shares the same "dv", a scada_input entry is generated for it.
 
+With include_other_signals, every other TS that describes the network but that no simulator produces
+(local control, bay faults, communication faults, transformer alarms, etc.) also gets a "ValueHolder", so that the
+game master can set it. Positions and electrical measurements are left out: they are for Dynawo to compute, and
+a stored value would look like a real one.
+
 The ground disconnectors also get an entry in game_master_inputs.json and in both output
 files, and name the switch they command in scada_inputs.json, with "asset_simulator" as their simulator.
 """
@@ -32,9 +37,11 @@ import pypowsybl as pp
 
 ASSET_SIMULATOR = "asset_simulator"
 SIMULATED_TYPES = ("TS", "OM")
+ASSET_BAY_TYPES = ("ProtectionEquipment", "GroundDisconnector")
 
 from json_io import load_json
 from handlers.iidm_handler import IIDMHandler
+from handlers.timapped_handler import TiMapped
 
 OVERLOAD_TYPE_DURATION_SECONDS = {
     "AL.SUR.1": 60 * 1,
@@ -113,7 +120,7 @@ def build_asset_simulator_config_entry(
         entry["type"] = "OverloadAlarm"
         duration_seconds = OVERLOAD_TYPE_DURATION_SECONDS.get(ti["typ"])
 
-        equipment_id = ti["iidm"]
+        equipment_id = ti.get("iidm")
         side = ti.get("side")
         if side is None:
             sides_priority = ["ONE", "TWO", "THREE"]
@@ -148,6 +155,22 @@ def build_asset_simulator_config_entry(
         entry["key"] =  ti["libelle"]
 
     return entry
+
+
+def is_other_signal(ti: TI, simulated_tase2_ids: set[str]) -> bool:
+    """
+    True for a TS outside ASSET_BAY_TYPES that no simulator produces.
+    A TS with an attribute (state, P, Q, U) is an electrical variable, even when Dynawo does not publish it.
+    """
+    return (
+        ti["type"] == "TS"
+        and ti.get("bayt") not in ASSET_BAY_TYPES
+        and bool(ti.get("libelle"))
+        and bool(ti.get("ru"))
+        and bool(ti.get("bayiidm"))
+        and TiMapped(ti, {}).get_attribute() is None
+        and ti.get("tase2") not in simulated_tase2_ids
+    )
 
 
 def build_scada_input_entries(ti_list: list[TI], know_rtus: set[str], added_ts_tm_libelle: dict[tuple[str, str], str],
@@ -266,6 +289,7 @@ def generate(
     game_master_inputs_path: str,
     game_master_outputs_path: str,
     scada_outputs_path: str,
+    include_other_signals: bool = False,
 ) -> None:
     n = pp.network.load(iidm_path)
     ti_list: list[TI] = load_json(timapped_path)
@@ -288,11 +312,22 @@ def generate(
     asset_config = []
     added_ts_tm_libelle: dict[tuple[str, str], str] = {}
 
+    other_signals = []
+    simulated_ids: set[str] = set()
+    simulated_tase2_ids: set[str] = set()
+    if include_other_signals:
+        # Entries of a previous run of the generator are replaced below, so they don't count as simulated
+        simulated = [o for o in load_json(scada_outputs_path) if o.get("simulator") != ASSET_SIMULATOR]
+        simulated_ids = {o["id"] for o in simulated}
+        simulated_tase2_ids = {o["tase2"] for o in simulated if o.get("tase2")}
+
     for ti in ti_list:
         ti_type = ti["type"]
         if ti_type is None:
             continue
-        if ti_type not in ("TS", "TM", "OM") or ti["bayt"] not in  ["ProtectionEquipment", "GroundDisconnector"]:
+        if ti_type not in ("TS", "TM", "OM") or ti.get("bayt") not in ASSET_BAY_TYPES:
+            if include_other_signals and is_other_signal(ti, simulated_tase2_ids):
+                other_signals.append(ti)
             continue
         entry = build_asset_simulator_config_entry(ti, rtus, substation_resolver, limits_map, dynawo_index)
         if entry is None:
@@ -300,6 +335,24 @@ def generate(
         asset_config.append(entry)
         if ti_type in ("TS", "TM") and ti.get("dv"):
             added_ts_tm_libelle[(ti["dv"], ti_type)] = ti["libelle"]
+
+    # Added last, so that an id already used by an asset or by Dynawo is never published twice
+    used_ids = simulated_ids | {entry["key"] for entry in asset_config}
+    skipped = 0
+    for ti in other_signals:
+        entry = None
+        if ti["libelle"] not in used_ids:
+            entry = build_asset_simulator_config_entry(ti, rtus, substation_resolver, limits_map, dynawo_index)
+        if entry is None:
+            skipped += 1
+            continue
+        used_ids.add(ti["libelle"])
+        asset_config.append(entry)
+        if ti.get("dv"):
+            added_ts_tm_libelle.setdefault((ti["dv"], "TS"), ti["libelle"])
+    if include_other_signals:
+        print(f"asset_simulator_config: {len(other_signals) - skipped} other signals added, {skipped} skipped "
+              "(unknown RTU or substation, or id already used)")
 
     save_json(asset_simulator_config_output_path, asset_config)
 
@@ -337,6 +390,8 @@ if __name__ == "__main__":
     parser.add_argument("game_master_inputs_path", help="existing game_master_inputs.json, expanded in place")
     parser.add_argument("game_master_outputs_path", help="existing game_master_outputs.json, expanded in place")
     parser.add_argument("scada_outputs_path", help="existing scada_outputs.json, expanded in place")
+    parser.add_argument("--all_signals", action="store_true",
+                        help="also simulate the other TS that no simulator produces")
     args = parser.parse_args()
 
     generate(
@@ -349,4 +404,5 @@ if __name__ == "__main__":
         args.game_master_inputs_path,
         args.game_master_outputs_path,
         args.scada_outputs_path,
+        args.all_signals,
     )
