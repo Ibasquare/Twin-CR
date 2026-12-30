@@ -11,6 +11,7 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClipInspector } from "@/features/dsl-timeline/components/ClipInspector";
 import { TimelineClip } from "@/features/dsl-timeline/components/TimelineClip";
+import { WhenEventsDrawer } from "@/features/dsl-timeline/components/WhenEventsDrawer";
 import { TimelineProvider, useTimeline } from "@/features/dsl-timeline/context/TimelineContext";
 import type { DslEvent } from "@/features/dsl-timeline/types";
 import type { DslClientService } from "@/services/dsl/service";
@@ -67,7 +68,28 @@ const statement: DslEvent = {
   execution_time: 4,
 };
 
-describe("a JSON command that the model refused, in the timeline", () => {
+const refusedTrigger: DslEvent = {
+  id: 10,
+  kind: "conditional",
+  status: "interrupted",
+  tag: null,
+  source: "script.dsl",
+  describe: 'when "FLOW_A" > 100, change network characteristics link from "ARP_1" to "SCADA", delay pattern stall(duration: 4);',
+  refusal: "Pattern 'stall' needs an element with a \"queue\" delay function",
+};
+
+const staggeredTrigger: DslEvent = {
+  ...refusedTrigger,
+  id: 11,
+  status: "completed",
+  refusal: undefined,
+  passed_over: [
+    "The link from substation_4 to ARP_2 did not get the staggered change at 5 s: no queue",
+    "The link from ARP_1 to SCADA did not get the staggered change at 7 s: no queue",
+  ],
+};
+
+describe("what the model refused, in the timeline", () => {
   let root: HTMLDivElement;
   let dispose: () => void;
   let timeline: ReturnType<typeof useTimeline>;
@@ -78,7 +100,7 @@ describe("a JSON command that the model refused, in the timeline", () => {
   };
   const byTestId = (id: string) => root.querySelector(`[data-testid="${id}"]`);
 
-  const show = async (events: DslEvent[], id: number) => {
+  const show = async (events: DslEvent[], id?: number) => {
     engine.events = events;
     dispose = render(
       () => (
@@ -87,13 +109,14 @@ describe("a JSON command that the model refused, in the timeline", () => {
           <For each={timeline.events()}>
             {(ev) => <TimelineClip ev={ev} layout={{ ...ev, t1: 0, t2: 20, track: 0 } as never} trackHeight={40} />}
           </For>
+          <WhenEventsDrawer />
           <ClipInspector />
         </TimelineProvider>
       ),
       root,
     );
-    await vi.waitFor(() => expect(timeline.events()).toHaveLength(events.length));
-    timeline.setSelectedId(String(id));
+    await vi.waitFor(() => expect([...timeline.events(), ...timeline.whenEvents()]).toHaveLength(events.length));
+    if (id !== undefined) timeline.setSelectedId(String(id));
   };
 
   beforeEach(() => {
@@ -147,5 +170,18 @@ describe("a JSON command that the model refused, in the timeline", () => {
     await show([wholeRefused, statement], 9);
     expect(root.textContent).toContain("DSL Command");
     expect(byTestId("clip-refusal")).toBeNull();
+  });
+
+  // The statements that wait for a condition or a tag have no clip: they are the rows of the drawer
+  it("does not hide why a trigger was not applied", async () => {
+    await show([refusedTrigger, statement]);
+    expect(byTestId("when-refusal")?.textContent).toBe(`Not applied:${refusedTrigger.refusal}`);
+    expect(byTestId("when-passed-over")).toBeNull();
+  });
+
+  it("lists the elements that the stagger of a trigger passed over", async () => {
+    await show([staggeredTrigger]);
+    expect(byTestId("when-passed-over")?.textContent).toBe(`Applied, except:${staggeredTrigger.passed_over!.join("")}`);
+    expect(byTestId("when-refusal")).toBeNull();
   });
 });
