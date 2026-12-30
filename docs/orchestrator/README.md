@@ -766,7 +766,7 @@ Asset that stores a value and publishes it at the start of the simulation, then 
 
 "value" is optional (0 by default). The Game master changes it with `{"id": "S_4011_BAY_1_FAULT", "value": 1}` on GameMasterControl, or with a "command_injection_game_master" scenario command.
 
-The configurator writes these entries when run with `--generate_asset_simulator_config`, for the protection equipment and the ground disconnectors of the cyber mapping. Add `--asset_simulator_all_signals` to also cover every other TS that no simulator produces. Positions and electrical measurements are never added, as Dynawo computes them. A complete national mapping gives hundreds of thousands of entries: use `--asset_simulator_substations` to limit the option to some substations.
+The configurator writes these entries when run with `--generate_asset_simulator_config`, for the protection equipment and the ground disconnectors of the cyber mapping. Add `--asset_simulator_all_signals` to also cover every other TS that no simulator produces. Positions and electrical measurements are never added, as Dynawo computes them. A complete national mapping gives hundreds of thousands of entries: use `--asset_simulator_substations` to limit all the generated assets to some substations.
 
 The key is the "libelle" of the cyber mapping. When several of these TS share one, the TASE.2 address is appended to it ("libelle_address").
 

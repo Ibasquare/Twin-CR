@@ -108,7 +108,7 @@ def main_from_jobs(jobs_file: str | Path, models_path: Path | str | None = None,
     The OverloadAlarm assets of the alarm config come from the generated asset simulator config, else from
     asset_simulator_config_file (supplied by the user).
     asset_simulator_all_signals also simulates the TS that no simulator produces, beyond the protection equipment and
-    the ground disconnectors, only in asset_simulator_substations if given.
+    the ground disconnectors. asset_simulator_substations limits all of them to some substations.
     """
     jobs_file = Path(jobs_file)
     working_dir = jobs_file.parent
@@ -197,7 +197,7 @@ def generate_alarms(output_dir: Path, iidm_file: str | Path, suffix_mini: str, s
 def generate_asset_simulator(output_dir: Path, communication_file: str | Path | None,
                              cyber_mapping_file: str | Path | None, pt_fige_file: str | Path,
                              suffix_mini: str, suffix_mapped: str, all_signals: bool = False,
-                             signals_substations: list[str] | None = None) -> Path | None:
+                             substations: list[str] | None = None) -> Path | None:
     """
     Write the asset simulator configuration, and add what it needs to the SCADA inputs and to the
     game master inputs.
@@ -220,7 +220,7 @@ def generate_asset_simulator(output_dir: Path, communication_file: str | Path | 
         output_dir / f"game_master_outputs{suffix_mini}.json",
         output_dir / f"scada_outputs{suffix_mini}{suffix_mapped}.json",
         include_other_signals=all_signals,
-        other_signals_substations=signals_substations,
+        substations=substations,
     )
     return asset_simulator_config
 
@@ -270,7 +270,7 @@ def parse_args():
     parser.add_argument('--pt_fige_file', type=str, help=f"Optional PtFigé iidm file used instead of the base iidm file in the asset simulator configuration generation")
     parser.add_argument('--generate_asset_simulator_config', action='store_true', help=f"Generate {ASSET_SIMULATOR_CONFIG_NAME} (needs the cyber network and its mapping)")
     parser.add_argument('--asset_simulator_all_signals', action='store_true', help="With --generate_asset_simulator_config, also simulate the TS that no simulator produces (local control, bay and communication faults, etc.), beyond the protection equipment and the ground disconnectors")
-    parser.add_argument('--asset_simulator_substations', type=str, nargs='*', default=[], help="Limit --asset_simulator_all_signals to these substations (default: all)")
+    parser.add_argument('--asset_simulator_substations', type=str, nargs='*', default=[], help="Limit the generated asset simulator configuration to these substations (default: all)")
     parser.add_argument('--extra_io_file', type=str, help=f"Optional JSON file of entries to add to the generated io files (keys: {', '.join(EXTRA_IO_KINDS)})")
     parser.add_argument('--period', type=str, default=None, help="Master period; written to the jobs file's interactiveSettings couplingTimeStep")
     parser.add_argument('--pretty-print', action=argparse.BooleanOptionalAction, default=True, help='pretty_print')

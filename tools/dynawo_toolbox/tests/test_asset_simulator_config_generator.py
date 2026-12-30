@@ -44,6 +44,8 @@ SIGNALS = [
     signal("MEASUREMENT", type="TM"),
     signal("FROM_DYNAWO"),
     signal("UNKNOWN_RTU", ru="RTU_2"),
+    signal("LOST_TRANSFORMER", ru="RTU_3", bayiidm="NOWHERE"),
+    signal("KNOWN_BAY", ru="RTU_3", bayiidm="S3VL1"),
     signal("NO_RTU", ru=None),
     signal("UNKNOWN_SUBSTATION", bayiidm="NOWHERE"),
 ]
@@ -55,7 +57,7 @@ def run(tmp_path):
     files = {
         "gm_inputs": [], "gm_outputs": [], "scada_inputs": [],
         "scada_outputs": [{"id": "NETWORK_x", "tase2": "T_FROM_DYNAWO", "simulator": "dynawo"}],
-        "communications": {"links": [{"from": RTU, "to": "SCADA"}]},
+        "communications": {"links": [{"from": RTU, "to": "SCADA"}, {"from": "RTU_3", "to": "SCADA"}]},
         "timapped": SIGNALS,
     }
     for name, content in files.items():
@@ -81,7 +83,9 @@ def test_all_signals_covers_what_no_simulator_produces(run):
     assets, scada_inputs = run(include_other_signals=True)
     assert [a["key"] for a in assets] == [
         "PROTECTION", "LOCAL_CONTROL", "BAY_FAULT", "TRANSFORMER_ALARM", "BREAKER_FAULT_T1", "BREAKER_FAULT_T2",
-        "PROTECTION_T3", "TRANSFORMER_BAY", "OTHER_SUBSTATION", "LINE_FAULT_T4", "LINE_FAULT_T5"]
+        "PROTECTION_T3", "TRANSFORMER_BAY", "OTHER_SUBSTATION", "LINE_FAULT_T4", "LINE_FAULT_T5",
+        "LOST_TRANSFORMER", "KNOWN_BAY"]
+    assert assets[11]["topic"] == "S3"
     assert assets[7]["topic"] == "S1"
     assert assets[2] == {
         "type": "ValueHolder", "key": "BAY_FAULT", "location": RTU, "destination": "SCADA", "topic": "S1",
@@ -94,14 +98,15 @@ def test_all_signals_gives_the_same_result_when_run_again(run):
     assert run(include_other_signals=True) == run(include_other_signals=True)
 
 
-def test_all_signals_can_be_limited_to_some_substations(run):
-    assets, _ = run(include_other_signals=True, other_signals_substations=["S2"])
-    assert [a["key"] for a in assets] == ["PROTECTION", "OTHER_SUBSTATION", "LINE_FAULT_T5"]
+def test_assets_can_be_limited_to_some_substations(run):
+    assets, scada_inputs = run(include_other_signals=True, substations=["S2"])
+    assert scada_inputs == []  # The order is for a signal of S1
+    assert [a["key"] for a in assets] == ["OTHER_SUBSTATION", "LINE_FAULT_T5"]
 
 
 def test_unknown_substation_is_an_error(run):
     with pytest.raises(ValueError, match="NOWHERE"):
-        run(include_other_signals=True, other_signals_substations=["NOWHERE"])
+        run(include_other_signals=True, substations=["NOWHERE"])
 
 
 def test_repeated_protection_equipment(run, tmp_path):
