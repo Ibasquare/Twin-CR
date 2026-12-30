@@ -31,7 +31,14 @@ SIGNALS = [
     signal("BAY_FAULT", dv="DV1"),
     signal("ORDER", type="TC", dv="DV1"),
     signal("TRANSFORMER_ALARM", bayt="PowerTransformer"),
-    signal("BAY_FAULT", tase2="T_DUPLICATE"),
+    signal("BREAKER_FAULT", tase2="T1"),
+    signal("BREAKER_FAULT", tase2="T2"),
+    signal("BREAKER_FAULT", tase2="T2"),
+    signal("PROTECTION", tase2="T3"),
+    signal("TRANSFORMER_BAY", bayiidm="TWT"),
+    signal("OTHER_SUBSTATION", bayiidm="S2VL1"),
+    signal("LINE_FAULT", tase2="T4"),
+    signal("LINE_FAULT", tase2="T5", bayiidm="S2VL1"),
     signal("POSITION", bayt="Breaker", pointclass="DJ.HT", iidmdj="S1VL1_BREAKER"),
     signal("VOLTAGE", typ="U"),
     signal("MEASUREMENT", type="TM"),
@@ -72,7 +79,10 @@ def test_default_only_covers_the_asset_bay_types(run):
 
 def test_all_signals_covers_what_no_simulator_produces(run):
     assets, scada_inputs = run(include_other_signals=True)
-    assert [a["key"] for a in assets] == ["PROTECTION", "LOCAL_CONTROL", "BAY_FAULT", "TRANSFORMER_ALARM"]
+    assert [a["key"] for a in assets] == [
+        "PROTECTION", "LOCAL_CONTROL", "BAY_FAULT", "TRANSFORMER_ALARM", "BREAKER_FAULT_T1", "BREAKER_FAULT_T2",
+        "PROTECTION_T3", "TRANSFORMER_BAY", "OTHER_SUBSTATION", "LINE_FAULT_T4", "LINE_FAULT_T5"]
+    assert assets[7]["topic"] == "S1"
     assert assets[2] == {
         "type": "ValueHolder", "key": "BAY_FAULT", "location": RTU, "destination": "SCADA", "topic": "S1",
         "tase2": {"signalisation_type": "TS", "tase2_id": "T_BAY_FAULT"},
@@ -82,3 +92,20 @@ def test_all_signals_covers_what_no_simulator_produces(run):
 
 def test_all_signals_gives_the_same_result_when_run_again(run):
     assert run(include_other_signals=True) == run(include_other_signals=True)
+
+
+def test_all_signals_can_be_limited_to_some_substations(run):
+    assets, _ = run(include_other_signals=True, other_signals_substations=["S2"])
+    assert [a["key"] for a in assets] == ["PROTECTION", "OTHER_SUBSTATION", "LINE_FAULT_T5"]
+
+
+def test_unknown_substation_is_an_error(run):
+    with pytest.raises(ValueError, match="NOWHERE"):
+        run(include_other_signals=True, other_signals_substations=["NOWHERE"])
+
+
+def test_repeated_protection_equipment(run, tmp_path):
+    same = [signal("PROTECTION", bayt="ProtectionEquipment", tase2=tase2) for tase2 in ("T1", "T2")]
+    (tmp_path / "timapped.json").write_text(json.dumps(same))
+    assert [a["key"] for a in run()[0]] == ["PROTECTION", "PROTECTION"]
+    assert [a["key"] for a in run(include_other_signals=True)[0]] == ["PROTECTION", "PROTECTION_T2"]

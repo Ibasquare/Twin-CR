@@ -30,6 +30,7 @@ files, and name the switch they command in scada_inputs.json, with "asset_simula
 import argparse
 import json
 
+from collections import Counter
 from typing import Any
 
 import pandas as pd
@@ -73,18 +74,55 @@ def side_to_str(side: int | str) -> str:
 class SubstationResolver:
     """
     Resolves TI["bayiidm"] to a substation id, whether it's already a substation id or a voltage level id.
+    With include_transformers, it can also be a transformer id (some TI's of a transformer bay name the transformer).
     """
-    def __init__(self, n: pp.network.Network) -> None:
-        self.substation_ids = set(n.get_substations().index)
-        self.voltage_levels = n.get_voltage_levels()
+    def __init__(self, n: pp.network.Network, include_transformers: bool = False) -> None:
+        substation_by_voltage_level = n.get_voltage_levels()["substation_id"].to_dict()
+        self.substation_by_id: dict[str, str] = {}
+        if include_transformers:
+            for transformers in (n.get_2_windings_transformers(), n.get_3_windings_transformers()):
+                # All the voltage levels of a transformer are in the same substation
+                for transformer_id, voltage_level_id in transformers["voltage_level1_id"].items():
+                    self.substation_by_id[transformer_id] = substation_by_voltage_level[voltage_level_id]
+        self.substation_by_id |= substation_by_voltage_level
+        self.substation_by_id |= {substation_id: substation_id for substation_id in n.get_substations().index}
 
     def resolve(self, bayiidm: str) -> str | None:
-        if bayiidm in self.substation_ids:
-            return bayiidm
-        if bayiidm in self.voltage_levels.index:
-            return self.voltage_levels.loc[bayiidm, "substation_id"]
-        return None
+        return self.substation_by_id.get(bayiidm)
 
+
+def set_key(entry: dict[str, Any], key: str) -> None:
+    """Change the id an asset publishes."""
+    entry["key"] = key
+    if "alarm_key" in entry:
+        entry["alarm_key"] = key
+
+
+def make_keys_unique(asset_config: list[dict[str, Any]], other_signals: list[dict[str, Any]],
+                     simulated_ids: set[str], libelle_count: Counter[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Give every entry its own key, as two points can have the same libelle at different TASE.2 addresses.
+
+    The entries of asset_config are looked up by libelle elsewhere (Argus, the TC's), so the first one with a libelle keeps
+    it. An ambiguous libelle is given to none of the other_signals, so that it never designates an arbitrary point.
+    The TASE.2 address is appended where the libelle can't be used. Without one, or if it is also a duplicate,
+    the entry is dropped. libelle_count covers the whole network, so that keys don't depend on the selected substations.
+    """
+    used = set(simulated_ids)
+    kept: tuple[list, list] = ([], [])
+    for is_other, entries in enumerate((asset_config, other_signals)):
+        for entry in entries:
+            key = entry["key"]
+            if key in used or (is_other and libelle_count[key] > 1):
+                if "tase2" not in entry:
+                    continue
+                key = f"{key}_{entry['tase2']['tase2_id']}"
+                if key in used:
+                    continue
+                set_key(entry, key)
+            used.add(key)
+            kept[is_other].append(entry)
+    return kept
 
 
 def build_asset_simulator_config_entry(
@@ -290,14 +328,21 @@ def generate(
     game_master_outputs_path: str,
     scada_outputs_path: str,
     include_other_signals: bool = False,
+    other_signals_substations: list[str] | None = None,
 ) -> None:
+    """
+    other_signals_substations limits include_other_signals to these substations (all of them if None or empty).
+    """
     n = pp.network.load(iidm_path)
     ti_list: list[TI] = load_json(timapped_path)
     dynawo_outputs: list[dict[str, Any]] = load_json(dynawo_outputs_path)
 
     iidm_handler = IIDMHandler(iidm_path)
     limits_map = iidm_handler.build_current_limits_map()
-    substation_resolver = SubstationResolver(n)
+    substation_resolver = SubstationResolver(n, include_transformers=include_other_signals)
+    unknown_substations = set(other_signals_substations or []) - set(n.get_substations().index)
+    if unknown_substations:
+        raise ValueError(f"Substations not in the network: {', '.join(sorted(unknown_substations))}")
     dynawo_index = {(o["equipmentId"], o["side"]): o["id"] for o in dynawo_outputs if "equipmentId" in o and "side" in o}
 
     rtus = set()
@@ -336,23 +381,28 @@ def generate(
         if ti_type in ("TS", "TM") and ti.get("dv"):
             added_ts_tm_libelle[(ti["dv"], ti_type)] = ti["libelle"]
 
-    # Added last, so that an id already used by an asset or by Dynawo is never published twice
-    used_ids = simulated_ids | {entry["key"] for entry in asset_config}
-    skipped = 0
-    for ti in other_signals:
-        entry = None
-        if ti["libelle"] not in used_ids:
-            entry = build_asset_simulator_config_entry(ti, rtus, substation_resolver, limits_map, dynawo_index)
-        if entry is None:
-            skipped += 1
-            continue
-        used_ids.add(ti["libelle"])
-        asset_config.append(entry)
-        if ti.get("dv"):
-            added_ts_tm_libelle.setdefault((ti["dv"], "TS"), ti["libelle"])
     if include_other_signals:
-        print(f"asset_simulator_config: {len(other_signals) - skipped} other signals added, {skipped} skipped "
-              "(unknown RTU or substation, or id already used)")
+        other_entries = []
+        dv_by_entry_id: dict[int, str] = {}
+        selected_substations = set(other_signals_substations or [])
+        for ti in other_signals:
+            if selected_substations and substation_resolver.resolve(ti["bayiidm"]) not in selected_substations:
+                continue
+            entry = build_asset_simulator_config_entry(ti, rtus, substation_resolver, limits_map, dynawo_index)
+            if entry is None:
+                continue
+            other_entries.append(entry)
+            if ti.get("dv"):
+                dv_by_entry_id[id(entry)] = ti["dv"]
+        total = len(asset_config) + len(other_entries)
+        asset_config, other_entries = make_keys_unique(
+            asset_config, other_entries, simulated_ids, Counter(ti["libelle"] for ti in other_signals))
+        for entry in other_entries:
+            if id(entry) in dv_by_entry_id:
+                added_ts_tm_libelle.setdefault((dv_by_entry_id[id(entry)], "TS"), entry["key"])
+        asset_config += other_entries
+        print(f"asset_simulator_config: {len(other_entries)} other signals added, "
+              f"{total - len(asset_config)} duplicates dropped")
 
     save_json(asset_simulator_config_output_path, asset_config)
 
@@ -392,6 +442,8 @@ if __name__ == "__main__":
     parser.add_argument("scada_outputs_path", help="existing scada_outputs.json, expanded in place")
     parser.add_argument("--all_signals", action="store_true",
                         help="also simulate the other TS that no simulator produces")
+    parser.add_argument("--substations", nargs="*", default=[],
+                        help="with --all_signals, only add the other TS of these substations (default: all)")
     args = parser.parse_args()
 
     generate(
@@ -405,4 +457,5 @@ if __name__ == "__main__":
         args.game_master_outputs_path,
         args.scada_outputs_path,
         args.all_signals,
+        args.substations,
     )
