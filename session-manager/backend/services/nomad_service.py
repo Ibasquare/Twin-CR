@@ -16,6 +16,7 @@ session monitor (session_service) follows the jobs of the sessions with progress
 
 import json
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from fastapi import HTTPException
 
 logger = logging.getLogger("uvicorn.error")
 
+# Namespace of the session jobs: that of the session manager job, set by Nomad
+NAMESPACE = os.getenv("NOMAD_NAMESPACE", "") or "default"
 # Task of the session job that initializes the session (poststart, exits once /init succeeded)
 INIT_TASK = "session-init"
 # Port label of the configurator in the session job
@@ -61,8 +64,10 @@ class NomadSessionClient:
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         headers = {"X-Nomad-Token": self.token} if self.token else {}
+        params = {"namespace": NAMESPACE, **(kwargs.pop("params", None) or {})}
         try:
-            response = requests.request(method, f"{self.address}{path}", headers=headers, timeout=30, **kwargs)
+            response = requests.request(method, f"{self.address}{path}", headers=headers, params=params,
+                                        timeout=30, **kwargs)
         except requests.RequestException as exc:
             raise HTTPException(status_code=502, detail=f"Nomad is not reachable at {self.address}: {exc}")
         return response
@@ -77,7 +82,7 @@ class NomadSessionClient:
 
     def submit(self, job_id: str, variables: dict[str, str]) -> None:
         """Parses the session job with the given variables (plus session_id = job_id) and registers it."""
-        assignments = {"session_id": job_id, **variables}
+        assignments = {"session_id": job_id, "namespace": NAMESPACE, **variables}
         # A JSON string is a valid HCL string literal, a JSON object a valid HCL object (e.g. resources). HCL reads ${
         # and %{ in strings as templates: escaped ($${, %%{) so that values of the context (e.g. java_opts) stay literal.
         def hcl_value(value) -> str:

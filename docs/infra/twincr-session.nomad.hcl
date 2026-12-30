@@ -69,10 +69,48 @@ variable "garage_endpoint" {
   description = "S3 storage endpoint"
 }
 
+# For another Nomad cluster, set in SESSION_JOB_VARIABLES of the session manager. The defaults are those of infra/.
+
+variable "datacenters" {
+  type    = list(string)
+  default = ["dc1"]
+}
+
+variable "namespace" {
+  type        = string
+  default     = "default"
+  description = "Set by the session manager to its own"
+}
+
+variable "service_provider" {
+  type        = string
+  default     = "consul"
+  description = "Service discovery read by Traefik: consul or nomad"
+}
+
+variable "secrets_provider" {
+  type        = string
+  default     = "vault"
+  description = "S3 credentials: vault (secret/data/garage) or nomad (Nomad variable nomad/jobs), keys access_key and secret_key"
+}
+
+variable "image_tag" {
+  type        = string
+  default     = "latest"
+  description = "Tag of the Twin-CR images (only latest is pulled again at each start)"
+}
+
+variable "simulators_volume" {
+  type        = string
+  default     = ""
+  description = "Nomad host volume of the simulators (empty: the folder /opt/twincr/simulators of the node, which needs the volumes of the Docker driver enabled)"
+}
+
 job "twincr-session" {
   name        = var.session_id
   id          = var.session_id
-  datacenters = ["dc1"]
+  datacenters = var.datacenters
+  namespace   = var.namespace
   type        = "service"
 
   ui {
@@ -126,8 +164,21 @@ job "twincr-session" {
       unlimited = false
     }
 
-    vault {
-      role = "nomad-workloads"
+    dynamic "vault" {
+      for_each = var.secrets_provider == "vault" ? ["nomad-workloads"] : []
+      content {
+        role = vault.value
+      }
+    }
+
+    dynamic "volume" {
+      for_each = var.simulators_volume != "" ? [var.simulators_volume] : []
+      labels   = ["simulators"]
+      content {
+        type      = "host"
+        source    = volume.value
+        read_only = true
+      }
     }
 
     shutdown_delay = "5s"
@@ -142,7 +193,7 @@ job "twincr-session" {
       port "gm_http"      { to = 8083 }
     }
 
-    # Health checks: the same scripts as the Dockerfile HEALTHCHECKs where the image has one.
+    # Health checks: HTTP or TCP, as the service discovery of Nomad has no script checks.
     # The argus /health endpoints only answer once the session is initialized (the backends wait for it before
     # starting their HTTP server): on_update = "ignore" keeps them out of the deployment health, which would
     # otherwise never be healthy before session-init, and there is no check_restart on them.
@@ -150,7 +201,7 @@ job "twincr-session" {
     service {
       name     = "session-${var.session_id}-nats"
       port     = "nats"
-      provider = "consul"
+      provider = var.service_provider
 
       check {
         type     = "tcp"
@@ -162,7 +213,7 @@ job "twincr-session" {
     service {
       name     = "session-${var.session_id}-argus-scada"
       port     = "scada_http"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
@@ -174,10 +225,8 @@ job "twincr-session" {
       ]
 
       check {
-        type      = "script"
-        task      = "argus-scada"
-        command   = "sh"
-        args      = ["/app/healthcheck.sh", "scada"]
+        type      = "http"
+        path      = "/health"
         interval  = "10s"
         timeout   = "10s"
         on_update = "ignore"
@@ -187,7 +236,7 @@ job "twincr-session" {
     service {
       name     = "session-${var.session_id}-argus-gm"
       port     = "gm_http"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
@@ -199,10 +248,8 @@ job "twincr-session" {
       ]
 
       check {
-        type      = "script"
-        task      = "argus-gm"
-        command   = "sh"
-        args      = ["/app/healthcheck.sh", "gm"]
+        type      = "http"
+        path      = "/health"
         interval  = "10s"
         timeout   = "10s"
         on_update = "ignore"
@@ -212,7 +259,7 @@ job "twincr-session" {
     service {
       name     = "session-${var.session_id}-configurator-client"
       port     = "configurator"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
@@ -224,21 +271,18 @@ job "twincr-session" {
       ]
 
       check {
-        type     = "script"
-        task     = "configurator-client"
-        command  = "bash"
-        args     = ["/home/orchestrator/configurator_client/healthcheck.sh"]
+        type     = "http"
+        path     = "/status"
         interval = "5s"
         timeout  = "5s"
       }
     }
 
-    # The DSL server of twincr-core only listens once the session is initialized: the check is the orchestrator's
-    # healthcheck file instead (created when it waits for a simulation)
+    # The DSL server of twincr-core only listens once the session is initialized (on_update: see above)
     service {
       name     = "session-${var.session_id}-twincr-core"
       port     = "core_dsl"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
@@ -250,19 +294,18 @@ job "twincr-session" {
       ]
 
       check {
-        type     = "script"
-        task     = "twincr-core"
-        command  = "bash"
-        args     = ["/home/orchestrator/envs/healthcheck_orchestrator.sh"]
-        interval = "5s"
-        timeout  = "5s"
+        type      = "http"
+        path      = "/status"
+        interval  = "5s"
+        timeout   = "5s"
+        on_update = "ignore"
       }
     }
 
     service {
       name     = "session-${var.session_id}-clickhouse"
       port     = "clickhouse"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
@@ -380,14 +423,21 @@ EOT
       }
 
       config {
-        image = "${var.registry}/twincr-core:latest"
-        force_pull = true
+        image = "${var.registry}/twincr-core:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         ports = ["core_dsl"]
 
         # Provisioned on every client by the session_simulators role (from Twin-CR/simulators.zip)
-        volumes = [
-          "/opt/twincr/simulators:/home/orchestrator/simulators:ro"
-        ]
+        volumes = var.simulators_volume == "" ? ["/opt/twincr/simulators:/home/orchestrator/simulators:ro"] : []
+      }
+
+      dynamic "volume_mount" {
+        for_each = var.simulators_volume != "" ? ["simulators"] : []
+        content {
+          volume      = volume_mount.value
+          destination = "/home/orchestrator/simulators"
+          read_only   = true
+        }
       }
 
       resources {
@@ -402,10 +452,17 @@ EOT
 
       template {
         data        = <<EOT
+%{ if var.secrets_provider == "vault" ~}
 {{ with secret "secret/data/garage" }}
 AWS_ACCESS_KEY_ID="{{ .Data.data.access_key }}"
 AWS_SECRET_ACCESS_KEY="{{ .Data.data.secret_key }}"
 {{ end }}
+%{ else ~}
+{{ with nomadVar "nomad/jobs" }}
+AWS_ACCESS_KEY_ID="{{ .access_key }}"
+AWS_SECRET_ACCESS_KEY="{{ .secret_key }}"
+{{ end }}
+%{ endif ~}
 EOT
         destination = "secrets/s3.env"
         env         = true
@@ -421,8 +478,8 @@ EOT
       }
 
       config {
-        image = "${var.registry}/configurator-client:latest"
-        force_pull = true
+        image = "${var.registry}/configurator-client:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         ports = ["configurator"]
       }
 
@@ -445,8 +502,8 @@ EOT
       }
 
       config {
-        image = "${var.registry}/argus-backend-scada:latest"
-        force_pull = true
+        image = "${var.registry}/argus-backend-scada:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         ports = ["scada_http"]
       }
 
@@ -467,8 +524,8 @@ EOT
       }
 
       config {
-        image = "${var.registry}/argus-backend-gm:latest"
-        force_pull = true
+        image = "${var.registry}/argus-backend-gm:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         ports = ["gm_http"]
       }
 
@@ -538,8 +595,8 @@ EOT
       }
 
       config {
-        image      = "${var.registry}/automata:latest"
-        force_pull = true
+        image      = "${var.registry}/automata:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         command    = "sh"
         args       = ["-c", "python -u automata_launcher.py || echo \"Automata launcher exited with code $?\""]
       }
