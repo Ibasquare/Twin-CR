@@ -85,7 +85,7 @@ for name in "${SERVICES[@]}"; do
     fi
 
     if docker image inspect "$SRC_IMG" >/dev/null 2>&1; then
-        TARGET_IMG="${REGISTRY_HOST}/${name}:latest"
+        TARGET_IMG="${REGISTRY_HOST}/${name}:${TWINCR_IMAGE_TAG:-latest}"
         echo "  -> Tagging $SRC_IMG (created $(docker image inspect -f '{{.Created}}' "$SRC_IMG" | cut -c1-16)) as $TARGET_IMG"
         docker tag "$SRC_IMG" "$TARGET_IMG"
         echo "  -> Pushing $TARGET_IMG"

@@ -14,6 +14,10 @@ session_manager_rules_dir: >-
   {{ lookup('env', 'TWINCR_DYNAWO_RULES_DIR')
      or (lookup('pipe', 'git -C ' ~ playbook_dir ~ ' rev-parse --show-superproject-working-tree') ~ '/dynawo_rules') }}
 
+# Seconds after which a session whose simulation is over and archived is stopped, to free its resources (e.g. 1800).
+# Empty: never, it is stopped from the lobby.
+session_auto_stop_delay: ""
+
 # Memory of the session manager (MB): little at rest, but creating a template loads its grid with pypowsybl, memory_max size for French network
 session_manager_memory: 512
 session_manager_memory_max: 4096

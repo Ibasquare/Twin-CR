@@ -24,7 +24,8 @@ from fastapi import HTTPException
 from sqlmodel import func, select, update, Session
 
 from backend.config import CONFIGURATOR_CLIENT_ENDPOINT, UPDATE_SESSION_STATE_TIMEOUT, NOMAD_ADDR, NOMAD_TOKEN, \
-    SESSION_JOB_HCL, SESSION_JOB_VARIABLES, SESSION_INIT_TIMEOUT, SESSION_PUBLIC_URL, SESSION_ROUTER_URL
+    NOMAD_NAMESPACE, SESSION_JOB_HCL, SESSION_JOB_VARIABLES, SESSION_INIT_TIMEOUT, SESSION_PUBLIC_URL, \
+    SESSION_ROUTER_URL, SESSION_AUTO_STOP_DELAY
 from backend.db.models import AccessKey, GameSession, GameSessionCreate, AccessKeyTyped, SessionState, Template, \
     GameSessionPrivate
 from backend.services.storage_service import template_data_prefix
@@ -35,7 +36,8 @@ from backend.services.session_launcher import SessionLauncher, SessionSpec, sess
 # Starts the services of each session, so that several run at once: as Nomad jobs in the Nomad infrastructure. None with
 # compose: a single session, on the services already running. The only place that depends on the platform.
 launcher: SessionLauncher | None = (
-    NomadSessionLauncher(NOMAD_ADDR, NOMAD_TOKEN, SESSION_JOB_HCL, SESSION_JOB_VARIABLES) if NOMAD_ADDR else None
+    NomadSessionLauncher(NOMAD_ADDR, NOMAD_TOKEN, SESSION_JOB_HCL, SESSION_JOB_VARIABLES, NOMAD_NAMESPACE)
+    if NOMAD_ADDR else None
 )
 
 
@@ -170,6 +172,9 @@ STOP_RETRY_DELAY = 30
 # Placement time of the jobs of the sessions in warmup: their start timeout (SESSION_INIT_TIMEOUT) counts from there, a
 # session waiting for cluster resources waits as long as needed
 _placed_since: dict[str, float] = {}
+
+# When the simulation of a session was first seen over and archived (SESSION_AUTO_STOP_DELAY counts from there)
+_finished_since: dict[int, float] = {}
 
 
 def _stop_session_job(engine, session_id: int) -> None:
@@ -428,7 +433,7 @@ class SessionService:
                     values = {"state": SessionState.ENDED, "ended_at": datetime.now(UTC),
                               "status_detail": f"Ended unexpectedly: {progress.detail}"}
                 else:
-                    values = None
+                    values = self._follow_end(session_id, job_id)
             except HTTPException as exc:
                 logger.warning(f"Could not follow session {session_id}: {exc.detail}")
                 continue
@@ -458,6 +463,24 @@ class SessionService:
             _placed_since.pop(job_id, None)
             return {"state": SessionState.ONGOING, "status_detail": None}
         return {"status_detail": progress.detail}
+
+    def _follow_end(self, session_id: int, job_id: str) -> dict | None:
+        """The values of an ongoing session once its simulation is over and archived, if such sessions are stopped
+        automatically (SESSION_AUTO_STOP_DELAY). An archive that failed keeps the session: its data is only there."""
+        if SESSION_AUTO_STOP_DELAY is None:
+            return None
+        if not launcher.finished(job_id):  # Checked until the stop: a simulation may have been started again
+            return {"status_detail": None} if _finished_since.pop(session_id, None) is not None else None
+        if session_id not in _finished_since:
+            _finished_since[session_id] = time.monotonic()
+            if SESSION_AUTO_STOP_DELAY > 0:
+                stop_at = datetime.now(UTC) + timedelta(seconds=SESSION_AUTO_STOP_DELAY)
+                return {"status_detail": f"Simulation over and archived, stops at {stop_at:%H:%M} UTC"}
+        if time.monotonic() - _finished_since[session_id] < SESSION_AUTO_STOP_DELAY:
+            return None
+        _finished_since.pop(session_id)
+        logger.info(f"Session {session_id} stopped automatically: its simulation is over and archived")
+        return {"state": SessionState.CLEANUP, "status_detail": "Simulation over and archived, stopping"}
 
     def _fail_launch(self, session_id: int, job_id: str, reason: str, stop: bool) -> dict:
         logger.warning(f"Launch of session {session_id} failed: {reason}")

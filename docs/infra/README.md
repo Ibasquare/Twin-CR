@@ -93,6 +93,56 @@ vault_package: openbao
 vault_version: "2.6.4"
 ```
 
+## Existing Nomad cluster
+
+A cluster that already runs Nomad needs neither the Ansible roles nor Consul and Vault: the session manager runs as
+`twincr-session-manager.nomad.hcl` and submits the sessions there. Tested with Nomad 2.1.1.
+
+What the cluster provides:
+- On the nodes that host sessions: Linux amd64, the Docker driver with volumes enabled (`volumes { enabled = true }`),
+  the CNI plugins of the bridge network mode, and the content of `simulators.zip` in a folder (`simulators_dir`).
+- Memory oversubscription (`nomad operator scheduler set-config -memory-oversubscription=true`). Without it, Nomad
+  ignores `memory_max`: the limit of a service is then its reservation, below the peaks of a large grid.
+- A Docker registry with the images of the session manager and of the sessions, third-party ones included. To push them
+  with a tag to a registry reached over HTTP: `TWINCR_REGISTRY=<host:port> TWINCR_IMAGE_TAG=<tag> mise run infra:push`.
+  For one over HTTPS, use `docker tag` and `docker push`, with the same names.
+- S3 storage (Garage or another) with the buckets `context-library` and `archive`, and its credentials in a Nomad variable:
+  `nomad var put -namespace <namespace> nomad/jobs access_key=... secret_key=...`. Every job of the namespace can read
+  this path: use a namespace for Twin-CR alone.
+- Traefik with its Nomad provider (`providers.nomad`) reading that namespace, for Argus to reach the sessions.
+- Keycloak with the realm of `infra/roles/keycloak`.
+- The HTTP API of Nomad (`nomad_addr`) reachable from the containers of the session manager. If ACLs are enabled, apply
+  `infra/roles/session_manager/files/session-manager-policy.hcl`, with the namespace changed in it (see the header of the
+  job).
+
+```bash
+nomad job run -var-file twincr.hcl docs/infra/twincr-session-manager.nomad.hcl
+```
+
+with, in `twincr.hcl`:
+
+```hcl
+namespace               = "twincr"
+image                   = "registry.example.org/session-manager:1.0"
+public_url              = "https://twin.example.org"
+keycloak_url            = "http://10.0.0.1:8081"
+s3_host                 = "10.0.0.1"
+constraints             = { "node.unique.name" = "node1" }  # Its database is on this node
+session_auto_stop_delay = "600"
+
+# Variables of twincr-session.nomad.hcl, for every session
+session_job_variables = <<EOT
+registry         = "registry.example.org"
+image_tag        = "1.0"
+garage_endpoint  = "http://10.0.0.1:3900"
+service_provider = "nomad"
+secrets_provider = "nomad"
+constraints      = { "attr.cpu.arch" = "amd64" }
+EOT
+```
+
+The keys of `constraints` are node attributes without `${}`.
+
 ## Access
 
 ### Argus
@@ -157,6 +207,8 @@ The context id is the `uuid` of the template.
 3. Start the simulation from Argus.
 4. At the end of the simulation, or if the orchestrator crashes, the simulation is archived (bucket `archive`) and the
    session stays up: its services and logs remain available.
+   With the Ansible variable `session_auto_stop_delay` (seconds, not set by default), it is then stopped after that delay,
+   which frees its resources. Only once the archive is confirmed: if it failed, the session stays up.
 5. Stop it from the lobby: archive if not done yet, then the job is stopped (its logs stay in Nomad until garbage
    collected). Deleting the session removes the job.
 
@@ -206,6 +258,12 @@ java_opts = "-Xmx1g"   # argus-scada, argus-gm: JVM options
 
 The examples (`4Bus`, `IEEE14`, `Nordic`) set small values: two sessions fit on a 12 GB machine. The session manager
 reads these tables at launch (ignored by docker compose).
+
+To place more sessions without editing the contexts, `memory_reservation` of the session job (in
+`SESSION_JOB_VARIABLES`) reserves only a share of these values, e.g. 0.55: about 5 GB per session by default. The limits
+do not change, so a session can still use the free memory of its node. The risk: if the sessions of a node need more than
+it has, the kernel kills one of their services, and that simulation is lost. Measure the use of your grids (`nomad alloc
+status -stats <alloc>`) before lowering it.
 
 ## Troubleshooting
 

@@ -57,6 +57,86 @@ variable "public_host" {
   description = "Host of the public URL of the infrastructure: the services are at https://<public_host>/sessions/<session_id>/<service> (passed by the session manager from its SESSION_PUBLIC_URL)"
 }
 
+# Where the job runs and what the cluster offers: the defaults are those of the infrastructure of this repository. On
+# another Nomad cluster, set them in SESSION_JOB_VARIABLES of the session manager (see README.md, Existing Nomad cluster).
+
+variable "datacenters" {
+  type    = list(string)
+  default = ["dc1"]
+}
+
+variable "namespace" {
+  type        = string
+  default     = "default"
+  description = "Nomad namespace (set by the session manager to its own: NOMAD_NAMESPACE)"
+}
+
+variable "constraints" {
+  type        = map(string)
+  default     = {}
+  description = "Node attributes required to host a session, e.g. { \"attr.cpu.arch\" = \"amd64\" }"
+}
+
+variable "service_provider" {
+  type        = string
+  default     = "consul"
+  description = "Where the services are registered, for Traefik: consul or nomad"
+}
+
+variable "secrets_provider" {
+  type        = string
+  default     = "vault"
+  description = "Where the S3 credentials (access_key, secret_key) are: vault or nomad (Nomad variable)"
+}
+
+variable "s3_secret_path" {
+  type        = string
+  default     = ""
+  description = "Path of the S3 credentials (empty: secret/data/garage in Vault, nomad/jobs in the Nomad variables, which every job of the namespace can read)"
+}
+
+variable "vault_role" {
+  type    = string
+  default = "nomad-workloads"
+}
+
+variable "simulators_dir" {
+  type        = string
+  default     = "/opt/twincr/simulators"
+  description = "Folder of the simulators on the nodes that host sessions (read-only)"
+}
+
+variable "image_tag" {
+  type        = string
+  default     = "latest"
+  description = "Tag of the Twin-CR images. Only latest is pulled again at each start"
+}
+
+variable "traefik_entrypoints" {
+  type    = string
+  default = "web,websecure"
+}
+
+variable "traefik_tls" {
+  type        = bool
+  default     = true
+  description = "false if another proxy in front of Traefik ends TLS and reaches it over HTTP"
+}
+
+variable "memory_reservation" {
+  type        = number
+  default     = 1
+  description = <<EOT
+Share of the memory of each service that is reserved, e.g. 0.6 to place more sessions on a node. Their limits
+(memory_max) do not change: it needs the memory oversubscription of Nomad, and a node where all the sessions reach
+their peak at once can run out of memory.
+EOT
+  validation {
+    condition     = var.memory_reservation > 0 && var.memory_reservation <= 1
+    error_message = "The memory_reservation must be above 0, and at most 1."
+  }
+}
+
 variable "registry" {
   type        = string
   default     = "172.28.0.2:5000"
@@ -72,7 +152,8 @@ variable "garage_endpoint" {
 job "twincr-session" {
   name        = var.session_id
   id          = var.session_id
-  datacenters = ["dc1"]
+  datacenters = var.datacenters
+  namespace   = var.namespace
   type        = "service"
 
   ui {
@@ -126,8 +207,19 @@ job "twincr-session" {
       unlimited = false
     }
 
-    vault {
-      role = "nomad-workloads"
+    dynamic "constraint" {
+      for_each = var.constraints
+      content {
+        attribute = "$${${constraint.key}}"
+        value     = constraint.value
+      }
+    }
+
+    dynamic "vault" {
+      for_each = var.secrets_provider == "vault" ? [var.vault_role] : []
+      content {
+        role = vault.value
+      }
     }
 
     shutdown_delay = "5s"
@@ -142,15 +234,15 @@ job "twincr-session" {
       port "gm_http"      { to = 8083 }
     }
 
-    # Health checks: the same scripts as the Dockerfile HEALTHCHECKs where the image has one.
-    # The argus /health endpoints only answer once the session is initialized (the backends wait for it before
-    # starting their HTTP server): on_update = "ignore" keeps them out of the deployment health, which would
-    # otherwise never be healthy before session-init, and there is no check_restart on them.
+    # Health checks over HTTP or TCP only: the service discovery of Nomad has no script checks (Consul has both). The Argus
+    # backends and the DSL server of twincr-core only answer once the session is initialized: on_update = "ignore" keeps
+    # them out of the deployment health, which would otherwise never be healthy before session-init, and there is no
+    # check_restart on them.
 
     service {
       name     = "session-${var.session_id}-nats"
       port     = "nats"
-      provider = "consul"
+      provider = var.service_provider
 
       check {
         type     = "tcp"
@@ -162,24 +254,22 @@ job "twincr-session" {
     service {
       name     = "session-${var.session_id}-argus-scada"
       port     = "scada_http"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
         "traefik.http.routers.argus-scada-${var.session_id}.rule=Host(`${var.public_host}`) && PathPrefix(`/sessions/${var.session_id}/argus-scada`)",
-        "traefik.http.routers.argus-scada-${var.session_id}.entrypoints=web,websecure",
-        "traefik.http.routers.argus-scada-${var.session_id}.tls=true",
+        "traefik.http.routers.argus-scada-${var.session_id}.entrypoints=${var.traefik_entrypoints}",
+        "traefik.http.routers.argus-scada-${var.session_id}.tls=${var.traefik_tls}",
         "traefik.http.routers.argus-scada-${var.session_id}.middlewares=strip-argus-scada-${var.session_id}",
         "traefik.http.middlewares.strip-argus-scada-${var.session_id}.stripprefix.prefixes=/sessions/${var.session_id}/argus-scada"
       ]
 
       check {
-        type      = "script"
-        task      = "argus-scada"
-        command   = "sh"
-        args      = ["/app/healthcheck.sh", "scada"]
+        type      = "http"
+        path      = "/health"
         interval  = "10s"
-        timeout   = "10s"
+        timeout   = "5s"
         on_update = "ignore"
       }
     }
@@ -187,24 +277,22 @@ job "twincr-session" {
     service {
       name     = "session-${var.session_id}-argus-gm"
       port     = "gm_http"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
         "traefik.http.routers.argus-gm-${var.session_id}.rule=Host(`${var.public_host}`) && PathPrefix(`/sessions/${var.session_id}/argus-gm`)",
-        "traefik.http.routers.argus-gm-${var.session_id}.entrypoints=web,websecure",
-        "traefik.http.routers.argus-gm-${var.session_id}.tls=true",
+        "traefik.http.routers.argus-gm-${var.session_id}.entrypoints=${var.traefik_entrypoints}",
+        "traefik.http.routers.argus-gm-${var.session_id}.tls=${var.traefik_tls}",
         "traefik.http.routers.argus-gm-${var.session_id}.middlewares=strip-argus-gm-${var.session_id}",
         "traefik.http.middlewares.strip-argus-gm-${var.session_id}.stripprefix.prefixes=/sessions/${var.session_id}/argus-gm"
       ]
 
       check {
-        type      = "script"
-        task      = "argus-gm"
-        command   = "sh"
-        args      = ["/app/healthcheck.sh", "gm"]
+        type      = "http"
+        path      = "/health"
         interval  = "10s"
-        timeout   = "10s"
+        timeout   = "5s"
         on_update = "ignore"
       }
     }
@@ -212,63 +300,59 @@ job "twincr-session" {
     service {
       name     = "session-${var.session_id}-configurator-client"
       port     = "configurator"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
         "traefik.http.routers.configurator-client-${var.session_id}.rule=Host(`${var.public_host}`) && PathPrefix(`/sessions/${var.session_id}/configurator-client`)",
-        "traefik.http.routers.configurator-client-${var.session_id}.entrypoints=web,websecure",
-        "traefik.http.routers.configurator-client-${var.session_id}.tls=true",
+        "traefik.http.routers.configurator-client-${var.session_id}.entrypoints=${var.traefik_entrypoints}",
+        "traefik.http.routers.configurator-client-${var.session_id}.tls=${var.traefik_tls}",
         "traefik.http.routers.configurator-client-${var.session_id}.middlewares=strip-configurator-client-${var.session_id}",
         "traefik.http.middlewares.strip-configurator-client-${var.session_id}.stripprefix.prefixes=/sessions/${var.session_id}/configurator-client"
       ]
 
       check {
-        type     = "script"
-        task     = "configurator-client"
-        command  = "bash"
-        args     = ["/home/orchestrator/configurator_client/healthcheck.sh"]
+        type     = "http"
+        path     = "/status"
         interval = "5s"
         timeout  = "5s"
       }
     }
 
-    # The DSL server of twincr-core only listens once the session is initialized: the check is the orchestrator's
-    # healthcheck file instead (created when it waits for a simulation)
+    # Critical again once the orchestrator has exited (end or crash of the simulation)
     service {
       name     = "session-${var.session_id}-twincr-core"
       port     = "core_dsl"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
         "traefik.http.routers.twincr-core-${var.session_id}.rule=Host(`${var.public_host}`) && PathPrefix(`/sessions/${var.session_id}/twincr-core`)",
-        "traefik.http.routers.twincr-core-${var.session_id}.entrypoints=web,websecure",
-        "traefik.http.routers.twincr-core-${var.session_id}.tls=true",
+        "traefik.http.routers.twincr-core-${var.session_id}.entrypoints=${var.traefik_entrypoints}",
+        "traefik.http.routers.twincr-core-${var.session_id}.tls=${var.traefik_tls}",
         "traefik.http.routers.twincr-core-${var.session_id}.middlewares=strip-twincr-core-${var.session_id}",
         "traefik.http.middlewares.strip-twincr-core-${var.session_id}.stripprefix.prefixes=/sessions/${var.session_id}/twincr-core"
       ]
 
       check {
-        type     = "script"
-        task     = "twincr-core"
-        command  = "bash"
-        args     = ["/home/orchestrator/envs/healthcheck_orchestrator.sh"]
-        interval = "5s"
-        timeout  = "5s"
+        type      = "http"
+        path      = "/status"
+        interval  = "5s"
+        timeout   = "5s"
+        on_update = "ignore"
       }
     }
 
     service {
       name     = "session-${var.session_id}-clickhouse"
       port     = "clickhouse"
-      provider = "consul"
+      provider = var.service_provider
 
       tags = [
         "traefik.enable=true",
         "traefik.http.routers.clickhouse-${var.session_id}.rule=Host(`${var.public_host}`) && PathPrefix(`/sessions/${var.session_id}/clickhouse`)",
-        "traefik.http.routers.clickhouse-${var.session_id}.entrypoints=web,websecure",
-        "traefik.http.routers.clickhouse-${var.session_id}.tls=true",
+        "traefik.http.routers.clickhouse-${var.session_id}.entrypoints=${var.traefik_entrypoints}",
+        "traefik.http.routers.clickhouse-${var.session_id}.tls=${var.traefik_tls}",
         "traefik.http.routers.clickhouse-${var.session_id}.middlewares=strip-clickhouse-${var.session_id}",
         "traefik.http.middlewares.strip-clickhouse-${var.session_id}.stripprefix.prefixes=/sessions/${var.session_id}/clickhouse"
       ]
@@ -315,7 +399,7 @@ EOT
 
       resources {
         cpu        = lookup(lookup(var.resources, "nats", {}), "cpu", "150")
-        memory     = lookup(lookup(var.resources, "nats", {}), "memory", "128")
+        memory     = floor(lookup(lookup(var.resources, "nats", {}), "memory", "128") * var.memory_reservation)
         memory_max = lookup(lookup(var.resources, "nats", {}), "memory_max", max(256, lookup(lookup(var.resources, "nats", {}), "memory", "128")))
       }
     }
@@ -355,7 +439,7 @@ EOT
 
       resources {
         cpu        = lookup(lookup(var.resources, "clickhouse", {}), "cpu", "800")
-        memory     = lookup(lookup(var.resources, "clickhouse", {}), "memory", "1536")
+        memory     = floor(lookup(lookup(var.resources, "clickhouse", {}), "memory", "1536") * var.memory_reservation)
         memory_max = lookup(lookup(var.resources, "clickhouse", {}), "memory_max", max(3072, lookup(lookup(var.resources, "clickhouse", {}), "memory", "1536")))
       }
     }
@@ -380,19 +464,19 @@ EOT
       }
 
       config {
-        image = "${var.registry}/twincr-core:latest"
-        force_pull = true
+        image = "${var.registry}/twincr-core:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         ports = ["core_dsl"]
 
         # Provisioned on every client by the session_simulators role (from Twin-CR/simulators.zip)
         volumes = [
-          "/opt/twincr/simulators:/home/orchestrator/simulators:ro"
+          "${var.simulators_dir}:/home/orchestrator/simulators:ro"
         ]
       }
 
       resources {
         cpu        = lookup(lookup(var.resources, "twincr-core", {}), "cpu", "2000")
-        memory     = lookup(lookup(var.resources, "twincr-core", {}), "memory", "3072")
+        memory     = floor(lookup(lookup(var.resources, "twincr-core", {}), "memory", "3072") * var.memory_reservation)
         memory_max = lookup(lookup(var.resources, "twincr-core", {}), "memory_max", max(4096, lookup(lookup(var.resources, "twincr-core", {}), "memory", "3072")))
       }
     }
@@ -402,10 +486,17 @@ EOT
 
       template {
         data        = <<EOT
-{{ with secret "secret/data/garage" }}
+%{ if var.secrets_provider == "nomad" ~}
+{{ with nomadVar "${var.s3_secret_path != "" ? var.s3_secret_path : "nomad/jobs"}" }}
+AWS_ACCESS_KEY_ID="{{ .access_key }}"
+AWS_SECRET_ACCESS_KEY="{{ .secret_key }}"
+{{ end }}
+%{ else ~}
+{{ with secret "${var.s3_secret_path != "" ? var.s3_secret_path : "secret/data/garage"}" }}
 AWS_ACCESS_KEY_ID="{{ .Data.data.access_key }}"
 AWS_SECRET_ACCESS_KEY="{{ .Data.data.secret_key }}"
 {{ end }}
+%{ endif ~}
 EOT
         destination = "secrets/s3.env"
         env         = true
@@ -421,14 +512,14 @@ EOT
       }
 
       config {
-        image = "${var.registry}/configurator-client:latest"
-        force_pull = true
+        image = "${var.registry}/configurator-client:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         ports = ["configurator"]
       }
 
       resources {
         cpu        = lookup(lookup(var.resources, "configurator-client", {}), "cpu", "200")
-        memory     = lookup(lookup(var.resources, "configurator-client", {}), "memory", "768")
+        memory     = floor(lookup(lookup(var.resources, "configurator-client", {}), "memory", "768") * var.memory_reservation)
         memory_max = lookup(lookup(var.resources, "configurator-client", {}), "memory_max", max(2048, lookup(lookup(var.resources, "configurator-client", {}), "memory", "768")))
       }
     }
@@ -445,14 +536,14 @@ EOT
       }
 
       config {
-        image = "${var.registry}/argus-backend-scada:latest"
-        force_pull = true
+        image = "${var.registry}/argus-backend-scada:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         ports = ["scada_http"]
       }
 
       resources {
         cpu        = lookup(lookup(var.resources, "argus-scada", {}), "cpu", "1500")
-        memory     = lookup(lookup(var.resources, "argus-scada", {}), "memory", "2560")
+        memory     = floor(lookup(lookup(var.resources, "argus-scada", {}), "memory", "2560") * var.memory_reservation)
         memory_max = lookup(lookup(var.resources, "argus-scada", {}), "memory_max", max(3584, lookup(lookup(var.resources, "argus-scada", {}), "memory", "2560")))
       }
     }
@@ -467,14 +558,14 @@ EOT
       }
 
       config {
-        image = "${var.registry}/argus-backend-gm:latest"
-        force_pull = true
+        image = "${var.registry}/argus-backend-gm:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         ports = ["gm_http"]
       }
 
       resources {
         cpu        = lookup(lookup(var.resources, "argus-gm", {}), "cpu", "200")
-        memory     = lookup(lookup(var.resources, "argus-gm", {}), "memory", "1024")
+        memory     = floor(lookup(lookup(var.resources, "argus-gm", {}), "memory", "1024") * var.memory_reservation)
         memory_max = lookup(lookup(var.resources, "argus-gm", {}), "memory_max", max(2048, lookup(lookup(var.resources, "argus-gm", {}), "memory", "1024")))
       }
     }
@@ -538,15 +629,15 @@ EOT
       }
 
       config {
-        image      = "${var.registry}/automata:latest"
-        force_pull = true
+        image      = "${var.registry}/automata:${var.image_tag}"
+        force_pull = var.image_tag == "latest"
         command    = "sh"
         args       = ["-c", "python -u automata_launcher.py || echo \"Automata launcher exited with code $?\""]
       }
 
       resources {
         cpu        = lookup(lookup(var.resources, "automata", {}), "cpu", "200")
-        memory     = lookup(lookup(var.resources, "automata", {}), "memory", "256")
+        memory     = floor(lookup(lookup(var.resources, "automata", {}), "memory", "256") * var.memory_reservation)
         memory_max = lookup(lookup(var.resources, "automata", {}), "memory_max", max(512, lookup(lookup(var.resources, "automata", {}), "memory", "256")))
       }
     }

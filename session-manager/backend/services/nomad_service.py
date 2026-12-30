@@ -34,17 +34,21 @@ PORT_LABELS = {CONFIGURATOR: "configurator", ARGUS_SCADA: "scada_http", ARGUS_GM
 
 
 class NomadSessionLauncher(SessionLauncher):
-    def __init__(self, address: str, token: str, job_hcl_path: str, extra_variables: str = ""):
+    def __init__(self, address: str, token: str, job_hcl_path: str, extra_variables: str = "",
+                 namespace: str = "default"):
         self.address = address.rstrip("/")
         self.token = token
         self.job_hcl_path = Path(job_hcl_path)
         # HCL variable assignments added to those of each session (e.g. registry = "...", one per line)
         self.extra_variables = extra_variables
+        self.namespace = namespace
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         headers = {"X-Nomad-Token": self.token} if self.token else {}
+        params = {"namespace": self.namespace, **(kwargs.pop("params", None) or {})}
         try:
-            response = requests.request(method, f"{self.address}{path}", headers=headers, timeout=30, **kwargs)
+            response = requests.request(method, f"{self.address}{path}", headers=headers, params=params,
+                                        timeout=30, **kwargs)
         except requests.RequestException as exc:
             raise HTTPException(status_code=502, detail=f"Nomad is not reachable at {self.address}: {exc}")
         return response
@@ -61,6 +65,7 @@ class NomadSessionLauncher(SessionLauncher):
         """Parses the session job with the variables of the session and registers it."""
         assignments: dict = {
             "session_id": job_id,
+            "namespace": self.namespace,
             # URL-encoded: the session-init task of the job puts them in the /init URL
             "context_id": quote(spec.context_id, safe=""),
             "config_path": quote(spec.config_path, safe=""),

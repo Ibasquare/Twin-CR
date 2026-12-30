@@ -90,6 +90,15 @@ class SessionLauncher(ABC):
                 return False
         return True
 
+    def finished(self, job_id: str) -> bool:
+        """Whether the simulation of the session is over and archived, as confirmed by its configurator. False if that
+        is not known."""
+        url = self.service_url(job_id, CONFIGURATOR)
+        try:
+            return url is not None and requests.get(f"{url}/status", timeout=5).json().get("finished") is True
+        except (requests.RequestException, ValueError):
+            return False
+
     def archive(self, job_id: str) -> None:
         """Requests the archive of the simulation of the session (skipped by the configurator if already done).
         Raises if it fails while the services run (to be retried: the ClickHouse data is lost with the session).

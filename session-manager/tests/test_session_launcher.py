@@ -30,6 +30,7 @@ class FakeLauncher(SessionLauncher):
         self.jobs: dict[str, SessionSpec] = {}
         self.failed: set[str] = set()
         self.archived: list[str] = []
+        self.over: set[str] = set()  # Simulation over and archived
 
     def submit(self, job_id, spec):
         self.jobs[job_id] = spec
@@ -57,6 +58,9 @@ class FakeLauncher(SessionLauncher):
 
     def archive(self, job_id):
         self.archived.append(job_id)
+
+    def finished(self, job_id):
+        return job_id in self.over
 
 
 class Response:
@@ -152,11 +156,90 @@ def test_the_launcher_gets_the_raw_values_of_the_session(service, launcher, monk
         resources={"nats": {"memory": "64"}})
 
 
+# Automatic stop
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(session_service.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(session_service, "_finished_since", {})
+    return now
+
+
+def over_session(service, launcher) -> int:
+    session_id = new_session(service, "a")
+    service.launch_session(session_id)
+    service.monitor_launched_sessions()
+    launcher.over.add(f"session-{session_id}")
+    service.monitor_launched_sessions()
+    return session_id
+
+
+def detail(service, session_id):
+    service.session.expire_all()
+    return service.session.get(GameSession, session_id).status_detail
+
+
+def test_a_finished_session_stays_up_by_default(service, launcher, clock):
+    session_id = over_session(service, launcher)
+    clock[0] += 1e6
+    service.monitor_launched_sessions()
+    assert state(service, session_id) == SessionState.ONGOING
+
+
+def test_a_finished_session_is_stopped_after_the_delay(service, launcher, clock, monkeypatch):
+    monkeypatch.setattr(session_service, "SESSION_AUTO_STOP_DELAY", 60.0)
+    session_id = over_session(service, launcher)
+    clock[0] += 59
+    service.monitor_launched_sessions()
+    assert state(service, session_id) == SessionState.ONGOING
+    assert "stops at" in detail(service, session_id)
+    clock[0] += 1
+    service.monitor_launched_sessions()
+    assert state(service, session_id) in (SessionState.CLEANUP, SessionState.ENDED)
+
+
+def test_a_session_not_confirmed_archived_is_never_stopped(service, launcher, clock, monkeypatch):
+    monkeypatch.setattr(session_service, "SESSION_AUTO_STOP_DELAY", 0.0)
+    session_id = new_session(service, "a")
+    service.launch_session(session_id)
+    for _ in range(3):
+        service.monitor_launched_sessions()
+        clock[0] += 1e6
+    assert state(service, session_id) == SessionState.ONGOING
+
+
+def test_a_simulation_started_again_cancels_the_stop(service, launcher, clock, monkeypatch):
+    monkeypatch.setattr(session_service, "SESSION_AUTO_STOP_DELAY", 60.0)
+    session_id = over_session(service, launcher)
+    launcher.over.clear()
+    clock[0] += 100
+    service.monitor_launched_sessions()
+    assert state(service, session_id) == SessionState.ONGOING
+    assert detail(service, session_id) is None
+
+
 # Requests shared by the launchers
 
 class HttpLauncher(FakeLauncher):
     backends_ready = SessionLauncher.backends_ready
     archive = SessionLauncher.archive
+    finished = SessionLauncher.finished
+
+
+@pytest.mark.parametrize("answer, finished", [
+    (Response(body={"status": "READY", "finished": True}), True),
+    (Response(body={"status": "READY", "finished": False}), False),
+    (Response(body={"status": "READY"}), False),  # Older configurator
+    (session_launcher.requests.ConnectionError(), False),
+])
+def test_finished_needs_the_confirmation_of_the_configurator(monkeypatch, answer, finished):
+    def get(url, **_):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(session_launcher.requests, "get", get)
+    assert HttpLauncher().finished("session-1") is finished
 
 
 def test_archive_calls_the_configurator_of_the_session(monkeypatch):
@@ -192,10 +275,12 @@ def nomad(monkeypatch, tmp_path):
     job = tmp_path / "job.hcl"
     job.write_text("job {}")
     posted = {}
+    namespaces = set()
     allocation = {"ID": "alloc", "CreateIndex": 1, "ClientStatus": "running"}
 
     def request(method, url, headers=None, timeout=None, **kwargs):
         path = url.removeprefix("http://nomad")
+        namespaces.add(kwargs["params"]["namespace"])
         if method == "POST":
             posted[path] = kwargs["json"]
             return Response(body={"ID": "parsed"})
@@ -209,8 +294,9 @@ def nomad(monkeypatch, tmp_path):
         return Response(404)
 
     monkeypatch.setattr(nomad_service.requests, "request", request)
-    client = NomadSessionLauncher("http://nomad/", "token", str(job), 'registry = "r"')
+    client = NomadSessionLauncher("http://nomad/", "token", str(job), 'registry = "r"', "sim")
     client.posted = posted
+    client.namespaces = namespaces
     return client
 
 
@@ -219,6 +305,7 @@ def test_nomad_variables(nomad):
                                           {"argus-gm": {"java_opts": "-Dx=${y}"}}))
     assert nomad.posted["/v1/jobs/parse"]["Variables"].splitlines() == [
         'session_id = "session-1"',
+        'namespace = "sim"',
         'context_id = "uuid%201"',
         'config_path = "a%2Fconfig.toml"',
         'scenario_id = "s%201.dsl"',
@@ -227,6 +314,7 @@ def test_nomad_variables(nomad):
         'registry = "r"',
     ]
     assert nomad.posted["/v1/jobs"] == {"Job": {"ID": "parsed"}}
+    assert nomad.namespaces == {"sim"}
 
 
 def test_nomad_leaves_out_what_is_not_set(nomad):

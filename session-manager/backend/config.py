@@ -49,6 +49,8 @@ UPDATE_SESSION_STATE_TIMEOUT = 5
 # instead of the single set of session services of compose (CONFIGURATOR_CLIENT_ENDPOINT).
 NOMAD_ADDR = os.getenv("NOMAD_ADDR", "")
 NOMAD_TOKEN = os.getenv("NOMAD_TOKEN", "")  # Workload identity of the session manager job in the infrastructure
+# Of the sessions. In a Nomad job, Nomad sets it to the namespace of the job
+NOMAD_NAMESPACE = os.getenv("NOMAD_NAMESPACE", "") or "default"
 # Nomad job of a session. Default: the file of the repository (native runs); the images copy it and set its path.
 SESSION_JOB_HCL = os.getenv(
     "SESSION_JOB_HCL", str(Path(__file__).resolve().parents[2] / "docs" / "infra" / "twincr-session.nomad.hcl")
@@ -57,6 +59,9 @@ SESSION_JOB_HCL = os.getenv(
 SESSION_JOB_VARIABLES = os.getenv("SESSION_JOB_VARIABLES", "").replace("\\n", "\n")
 # Startup of the session services (image pulls included) and initialization of the session
 SESSION_INIT_TIMEOUT = float(os.getenv("SESSION_INIT_TIMEOUT", "600"))
+# Seconds after which a session whose simulation is over and archived is stopped, to free its resources (0: right away).
+# Empty: never, it is stopped by its owner. Needs a launcher (see services/session_launcher.py).
+SESSION_AUTO_STOP_DELAY = float(os.environ["SESSION_AUTO_STOP_DELAY"]) if os.getenv("SESSION_AUTO_STOP_DELAY") else None
 # Public base URL of the session services in the Nomad infrastructure (Traefik routes of the session job), given to
 # Argus when joining a session: <SESSION_PUBLIC_URL>/session-<id>/<service>, e.g. https://localhost/sessions
 SESSION_PUBLIC_URL = os.getenv("SESSION_PUBLIC_URL", "")
