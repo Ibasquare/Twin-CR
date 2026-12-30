@@ -168,6 +168,7 @@ async def init(
         )
 
     state.status = "READY"
+    state.finished = False
     state.current_simulation_id = simulation_id
     state.config_path = config_path
     state.context_id = context_id
@@ -215,13 +216,14 @@ def get_config_path():
 @app.get("/status")
 def get_status():
     state: ServerState = app.state.state
-    return {"status": state.status}
+    return {"status": state.status, "finished": state.finished}
 
 
-def archive_simulation(state: ServerState, context_id: str, simulation_id: str) -> bool:
-    """Archives the ClickHouse tables of a simulation, unless already done. Returns whether it archived now."""
+def archive_simulation(state: ServerState, context_id: str, simulation_id: str, ended: bool = False) -> bool:
+    """Archives the ClickHouse tables of a simulation, unless already done. Returns whether it archived now.
+    With ended (the simulation is over), an archive made while it ran is replaced, as it misses the end."""
     with state.archive_lock:
-        if simulation_id in state.archived_simulation_ids:
+        if simulation_id in state.archived_simulation_ids and (state.finished or not ended):
             logger.info(f"Simulation {simulation_id} already archived")
             return False
         clickhouse_client = clickhouse_connect.get_client(
@@ -229,6 +231,8 @@ def archive_simulation(state: ServerState, context_id: str, simulation_id: str) 
         )
         context_client.archive(clickhouse_client, context_id, simulation_id)
         state.archived_simulation_ids.add(simulation_id)
+        if ended:
+            state.finished = True
         return True
 
 
@@ -236,9 +240,11 @@ def archive_simulation(state: ServerState, context_id: str, simulation_id: str) 
 def get_archive(
         context_id: str = Query(default=None),
         simulation_id: str = Query(default=None),
+        ended: bool = Query(default=False),
     ):
     """Archives a simulation, the active one by default. Done once per simulation: a simulation already archived
-    (e.g. on the orchestrator stop message) is skipped, so it is safe to call after the end of a simulation."""
+    (e.g. on the orchestrator stop message) is skipped, so it is safe to call after the end of a simulation.
+    ended: the active simulation is over (set by the orchestrator container once the orchestrator has exited)."""
     state: ServerState = app.state.state
     if simulation_id is None:
         if context_id is not None:
@@ -249,7 +255,8 @@ def get_archive(
     elif context_id is None:
         raise HTTPException(status_code=422, detail="context_id is required with simulation_id")
     try:
-        archived = archive_simulation(state, context_id, simulation_id)
+        archived = archive_simulation(state, context_id, simulation_id,
+                                      ended=ended and simulation_id == state.current_simulation_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return {"simulation_id": simulation_id, "archived": archived}
@@ -264,7 +271,8 @@ async def stop_message_handler(msg: nats.aio.msg.Msg):
     else:
         # In a thread: archiving can be long and must not block the event loop (requests, NATS)
         try:
-            await asyncio.to_thread(archive_simulation, state, state.context_id, state.current_simulation_id)
+            await asyncio.to_thread(archive_simulation, state, state.context_id, state.current_simulation_id,
+                                    ended=True)
         except Exception as e:
             # The simulation is kept (not reset): GET /archive retries it (end of the orchestrator, session manager)
             logger.error(f"Archive on stop failed: {e}")

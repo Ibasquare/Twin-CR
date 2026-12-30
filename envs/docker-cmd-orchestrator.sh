@@ -57,7 +57,7 @@ fi
 if [ "$MODE" = "CLICKHOUSE" ]; then
     echo "Requesting the archive of the simulation"
     curl -sS --noproxy '*' --max-time 3600 \
-        "http://${CONFIGURATOR_HOST:-localhost}:${CONFIGURATOR_PORT:-8080}/archive" &
+        "http://${CONFIGURATOR_HOST:-localhost}:${CONFIGURATOR_PORT:-8080}/archive?ended=true" &
     CHILD_PID=$!
     wait "$CHILD_PID" || echo "Archive request failed or interrupted"
     echo

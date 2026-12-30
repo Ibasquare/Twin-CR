@@ -6,13 +6,14 @@
 # co-simulation of power systems.
 #
 
-name: Session manager tests
+name: Session manager and configurator tests
 
 on:
   push:
     branches: [ main, develop ]
     paths: &paths
       - 'session-manager/**'
+      - 'configurator_client/**'
       - '.github/workflows/session-manager.yml'
   pull_request:
     branches: [ main, develop ]
@@ -30,6 +31,11 @@ jobs:
       - name: Install uv
         run: pip install uv
 
-      - name: Run the tests
+      - name: Test the session manager
         working-directory: session-manager
+        run: uv run --with pytest python -m pytest tests
+
+      - name: Test the configurator
+        if: always()
+        working-directory: configurator_client
         run: uv run --with pytest python -m pytest tests

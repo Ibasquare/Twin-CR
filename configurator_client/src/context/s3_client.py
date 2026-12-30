@@ -53,7 +53,8 @@ class S3_Client(Context_Client):
                 '{S3_PRIVATE_KEY}',
                 'CSVWithNames',
                 compression='gzip/gz'
-            ) SELECT * FROM "{simulation_id}"."{table_name}" """
+            ) SELECT * FROM "{simulation_id}"."{table_name}"
+            SETTINGS s3_truncate_on_insert = 1 """  # Else a retry fails on the files already written
 
     def archive(self, clickhouse_client, context_id, simulation_id):
         # Contact click house and export all tables in export_clickhouse_tables in a dump

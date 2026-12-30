@@ -24,6 +24,9 @@ class ServerState:
         # crash, or before stopping a session): each simulation is archived once. Not cleared by reset().
         self.archive_lock = threading.Lock()
         self.archived_simulation_ids: set[str] = set()
+        # The last simulation is over, and was archived after its end: its session can be stopped without losing data.
+        # Not cleared by reset(), only by the next /init.
+        self.finished: bool = False
 
     def reset(self):
         self.status = "NOT READY"
